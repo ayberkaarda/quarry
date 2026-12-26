@@ -1,7 +1,26 @@
 find_package(CLI11 CONFIG REQUIRED)
 
-add_executable(quarry main.cpp)
+add_executable(quarry main.cpp output.cpp shell.cpp)
 target_link_libraries(quarry PRIVATE quarry_engine CLI11::CLI11)
 
 add_test(NAME cli_version COMMAND quarry --version)
 set_tests_properties(cli_version PROPERTIES PASS_REGULAR_EXPRESSION "^quarry ${PROJECT_VERSION}")
+
+set(plays ${PROJECT_SOURCE_DIR}/tests/cli/plays.csv)
+# The test names the type, because the wrong day would make the column a VARCHAR.
+set(load load ${plays} --type day=DATE)
+
+add_test(NAME cli_query COMMAND quarry --format csv -c "select 1 as a, 'x' as b union all select 2, null")
+set_tests_properties(cli_query PROPERTIES PASS_REGULAR_EXPRESSION "^a,b\n1,x\n2,\n$")
+add_test(NAME cli_error COMMAND quarry -c "select 2147483647 + 1")
+set_tests_properties(cli_error PROPERTIES PASS_REGULAR_EXPRESSION "overflow: 2147483647 \\+ 1 does not fit in INTEGER")
+add_test(NAME cli_error_code COMMAND quarry -c "select a")
+set_tests_properties(cli_error_code PROPERTIES WILL_FAIL ON)
+add_test(NAME cli_bad_rows COMMAND quarry ${load})
+set_tests_properties(cli_bad_rows PROPERTIES PASS_REGULAR_EXPRESSION
+                     "line 4, column day: October has 31 days.*1 of 3 rows do not fit, and nothing was loaded")
+add_test(NAME cli_bad_rows_code COMMAND quarry ${load})
+set_tests_properties(cli_bad_rows_code PROPERTIES WILL_FAIL ON)
+add_test(NAME cli_skip_bad COMMAND quarry --format json ${load} --skip-bad -c "select sum(plays) as plays from plays")
+set_tests_properties(cli_skip_bad PROPERTIES PASS_REGULAR_EXPRESSION
+                     "2 rows in table plays, 1 left out.*DECIMAL\\(38,0\\)\"}\\],\"rows\":\\[\n\\[12\\]")
