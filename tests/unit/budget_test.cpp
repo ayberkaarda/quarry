@@ -38,8 +38,8 @@ TEST_CASE("an operator gets what it was promised, whatever the others take") {
 
 TEST_CASE("operators that were not expected get what is left") {
     MemoryBudget budget(900, 1); // a promise of 300
-    OperatorMemory expected(budget, "a");
-    OperatorMemory other(budget, "b");
+    const OperatorMemory expected(budget, "a");
+    const OperatorMemory other(budget, "b");
     CHECK(other.promise() == 0);
     CHECK(other.available() == 600);
     CHECK(expected.available() == 900);

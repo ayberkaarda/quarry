@@ -142,7 +142,7 @@ bool remove_folder(const std::filesystem::path& folder) {
     if (!is_own_folder(folder))
         return false;
     const std::filesystem::path lock_path = folder / lock_name;
-    Handle lock = take_lock(lock_path, false);
+    Handle lock = take_lock(lock_path, false); // NOLINT(misc-const-correctness): Windows closes it below
     if (!lock)
         return false; // somebody uses it, or it has no lock and so may be anything
     std::string text(lock_text.size(), '\0');
@@ -205,7 +205,7 @@ class SpillFolder : public SpillFiles {
 #ifdef _WIN32
         lock_.reset();
 #endif
-        std::filesystem::remove(path_ / lock_name, error);
+        std::filesystem::remove(lock_path_, error);
         std::filesystem::remove(path_, error);
     }
     SpillFolder(const SpillFolder&) = delete;
@@ -236,7 +236,7 @@ class SpillFolder : public SpillFiles {
         for (std::size_t index = 0; index < digits_of_name; ++index)
             name += digits[digit(random)];
         std::filesystem::path path = base / name;
-        const std::filesystem::path lock_path = path / lock_name;
+        std::filesystem::path lock_path = path / lock_name;
         if (!make_private_folder(path)) {
             auto problem = cannot("created", text_of(path), last_problem());
             problem.error().hint = "name another folder with --spill-folder";
@@ -252,6 +252,7 @@ class SpillFolder : public SpillFiles {
             return cannot("written", text_of(lock_path), reason);
         }
         lock_ = std::move(lock);
+        lock_path_ = std::move(lock_path);
         path_ = std::move(path);
         return {};
     }
@@ -259,6 +260,7 @@ class SpillFolder : public SpillFiles {
     std::string base_;
     std::mutex mutex_; // for everything below
     std::filesystem::path path_;
+    std::filesystem::path lock_path_;
     Handle lock_{Handle::none()};
     std::uint64_t count_ = 0;
 };
