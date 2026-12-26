@@ -180,7 +180,7 @@ class Executor {
     }
     Result<void> run(const bind::Scan& scan, const bind::Plan& plan, Stage& next, bool /*ordered*/) {
         if (scan.table->stored) {
-            FileSource source(scan, {}, execution_.options().vector_size, number(plan), std::nullopt);
+            FileSource source(scan, {}, execution_, number(plan), std::nullopt);
             return execution_.run(source, next);
         }
         std::vector<std::shared_ptr<const Column>> columns;
@@ -197,8 +197,7 @@ class Executor {
             FilterStage stage(filter, number(plan), next);
             return run(input, stage, ordered);
         }
-        FileSource source(*scan, filter.conditions, execution_.options().vector_size, number(input),
-                          number(plan));
+        FileSource source(*scan, filter.conditions, execution_, number(input), number(plan));
         const auto step = number(input);
         if (!step)
             return execution_.run(source, next);

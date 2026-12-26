@@ -11,7 +11,8 @@
 namespace quarry::exec {
 
 /// Reads a table from its file and keeps the rows for which all conditions are true,
-/// in the same way as a filter behind a scan. A morsel is a row group.
+/// in the same way as a filter behind a scan. A morsel is a row group, or a part of one if the
+/// table has few of them for the workers.
 ///
 /// Conditions are looked at in their order. As long as none of them can fail, they
 /// leave out row groups by their zone maps, and decide for each different value once
@@ -21,7 +22,7 @@ class FileSource : public Source {
   public:
     /// The steps are the ones of the scan and of its filter, if there is one.
     FileSource(const bind::Scan& scan, const std::vector<bind::Expression>& conditions,
-               std::size_t vector_size, std::optional<std::size_t> step,
+               const Execution& execution, std::optional<std::size_t> step,
                std::optional<std::size_t> filter_step);
     ~FileSource() override;
 
