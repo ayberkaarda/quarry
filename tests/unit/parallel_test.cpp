@@ -416,6 +416,47 @@ TEST_CASE("every step asks often whether it has to stop") {
     CHECK(questions(small, "select s, count(*) from t group by s") > nothing + 60);
 }
 
+TEST_CASE("a large step asks for every part of its work") {
+    // The numbers are between what the engine asks and what it would ask if a loop forgot it: matching
+    // pairs, putting groups together, merging, and writing and reading each piece of a partition.
+    const auto questions = [](std::uint64_t memory, std::string_view sql) {
+        const Database database = with_tables(
+            {.threads = 1, .memory_limit = memory, .spill_files = std::make_shared<TestFiles>()});
+        Connection connection(database);
+        const std::string query = "with many as (select a.n + 4000 * b.n + 40000 * c.n as n, 7 as k from "
+                                  "numbers a, digits b, digits c) " +
+                                  std::string(sql);
+        const CancelToken cancel;
+        connection.set_cancel_token(cancel);
+        cancel.cancel_after(1'000'000'000);
+        REQUIRE(connection.query(query));
+        return 1'000'000'000 - cancel.questions_left();
+    };
+    constexpr std::string_view key = "select count(*) from digits join many on digits.n = many.k";
+    constexpr std::string_view distinct = "select count(*) from (select distinct n from many) x";
+    constexpr std::string_view sort = "select n from many order by n desc";
+    constexpr std::string_view full = "select count(*) from many a full join many b on a.n = b.n";
+    CHECK(questions(0, key) > 300);
+    CHECK(questions(0, distinct) > 850);
+    CHECK(questions(0, sort) > 330);
+    constexpr std::uint64_t little = 4'000'000;
+    CHECK(questions(little, distinct) > 9'500);
+    CHECK(questions(little, sort) > 1'100);
+    CHECK(questions(little, full) > 15'000);
+}
+
+TEST_CASE("the first error is the one of the query") {
+    // The row with it is the last one of its part, and the next part begins with another one.
+    const Database database = with_tables({.vector_size = 1, .threads = 4, .morsel_rows = 100});
+    for (int round = 0; round < 300; ++round) {
+        const auto result = Connection(database).query(
+            "select cast(case n when 1099 then 'first' when 1100 then 'second' else '1' end as integer) "
+            "from numbers");
+        REQUIRE_FALSE(result);
+        REQUIRE(result.error().message.contains("first"));
+    }
+}
+
 TEST_CASE("a cancel from another thread stops a long query") {
     const Database database = with_tables({.threads = 4});
     Connection connection(database);
