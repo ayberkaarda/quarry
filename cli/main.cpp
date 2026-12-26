@@ -107,7 +107,8 @@ Result<void> load(Database& database, const LoadArguments& arguments, bool quiet
         const std::u8string stem = std::filesystem::path(path).stem().u8string();
         name.assign(stem.begin(), stem.end());
     }
-    QUARRY_TRY(loaded, storage::load_csv(content, shape, name, {.work = {&database.workers(), interrupt_token()}}));
+    QUARRY_TRY(loaded,
+               storage::load_csv(content, shape, name, {.work = {&database.workers(), interrupt_token()}}));
     report(render(loaded));
     const std::size_t bad = loaded.bad.size();
     const std::size_t rows = loaded.table->rows;

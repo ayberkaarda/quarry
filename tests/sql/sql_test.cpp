@@ -130,13 +130,35 @@ void store_tables(Database& database) {
 
 } // namespace
 
+namespace {
+
+/// How many threads run a query, and with how much memory.
+struct Way {
+    std::size_t threads;
+    std::size_t morsel_rows;
+    std::uint64_t memory;
+    const char* name;
+};
+
+std::vector<Way> ways() {
+    if (!Workers::has_threads() || !storage::SpillFiles::are_possible())
+        return {{1, 0, 0, ""}};
+    return {{1, 0, 0, ""}, {8, 2, 0, ", 8 threads"}, {8, 2, 16'000, ", 8 threads with little memory"}};
+}
+
+} // namespace
+
 TEST_CASE("SQL files", "[sql]") {
     const std::filesystem::path path = GENERATE(from_range(files()));
     const std::size_t vector_size = GENERATE(std::size_t{1}, std::size_t{3}, default_vector_size);
     // All rules, without each of them, and without all.
     const std::size_t left_out = GENERATE(range(std::size_t{0}, opt::all_rules().size() + 2));
     const bool from_file = GENERATE(false, true);
-    Options options{.vector_size = vector_size};
+    const Way way = GENERATE(from_range(ways()));
+    Options options{.vector_size = vector_size,
+                    .threads = way.threads,
+                    .memory_limit = way.memory,
+                    .morsel_rows = way.morsel_rows};
     std::string rules;
     if (left_out > opt::all_rules().size()) {
         options.rules = opt::Rules::none();
@@ -150,7 +172,8 @@ TEST_CASE("SQL files", "[sql]") {
     Connection connection(database);
     for (const Block& block : read_blocks(path)) {
         INFO(path.filename().string() << ":" << block.line << " with chunks of " << vector_size << rules
-                                      << (from_file ? ", from a file\n" : "\n") << block.sql);
+                                      << (from_file ? ", from a file" : "") << way.name << '\n'
+                                      << block.sql);
         if (left_out > 0 && block.sql.starts_with("explain"))
             continue; // the plans differ, but not the results
         auto result = connection.query(block.sql);

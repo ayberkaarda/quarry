@@ -41,11 +41,15 @@ def run(
     file: Path | None = None,
     statistics: str = "real",
     orders: Iterable[str] = (),
+    threads: int | None = None,
+    morsel_rows: int | None = None,
+    memory: str | None = None,
 ) -> list[dict]:
     """Every statement gives one dictionary. `without` are rules of the planner to leave out.
 
     `statistics` are the real ones, none or wrong ones. `orders` are for the joins, as
-    EXPLAIN (ORDERS) lists them.
+    EXPLAIN (ORDERS) lists them. Without `threads` there are as many as the processor has.
+    `morsel_rows` is how many rows one takes at once, and `memory` a limit as in 200KB.
     """
     command = [binary(), "--format", "json", "--vector-size", str(vector_size), "--statistics", statistics]
     if file:
@@ -54,6 +58,9 @@ def run(
         command += ["--without", rule]
     for order in orders:
         command += ["--order", order]
+    for option, value in (("--threads", threads), ("--morsel-rows", morsel_rows), ("--memory", memory)):
+        if value is not None:
+            command += [option, str(value)]
     done = subprocess.run(command, input=statements, capture_output=True, encoding="utf-8", timeout=100)
     if done.returncode != 0:
         raise RuntimeError(done.stderr)
