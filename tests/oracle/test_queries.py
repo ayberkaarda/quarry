@@ -8,7 +8,7 @@ from pathlib import Path
 import duckdb
 import pytest
 
-from data import generate
+from data import TPCH, generate
 from engine import compare, run
 from random_joins import GOOD, check_many
 
@@ -20,30 +20,8 @@ SAMPLE = (
 )
 
 
-# The types of the generator, not the ones that a CSV reader would guess.
-TPCH = {
-    "region": "r_regionkey bigint, r_name varchar, r_comment varchar",
-    "nation": "n_nationkey bigint, n_name varchar, n_regionkey bigint, n_comment varchar",
-    "supplier": "s_suppkey bigint, s_name varchar, s_address varchar, s_nationkey bigint, s_phone varchar, "
-    "s_acctbal decimal(15,2), s_comment varchar",
-    "customer": "c_custkey bigint, c_name varchar, c_address varchar, c_nationkey bigint, c_phone varchar, "
-    "c_acctbal decimal(15,2), c_mktsegment varchar, c_comment varchar",
-    "part": "p_partkey bigint, p_name varchar, p_mfgr varchar, p_brand varchar, p_type varchar, "
-    "p_size bigint, p_container varchar, p_retailprice decimal(15,2), p_comment varchar",
-    "partsupp": "ps_partkey bigint, ps_suppkey bigint, ps_availqty bigint, ps_supplycost decimal(15,2), "
-    "ps_comment varchar",
-    "orders": "o_orderkey bigint, o_custkey bigint, o_orderstatus varchar, o_totalprice decimal(15,2), "
-    "o_orderdate date, o_orderpriority varchar, o_clerk varchar, o_shippriority bigint, o_comment varchar",
-    "lineitem": "l_orderkey bigint, l_partkey bigint, l_suppkey bigint, l_linenumber bigint, "
-    "l_quantity decimal(15,2), l_extendedprice decimal(15,2), l_discount decimal(15,2), "
-    "l_tax decimal(15,2), l_returnflag varchar, l_linestatus varchar, l_shipdate date, "
-    "l_commitdate date, l_receiptdate date, l_shipinstruct varchar, l_shipmode varchar, "
-    "l_comment varchar",
-}
-
-
 @pytest.fixture(scope="session")
-def tpch():
+def tpch(tmp_path_factory):
     folder = generate("0.01")
     connection = duckdb.connect()
     setup = ""
@@ -53,15 +31,20 @@ def tpch():
         connection.execute(create)
         connection.execute(f"copy {table} from '{path}' (header, delimiter ',')")
         setup += f"{create};\ncopy {table} from '{path}' (header, delimiter ',');\n"
-    return connection, setup
+    # Once from memory and once from a file, which also has statistics and zone maps.
+    file = tmp_path_factory.mktemp("tpch") / "tpch.qry"
+    run(setup, file=file)
+    return connection, setup, file
 
 
+@pytest.mark.parametrize("stored", [False, True], ids=["memory", "file"])
 @pytest.mark.parametrize("vector_size", [3, 2048])
 @pytest.mark.parametrize("query", [f"q{number:02}" for number in range(1, 23)])
-def test_tpch(tpch, query, vector_size):
-    connection, setup = tpch
+def test_tpch(tpch, query, vector_size, stored):
+    connection, setup, file = tpch
     text = (QUERIES / f"{query}.sql").read_text(encoding="utf-8")
-    compare(run(setup + text, vector_size)[-1], connection, text)
+    result = run(text, vector_size, file=file) if stored else run(setup + text, vector_size)
+    compare(result[-1], connection, text)
 
 
 @pytest.fixture(scope="session")
@@ -98,7 +81,9 @@ def sample(tmp_path_factory):
     connection = duckdb.connect()
     connection.execute(SAMPLE)
     connection.execute(f"copy t from '{path.as_posix()}' (header, allow_quoted_nulls false)")
-    return connection, setup
+    stored = path.with_suffix(".qry")
+    run(setup, file=stored)
+    return connection, setup, stored
 
 
 SMALL = [line.removesuffix(";") for line in SMALL_FILE.read_text(encoding="utf-8").splitlines()[1:]]
@@ -106,9 +91,10 @@ SMALL = [line.removesuffix(";") for line in SMALL_FILE.read_text(encoding="utf-8
 
 @pytest.mark.parametrize("query", SMALL)
 def test_small(sample, query):
-    connection, setup = sample
+    connection, setup, stored = sample
     for vector_size in (7, 2048):
         compare(run(f"{setup}{query};", vector_size)[-1], connection, query)
+        compare(run(f"{query};", vector_size, file=stored)[-1], connection, query)
 
 
 def test_random_joins():
