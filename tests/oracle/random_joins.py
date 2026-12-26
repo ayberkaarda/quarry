@@ -1,7 +1,8 @@
 """Random joins and subqueries in the engine and in DuckDB.
 
 `uv run random_joins.py SEED SECONDS` runs until the time is over and prints what
-differs. The tests run a fixed number of queries with a fixed seed.
+differs. With --many all queries join three to seven tables. The tests run a fixed
+number of queries with a fixed seed.
 """
 
 import random
@@ -15,9 +16,8 @@ from pathlib import Path
 
 import duckdb
 
-from engine import compare, run
+from engine import RULES, compare, is_ordered, run, sorted_rows
 
-RULES = ["move-conditions", "common-conditions", "prune-columns", "top-rows"]
 COLUMNS = {"a": "integer", "b": "bigint", "d": "decimal(6,1)", "s": "varchar"}
 NUMBERS = ["a", "b", "d"]
 TABLES = ["t1", "t2", "t3", "nothing"]
@@ -30,8 +30,9 @@ VALUES = {
 
 
 class Generator:
-    def __init__(self, source: random.Random):
+    def __init__(self, source: random.Random, many: bool = False):
         self.source = source
+        self.many = many
         self.names = (f"x{number}" for number in count(1))
 
     def chance(self, probability: float) -> bool:
@@ -207,7 +208,63 @@ class Generator:
             tables = both
         return tables, text
 
+    def many_tables(self) -> str:
+        """Three to seven tables whose joins can run in many orders."""
+        aliases = [next(self.names) for _ in range(self.source.randint(3, 7))]
+        tables = []
+        inner, where = [], []
+        text = ""
+        for alias in aliases:
+            name = self.source.choice(TABLES[:3] if self.chance(0.95) else TABLES)
+            own = [(alias, list(COLUMNS))]
+            roll = self.source.random()
+            other = f"{name} as {alias}"
+            if roll < 0.12:
+                other = f"(select a, max(b) as b from {name} group by a) as {alias}"
+                own = [(alias, ["a", "b"])]
+            if not tables:
+                tables, text = own, other
+                continue
+            condition = f"{self.column(tables)} = {self.column(own)}"
+            if self.chance(0.25):
+                extra = self.condition(tables + own, (), 1, queries=False)
+                condition += f" and {extra}"
+            if self.chance(0.3):
+                kind = self.source.choice(["left join", "left join", "right join", "full join"])
+                if kind == "full join":
+                    condition = f"{self.column(tables)} = {self.column(own)}"
+                text += f" {kind} {other} on {condition}"
+            else:
+                inner.append(alias)
+                text += f" cross join {other}"
+                if self.chance(0.95):
+                    where.append(condition)
+            tables = tables + own
+        for _ in range(self.source.choice([0, 1, 1, 2, 3])):
+            roll = self.source.random()
+            if roll < 0.45:
+                where.append(self.subquery(tables, 1))
+            elif roll < 0.55:
+                where.append(f"12 / {self.column(tables)} > {self.source.randint(0, 9)}")
+            else:
+                where.append(self.condition(tables, (), 1, queries=False))
+        self.source.shuffle(where)
+        items = [self.column(tables) for _ in range(3)]
+        if self.chance(0.3):
+            items = ["count(*)", f"sum({self.column(tables)})", f"min({self.column(tables)})"]
+        elif self.chance(0.2):
+            items.append(self.condition(tables, (), 2))
+        query = f"select {', '.join(items)} from {text}"
+        if where:
+            query += f" where {' and '.join(where)}"
+        # An unordered LIMIT may give other rows, but always as many, and never an error.
+        if items[0] != "count(*)" and self.chance(0.1):
+            query = f"select count(*) from ({query} limit {self.source.randint(1, 5)}) as limited"
+        return query
+
     def query(self) -> str:
+        if self.many:
+            return self.with_table(self.many_tables())
         tables, text = self.source_of_rows(2)
         roll = self.source.random()
         if roll < 0.12 and len(tables) == 1:
@@ -254,28 +311,58 @@ class Generator:
         return f"with w(a, b) as ({inner}) {query}"
 
 
-def attempt(text: str, vector_size: int, without, stored: bool) -> dict | str:
+def attempt(text: str, stored: bool = False, **options) -> dict | str:
     """The rows of the last statement or the message of the error. Perhaps with all tables in a file."""
     with tempfile.TemporaryDirectory() as folder:
         try:
-            return run(text, vector_size, without, Path(folder) / "t.qry" if stored else None)[-1]
+            return run(text, file=Path(folder) / "t.qry" if stored else None, **options)[-1]
         except RuntimeError as error:
             return str(error)
 
 
-def check(seed: int, number: int) -> tuple[str, str]:
+def agree(ours: dict | str, other: dict | str, query: str, free: bool) -> bool:
+    """Two errors can be met in another order. If `free`, only the other plan may have an error."""
+    if isinstance(ours, str) or isinstance(other, str):
+        return isinstance(other, str) and (isinstance(ours, str) or free)
+    return ours == other if is_ordered(query) else sorted_rows(ours) == sorted_rows(other)
+
+
+def other_plans(source: random.Random, setup: str, query: str, many: bool):
+    """Other ways to run the query, and whether they may have an error that the best plan does not have."""
+    without = source.choice([(), RULES, (source.choice(RULES),)])
+    statistics = source.choice(["real", "none", "wrong"])
+    # All pairs of seven tables one by one would take minutes.
+    vector_size = 100 if many and {"move-conditions", "join-order"} & set(without) else source.choice([1, 3])
+    # A rule can take away the rows that cause an error.
+    yield {"without": without, "statistics": statistics, "vector_size": vector_size}, True
+    if not many:
+        return
+    listed = attempt(f"{setup}explain (orders) {query};\n")
+    if isinstance(listed, dict) and listed["rows"]:
+        order = source.choice(listed["rows"])[1]
+        yield {"orders": [order]}, True
+
+
+def check(seed: int, number: int, many: bool = False) -> tuple[str, str]:
     """What came out, and the statements with the difference if there is one."""
-    source = random.Random(f"{seed} {number}")
-    generator = Generator(source)
+    source = random.Random(f"{seed} {number}{' many' if many else ''}")
+    generator = Generator(source, many)
     setup = [generator.table(name) for name in ("t1", "t2", "t3")]
     setup.append("create table nothing as select * from t1 where false")
     query = generator.query()
-    text = "".join(f"{statement};\n" for statement in [*setup, query])
-    without = source.choice([(), RULES, (source.choice(RULES),)])
-    ours, other = (attempt(text, *how) for how in ((2048, (), False), (source.choice([1, 3]), without, True)))
-    # Two errors can be met in another order, and a rule can take away the rows that cause one.
-    if ours != other and not (isinstance(other, str) and (isinstance(ours, str) or without)):
-        return "the engine disagrees with itself", f"{text}{ours}\n{without} {other}"
+    tables = "".join(f"{statement};\n" for statement in setup)
+    text = f"{tables}{query};\n"
+    ours = attempt(text)
+    written = attempt(text, without=RULES)
+    # No rule may cause an error that the query as it is written does not have.
+    if not agree(ours, written, query, True):
+        return "the rules change the result", f"{text}{ours}\n{written}"
+    for options, free in other_plans(source, tables, query, many):
+        other = attempt(text, stored=source.random() < 0.5, **options)
+        if isinstance(other, str) and not isinstance(written, str):
+            return "a plan has an error of its own", f"{text}{options}\n{other}"
+        if not agree(ours, other, query, free):
+            return "the engine disagrees with itself", f"{text}{ours}\n{options} {other}"
     if isinstance(ours, str) and ours.startswith("not supported"):
         return "not supported", f"{query}\n{ours}"
     with duckdb.connect(config={"threads": 1}) as connection:
@@ -325,9 +412,9 @@ GOOD = {
 }
 
 
-def check_many(seed: int, numbers) -> list[tuple[str, str]]:
+def check_many(seed: int, numbers, many: bool = False) -> list[tuple[str, str]]:
     with ThreadPoolExecutor(8) as pool:
-        return list(pool.map(lambda number: check(seed, number), numbers))
+        return list(pool.map(lambda number: check(seed, number, many), numbers))
 
 
 def main() -> int:
@@ -338,7 +425,7 @@ def main() -> int:
     for begin in count(0, step):
         if time.monotonic() > end:
             break
-        for kind, text in check_many(seed, range(begin, begin + step)):
+        for kind, text in check_many(seed, range(begin, begin + step), "--many" in sys.argv):
             counts[kind] += 1
             if kind not in GOOD or (kind != "same" and "-v" in sys.argv):
                 print(f"-- {kind}\n{text}\n", flush=True)

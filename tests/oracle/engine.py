@@ -28,15 +28,32 @@ def binary() -> Path:
     return path
 
 
+QUERIES = Path(__file__).resolve().parents[1] / "fuzz" / "corpus" / "sql"
+TPCH_QUERIES = [f"q{number:02}" for number in range(1, 23)]
+# All rules of the planner.
+RULES = ["fold-constants", "common-conditions", "move-conditions", "prune-columns", "join-order", "top-rows"]
+
+
 def run(
-    statements: str, vector_size: int = 2048, without: Iterable[str] = (), file: Path | None = None
+    statements: str,
+    vector_size: int = 2048,
+    without: Iterable[str] = (),
+    file: Path | None = None,
+    statistics: str = "real",
+    orders: Iterable[str] = (),
 ) -> list[dict]:
-    """Every statement gives one dictionary. `without` are rules of the planner to leave out."""
-    command = [binary(), "--format", "json", "--vector-size", str(vector_size)]
+    """Every statement gives one dictionary. `without` are rules of the planner to leave out.
+
+    `statistics` are the real ones, none or wrong ones. `orders` are for the joins, as
+    EXPLAIN (ORDERS) lists them.
+    """
+    command = [binary(), "--format", "json", "--vector-size", str(vector_size), "--statistics", statistics]
     if file:
         command.append(file)
     for rule in without:
         command += ["--without", rule]
+    for order in orders:
+        command += ["--order", order]
     done = subprocess.run(command, input=statements, capture_output=True, encoding="utf-8", timeout=100)
     if done.returncode != 0:
         raise RuntimeError(done.stderr)
@@ -92,6 +109,14 @@ def without_subqueries(query: str) -> str:
         query = shorter
 
 
+def is_ordered(query: str) -> bool:
+    return "order by" in without_subqueries(query.lower())
+
+
+def sorted_rows(result: dict) -> dict:
+    return result | {"rows": sorted(result["rows"], key=sort_key)}
+
+
 def compare(result: dict, connection, query: str) -> None:
     cursor = connection.execute(query)
     types = [expected_type(str(column[1])) for column in cursor.description]
@@ -105,7 +130,7 @@ def compare(result: dict, connection, query: str) -> None:
         for row in result["rows"]
     ]
     assert len(actual) == len(expected)
-    if "order by" not in without_subqueries(query.lower()):
+    if not is_ordered(query):
         # Without ORDER BY the order of rows says nothing.
         actual, expected = (sorted(rows, key=sort_key) for rows in (actual, expected))
     for number, (left, right) in enumerate(zip(actual, expected, strict=True)):

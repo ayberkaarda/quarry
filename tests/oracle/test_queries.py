@@ -8,11 +8,9 @@ from pathlib import Path
 import duckdb
 import pytest
 
-from data import TPCH, generate
-from engine import compare, run
+from engine import QUERIES, TPCH_QUERIES, compare, run
 from random_joins import GOOD, check_many
 
-QUERIES = Path(__file__).resolve().parents[1] / "fuzz" / "corpus" / "sql"
 SMALL_FILE = Path(__file__).with_name("small.sql")
 SAMPLE = (
     "create table t (i integer, b bigint, d decimal(15,2), e decimal(4,1), w decimal(30,4), "
@@ -20,26 +18,9 @@ SAMPLE = (
 )
 
 
-@pytest.fixture(scope="session")
-def tpch(tmp_path_factory):
-    folder = generate("0.01")
-    connection = duckdb.connect()
-    setup = ""
-    for table, columns in TPCH.items():
-        create = f"create table {table} ({columns})"
-        path = (folder / f"{table}.csv").as_posix()
-        connection.execute(create)
-        connection.execute(f"copy {table} from '{path}' (header, delimiter ',')")
-        setup += f"{create};\ncopy {table} from '{path}' (header, delimiter ',');\n"
-    # Once from memory and once from a file, which also has statistics and zone maps.
-    file = tmp_path_factory.mktemp("tpch") / "tpch.qry"
-    run(setup, file=file)
-    return connection, setup, file
-
-
 @pytest.mark.parametrize("stored", [False, True], ids=["memory", "file"])
 @pytest.mark.parametrize("vector_size", [3, 2048])
-@pytest.mark.parametrize("query", [f"q{number:02}" for number in range(1, 23)])
+@pytest.mark.parametrize("query", TPCH_QUERIES)
 def test_tpch(tpch, query, vector_size, stored):
     connection, setup, file = tpch
     text = (QUERIES / f"{query}.sql").read_text(encoding="utf-8")

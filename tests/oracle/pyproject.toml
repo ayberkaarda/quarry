@@ -3,7 +3,11 @@ name = "quarry-oracle"
 version = "0.1.0"
 description = "Compares the engine with DuckDB"
 requires-python = "==3.14.11"
-dependencies = ["duckdb==2.0.1", "pytest==9.2.0"]
+dependencies = [
+    "duckdb==2.0.1",
+    "jsonschema==4.26.0",
+    "pytest==9.2.0",
+]
 
 [dependency-groups]
 dev = ["ruff==0.17.8"]

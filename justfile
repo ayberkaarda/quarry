@@ -60,6 +60,10 @@ oracle:
 types:
     {{python}} scripts/plan_types.py
 
+# Write the plans of the 22 queries to tests/oracle/plans/. Needs `just engine`.
+plans:
+    {{python}} scripts/dev.py run uv run --project tests/oracle --locked python tests/oracle/plans.py
+
 # Measure compression and skipped segments, and write docs/benchmarks/storage.md. Needs `just engine`.
 bench-storage scale="0.1":
     {{python}} scripts/dev.py run uv run --project tests/oracle --locked python bench/storage.py {{scale}}

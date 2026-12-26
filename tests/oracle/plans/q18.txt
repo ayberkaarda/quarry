@@ -1,0 +1,14 @@
+limit 100
+  sort by o_totalprice DESC, o_orderdate, top 100
+    project c_name, c_custkey, o_orderkey, o_orderdate, o_totalprice, sum(l_quantity)
+      aggregate sum(l_quantity) by c_name, c_custkey, o_orderkey, o_orderdate, o_totalprice
+        inner join on l_orderkey = o_orderkey
+          scan lineitem: l_orderkey, l_quantity
+          inner join on c_custkey = o_custkey
+            scan customer: c_custkey, c_name
+            semi join on o_orderkey = lineitem.l_orderkey
+              scan orders: o_orderkey, o_custkey, o_totalprice, o_orderdate
+              project lineitem.l_orderkey
+                filter sum(lineitem.l_quantity) > 300.00
+                  aggregate sum(lineitem.l_quantity) by lineitem.l_orderkey
+                    scan lineitem: lineitem.l_orderkey, lineitem.l_quantity

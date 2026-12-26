@@ -1,0 +1,18 @@
+sort by revenue DESC
+  project n_name, revenue
+    aggregate sum(CAST(l_extendedprice AS DECIMAL(18,2)) * CAST(1 - CAST(l_discount AS DECIMAL(18,2)) AS DECIMAL(18,2))) AS revenue by n_name
+      inner join on l_orderkey = o_orderkey AND l_suppkey = s_suppkey
+        scan lineitem: l_orderkey, l_suppkey, l_extendedprice, l_discount
+        inner join on o_custkey = c_custkey
+          project o_orderkey, o_custkey
+            filter (o_orderdate >= DATE '1994-01-01') AND (o_orderdate < DATE '1995-01-01')
+              scan orders: o_orderkey, o_custkey, o_orderdate
+          inner join on c_nationkey = s_nationkey
+            scan customer: c_custkey, c_nationkey
+            inner join on s_nationkey = n_nationkey
+              scan supplier: s_suppkey, s_nationkey
+              inner join on n_regionkey = r_regionkey
+                scan nation: n_nationkey, n_name, n_regionkey
+                project r_regionkey
+                  filter r_name = 'ASIA'
+                    scan region: r_regionkey, r_name

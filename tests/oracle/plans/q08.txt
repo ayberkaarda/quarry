@@ -1,0 +1,24 @@
+sort by o_year
+  project o_year, CAST(sum(...) AS DOUBLE) / CAST(sum(volume) AS DOUBLE) AS mkt_share
+    aggregate sum(CASE WHEN n2.n_name = 'BRAZIL' THEN volume ELSE 0.0000 END), sum(volume) by o_year
+      project EXTRACT(YEAR FROM o_orderdate) AS o_year, CAST(l_extendedprice AS DECIMAL(18,2)) * CAST(1 - CAST(l_discount AS DECIMAL(18,2)) AS DECIMAL(18,2)) AS volume, n2.n_name
+        inner join on n2.n_nationkey = s_nationkey
+          scan nation AS n2: n2.n_nationkey, n2.n_name
+          inner join on s_suppkey = l_suppkey
+            scan supplier: s_suppkey, s_nationkey
+            inner join on c_nationkey = n_nationkey
+              inner join on c_custkey = o_custkey
+                scan customer: c_custkey, c_nationkey
+                inner join on o_orderkey = l_orderkey
+                  filter o_orderdate BETWEEN DATE '1995-01-01' AND DATE '1996-12-31'
+                    scan orders: o_orderkey, o_custkey, o_orderdate
+                  inner join on l_partkey = p_partkey
+                    scan lineitem: l_orderkey, l_partkey, l_suppkey, l_extendedprice, l_discount
+                    project p_partkey
+                      filter p_type = 'ECONOMY ANODIZED STEEL'
+                        scan part: p_partkey, p_type
+              inner join on n_regionkey = r_regionkey
+                scan nation AS n1: n_nationkey, n_regionkey
+                project r_regionkey
+                  filter r_name = 'AMERICA'
+                    scan region: r_regionkey, r_name

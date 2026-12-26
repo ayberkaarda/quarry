@@ -1,0 +1,11 @@
+sort by supplier_cnt DESC, p_brand, p_type, p_size
+  project p_brand, p_type, p_size, supplier_cnt
+    aggregate count(DISTINCT ps_suppkey) AS supplier_cnt by p_brand, p_type, p_size
+      anti join in ps_suppkey = s_suppkey
+        inner join on ps_partkey = p_partkey
+          scan partsupp: ps_partkey, ps_suppkey
+          filter (p_brand <> 'Brand#45') AND (NOT (p_type LIKE 'MEDIUM POLISHED%')) AND (p_size IN (49, 14, 23, 45, 19, 3, 36, 9))
+            scan part: p_partkey, p_brand, p_type, p_size
+        project s_suppkey
+          filter s_comment LIKE '%Customer%Complaints%'
+            scan supplier: s_suppkey, s_comment

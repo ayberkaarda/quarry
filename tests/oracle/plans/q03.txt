@@ -1,0 +1,14 @@
+limit 10
+  sort by revenue DESC, o_orderdate, top 10
+    project l_orderkey, revenue, o_orderdate, o_shippriority
+      aggregate sum(CAST(l_extendedprice AS DECIMAL(18,2)) * CAST(1 - CAST(l_discount AS DECIMAL(18,2)) AS DECIMAL(18,2))) AS revenue by l_orderkey, o_orderdate, o_shippriority
+        inner join on l_orderkey = o_orderkey
+          project l_orderkey, l_extendedprice, l_discount
+            filter l_shipdate > DATE '1995-03-15'
+              scan lineitem: l_orderkey, l_extendedprice, l_discount, l_shipdate
+          inner join on o_custkey = c_custkey
+            filter o_orderdate < DATE '1995-03-15'
+              scan orders: o_orderkey, o_custkey, o_orderdate, o_shippriority
+            project c_custkey
+              filter c_mktsegment = 'BUILDING'
+                scan customer: c_custkey, c_mktsegment

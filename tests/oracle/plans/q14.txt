@@ -1,0 +1,7 @@
+project CAST(100.00 * sum(...) AS DOUBLE) / CAST(sum(...)#2 AS DOUBLE) AS promo_revenue
+  aggregate sum(CASE WHEN p_type LIKE 'PROMO%' THEN CAST(l_extendedprice AS DECIMAL(18,2)) * CAST(1 - CAST(l_discount AS DECIMAL(18,2)) AS DECIMAL(18,2)) ELSE 0.0000 END), sum(CAST(l_extendedprice AS DECIMAL(18,2)) * CAST(1 - CAST(l_discount AS DECIMAL(18,2)) AS DECIMAL(18,2)))
+    inner join on p_partkey = l_partkey
+      scan part: p_partkey, p_type
+      project l_partkey, l_extendedprice, l_discount
+        filter (l_shipdate >= DATE '1995-09-01') AND (l_shipdate < DATE '1995-10-01')
+          scan lineitem: l_partkey, l_extendedprice, l_discount, l_shipdate
