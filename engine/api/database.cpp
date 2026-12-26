@@ -6,6 +6,7 @@
 #include "engine/opt/rewrite.hpp"
 #include "engine/sql/parser.hpp"
 #include "engine/storage/file.hpp"
+#include "engine/storage/table_file.hpp"
 
 #include <algorithm>
 #include <format>
@@ -256,7 +257,86 @@ struct Database::State {
     Options options;
     std::mutex mutex; // for the catalogue
     storage::Catalogue catalogue;
+    std::string path;
+    /// The end of the file as this database has read or written it, or empty if there
+    /// was no file. It has the checksum of the list of tables, so it changes with them.
+    std::string mark;
+    bool changed = false;
+
+    [[nodiscard]] Result<void> write(const std::string& to, const std::string& expected);
 };
+
+namespace {
+
+/// Empty if there is no file.
+Result<std::string> mark_of(const std::string& path) {
+    if (!storage::file_exists(path))
+        return std::string();
+    QUARRY_TRY_CONST(source, storage::open_file(path));
+    const std::uint64_t size = std::min<std::uint64_t>(source->size(), storage::trailer_size);
+    QUARRY_TRY_CONST(end, source->read(source->size() - size, size));
+    return std::format("{}:", source->size()) + end;
+}
+
+} // namespace
+
+/// Needs the lock.
+Result<void> Database::State::write(const std::string& to, const std::string& expected) {
+    QUARRY_TRY_CONST(file, storage::AtomicFile::create(to));
+    // From here on no other program of this kind can write it.
+    QUARRY_TRY_CONST(now, mark_of(to));
+    if (now != expected) {
+        return fail(ErrorCode::file,
+                    expected.empty() ? std::format("{} exists already", to)
+                                     : std::format("{} was changed by another program", to),
+                    expected.empty() ? "" : "nothing was written; save under another name with .save FILE");
+    }
+    storage::TableWriter writer(*file);
+    for (const storage::TablePtr& table : catalogue.tables())
+        QUARRY_CHECK(writer.write(*table));
+    QUARRY_CHECK(writer.finish());
+    QUARRY_CHECK(file->commit());
+    changed = false;
+    path = to;
+    QUARRY_ASSIGN(mark, mark_of(to));
+    // The rows are read from the new file now, and their memory is free.
+    QUARRY_TRY_CONST(source, storage::open_file(to));
+    QUARRY_TRY_CONST(tables, storage::open_tables(source));
+    for (const storage::TablePtr& table : tables)
+        catalogue.put(table);
+    return {};
+}
+
+Result<Database> Database::open(const std::string& path, Options options) {
+    Database database(options);
+    State& state = *database.state_;
+    state.path = path;
+    if (!storage::file_exists(path))
+        return database;
+    QUARRY_ASSIGN(state.mark, mark_of(path));
+    QUARRY_TRY_CONST(source, storage::open_file(path));
+    QUARRY_TRY_CONST(tables, storage::open_tables(source));
+    for (const storage::TablePtr& table : tables)
+        state.catalogue.put(table);
+    return database;
+}
+
+Result<void> Database::save() {
+    const std::scoped_lock lock(state_->mutex);
+    if (state_->path.empty() || !state_->changed)
+        return {};
+    return state_->write(std::string(state_->path), std::string(state_->mark));
+}
+
+Result<void> Database::save_as(const std::string& path) {
+    const std::scoped_lock lock(state_->mutex);
+    return state_->write(path, "");
+}
+
+std::string Database::path() const {
+    const std::scoped_lock lock(state_->mutex);
+    return state_->path;
+}
 
 Database::Database(Options options) : state_(std::make_shared<State>()) {
     options.vector_size = std::clamp<std::size_t>(options.vector_size, 1, default_vector_size);
@@ -277,6 +357,7 @@ Result<void> Database::create(storage::TablePtr table) {
                     "use DROP TABLE first");
     }
     state_->catalogue.put(std::move(table));
+    state_->changed = true;
     return {};
 }
 
@@ -288,12 +369,15 @@ Result<void> Database::append(const storage::Table& rows) {
     }
     QUARRY_TRY(longer, storage::append(table, rows));
     state_->catalogue.put(std::move(longer));
+    state_->changed = true;
     return {};
 }
 
 bool Database::drop(std::string_view name) {
     const std::scoped_lock lock(state_->mutex);
-    return state_->catalogue.remove(name);
+    const bool removed = state_->catalogue.remove(name);
+    state_->changed = state_->changed || removed;
+    return removed;
 }
 
 Result<QueryResult> Connection::query(std::string_view text) {

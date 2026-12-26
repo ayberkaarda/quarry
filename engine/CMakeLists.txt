@@ -2,6 +2,7 @@ configure_file(api/version.hpp.in ${CMAKE_CURRENT_BINARY_DIR}/generated/quarry/v
 
 add_library(quarry_engine STATIC
   api/database.cpp
+  api/storage_report.cpp
   bind/binder.cpp
   bind/describe.cpp
   bind/expression.cpp

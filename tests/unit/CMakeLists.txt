@@ -4,6 +4,7 @@ include(Catch)
 add_executable(unit_tests
   api_test.cpp
   csv_test.cpp
+  database_file_test.cpp
   encoding_test.cpp
   features_test.cpp
   file_scan_test.cpp

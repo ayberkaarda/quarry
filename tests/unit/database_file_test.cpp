@@ -1,0 +1,155 @@
+#include "engine/api/database.hpp"
+#include "engine/api/storage_report.hpp"
+#include "engine/common/text.hpp"
+#include "engine/storage/file.hpp"
+#include "engine/storage/table_file.hpp"
+#include "folder.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <string>
+
+using namespace quarry;
+using namespace quarry::test;
+
+namespace {
+
+std::string answer(const Database& database, std::string_view sql) {
+    auto result = Connection(database).query(sql);
+    if (!result)
+        return "error: " + result.error().message;
+    std::string text = result->message();
+    while (const auto chunk = result->next()) {
+        for (std::size_t row = 0; row < chunk->size; ++row) {
+            for (const Vector& column : chunk->columns)
+                text += to_text(column, row) + "|";
+        }
+    }
+    return text;
+}
+
+Database open(const std::string& path) {
+    auto database = Database::open(path);
+    INFO((database ? "" : database.error().message));
+    REQUIRE(database);
+    return *database;
+}
+
+} // namespace
+
+TEST_CASE("tables are there again after a file was closed") {
+    const Folder folder("again");
+    const std::string path = folder.file("music.qry");
+    {
+        Database database = open(path);
+        CHECK(!storage::file_exists(path));
+        REQUIRE(database.save()); // nothing has changed, so there is no file
+        CHECK(!storage::file_exists(path));
+        CHECK(answer(database, "CREATE TABLE t AS SELECT 1 AS x, 'a' AS s UNION ALL SELECT NULL, 'b'") ==
+              "table t created with 2 rows");
+        REQUIRE(database.save());
+        CHECK(database.catalogue().find("t")->stored);
+        CHECK(answer(database, "SELECT x, s FROM t") == "1|a|NULL|b|");
+        CHECK(answer(database, "CREATE TABLE empty (y DOUBLE)") == "table empty created");
+        REQUIRE(database.save());
+    }
+    Database database = open(path);
+    CHECK(answer(database, "SELECT x, s FROM t") == "1|a|NULL|b|");
+    CHECK(answer(database, "SELECT count(y) FROM empty") == "0|");
+    CHECK(database.catalogue().find("T")->statistics->columns[0].nulls == 1);
+    const auto bytes = storage::read_file(path);
+    REQUIRE(database.save());
+    CHECK(storage::read_file(path) == bytes);
+
+    CHECK(answer(database, "DROP TABLE t") == "table t dropped");
+    REQUIRE(database.save());
+    CHECK(answer(open(path), "SELECT x FROM t").starts_with("error"));
+    CHECK(folder.count() == 1);
+}
+
+TEST_CASE("rows are added to a table from a file") {
+    const Folder folder("append");
+    const std::string path = folder.file("music.qry");
+    Database database = open(path);
+    REQUIRE(Connection(database).query("CREATE TABLE t AS SELECT 1 AS x, 'a' AS s"));
+    REQUIRE(database.save());
+    storage::Table more;
+    more.name = "t";
+    more.columns = database.catalogue().find("t")->columns;
+    more.rows = 1;
+    const auto x = std::make_shared<Column>(more.columns[0].type);
+    const auto s = std::make_shared<Column>(more.columns[1].type);
+    x->append_value(std::int32_t{2});
+    s->append_value(std::string_view("b"));
+    more.data = {x, s};
+    REQUIRE(database.append(more));
+    CHECK(answer(database, "SELECT x, s FROM t") == "1|a|2|b|");
+    REQUIRE(database.save());
+    CHECK(answer(open(path), "SELECT x, s FROM t") == "1|a|2|b|");
+}
+
+TEST_CASE("changes of somebody else are not written over") {
+    const Folder folder("both");
+    const std::string path = folder.file("music.qry");
+    Database first = open(path);
+    Database second = open(path);
+    REQUIRE(Connection(first).query("CREATE TABLE a AS SELECT 1 AS x"));
+    REQUIRE(Connection(second).query("CREATE TABLE b AS SELECT 2 AS x"));
+    REQUIRE(first.save());
+    const auto saved = second.save();
+    REQUIRE(!saved);
+    CHECK(saved.error().message.ends_with("exists already"));
+    CHECK(answer(second, "SELECT x FROM b") == "2|"); // still in memory
+    REQUIRE(second.save_as(folder.file("other.qry")));
+
+    Database third = open(path);
+    REQUIRE(Connection(first).query("CREATE TABLE c AS SELECT 3 AS x"));
+    REQUIRE(first.save());
+    REQUIRE(Connection(third).query("DROP TABLE a"));
+    CHECK(third.save().error().message.ends_with("was changed by another program"));
+    CHECK(answer(open(path), "SELECT a.x + c.x FROM a, c") == "4|");
+    CHECK(folder.count() == 2);
+}
+
+TEST_CASE("damage is not hidden by saving") {
+    const Folder folder("damage");
+    const std::string path = folder.file("music.qry");
+    {
+        Database database = open(path);
+        REQUIRE(Connection(database).query("CREATE TABLE t AS SELECT 1 AS x"));
+        REQUIRE(database.save());
+        std::string bytes = *storage::read_file(path);
+        ++bytes[storage::header_size];
+        const auto file = storage::AtomicFile::create(path);
+        REQUIRE((*file)->write(bytes));
+        REQUIRE((*file)->commit());
+    }
+    const auto before = storage::read_file(path);
+    Database database = open(path);
+    REQUIRE(Connection(database).query("CREATE TABLE u AS SELECT 2 AS x"));
+    CHECK(database.save().error().code == ErrorCode::damaged);
+    CHECK(storage::read_file(path) == before);
+    REQUIRE(Connection(database).query("DROP TABLE t"));
+    CHECK(database.save());
+    CHECK(answer(open(path), "SELECT x FROM u") == "2|");
+}
+
+TEST_CASE("the report on storage says what was chosen and why") {
+    const Folder folder("report");
+    Database database = open(folder.file("music.qry"));
+    REQUIRE(
+        Connection(database).query("CREATE TABLE t AS SELECT 7 AS x, NULL AS n UNION ALL SELECT 7, NULL"));
+    CHECK(!storage_report(*database.catalogue().find("t")));
+    REQUIRE(database.save());
+    auto report = storage_report(*database.catalogue().find("t"));
+    REQUIRE(report);
+    const auto rows = report->next();
+    REQUIRE(rows);
+    std::string text;
+    for (const Vector& column : rows->columns)
+        text += to_text(column, 0) + "|";
+    CHECK(text == "x|INTEGER|constant|8|4|0|1|expected bytes: constant 4, frame of reference 5, plain 8, run "
+                  "length 9, dictionary 9|");
+    CHECK(to_text(rows->columns[4], 1) == "0");
+    CHECK(to_text(rows->columns[5], 1) == "2");
+}

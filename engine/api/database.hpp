@@ -70,10 +70,22 @@ class QueryResult {
     std::vector<TracedStep> steps_;
 };
 
-/// Tables in memory. Copies are the same database, and may be used from several threads.
+/// Tables in memory, or in a file that `save` writes. Copies are the same database, and
+/// may be used from several threads.
 class Database {
   public:
     explicit Database(Options options = {});
+    /// The tables of a `.qry` file. If there is none, `save` creates it.
+    [[nodiscard]] static Result<Database> open(const std::string& path, Options options = {});
+
+    /// Writes all tables to the file if something has changed since the last time.
+    /// Without a file it does nothing. If it fails, the file is as it was before, and
+    /// the changes stay in memory. Refuses if somebody else has changed the file.
+    [[nodiscard]] Result<void> save();
+    /// Writes all tables to a new file, which is the file of the database from then on.
+    [[nodiscard]] Result<void> save_as(const std::string& path);
+    /// The path of the file, or empty.
+    [[nodiscard]] std::string path() const;
 
     [[nodiscard]] const Options& options() const;
     /// The tables as they are now. Later changes do not reach them.
