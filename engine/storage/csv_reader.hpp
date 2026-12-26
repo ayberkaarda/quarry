@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <deque>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -17,6 +18,9 @@ struct CsvRecord {
     std::vector<CsvField> fields;
     std::size_t line = 0;     // where it begins, from 1
     std::string_view problem; // why it cannot be split into fields, or empty
+    /// If a quote is never closed, the line where it was opened. The record then
+    /// goes to the end of the text, and nobody knows what it should have been.
+    std::optional<std::size_t> open_quote;
 };
 
 /// Splits CSV text into records. Lines end with \n, \r\n or \r.

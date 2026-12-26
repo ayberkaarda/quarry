@@ -330,6 +330,13 @@ Result<CsvLoad> load_csv(std::string_view text, const CsvShape& shape, std::stri
     Loader loader(shape);
     bool header = shape.header;
     while (reader.next(record)) {
+        if (record.open_quote) {
+            return fail(ErrorCode::damaged,
+                        std::format("the quote that is opened in line {} is never closed, so the rest of the "
+                                    "file cannot be read",
+                                    *record.open_quote),
+                        "close it, or write a quote that belongs to the text twice inside of quotes");
+        }
         const bool blank = is_blank(record);
         if (blank && (header || shape.columns.size() > 1)) {
             ++result.blank;

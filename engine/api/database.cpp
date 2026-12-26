@@ -116,7 +116,12 @@ struct Runner {
             return std::unexpected(std::move(content.error()));
         }
         const storage::CsvShape shape{copy.delimiter, copy.header, table->columns, 0};
-        QUARRY_TRY(load, storage::load_csv(*content, shape, table->name));
+        auto loaded = storage::load_csv(*content, shape, table->name);
+        if (!loaded) {
+            loaded.error().where = copy.path_where;
+            return std::unexpected(std::move(loaded.error()));
+        }
+        const storage::CsvLoad& load = *loaded;
         if (!load.bad.empty()) {
             return fail(ErrorCode::conversion,
                         std::format("{} of {} rows do not fit, and nothing was loaded. The first: {}",

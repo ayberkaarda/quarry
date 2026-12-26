@@ -53,6 +53,7 @@ struct CsvLoad {
 [[nodiscard]] Result<CsvShape> inspect_csv(std::string_view text, const CsvOptions& options = {});
 
 /// Reads everything. Bad rows are not an error here; the caller has to decide.
+/// A quote that is never closed is one, because it hides the rest of the text.
 [[nodiscard]] Result<CsvLoad> load_csv(std::string_view text, const CsvShape& shape, std::string name);
 
 } // namespace quarry::storage

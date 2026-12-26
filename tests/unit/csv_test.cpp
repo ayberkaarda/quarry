@@ -119,8 +119,7 @@ TEST_CASE("bad rows are reported with their line", "[csv]") {
                              "6,2026-10-01,100,x\n"
                              "7,2026-10-01,1,\"x\"y\n"
                              "8,2026-10-01,1,\xff\n"
-                             "9,2026-10-01,1,\"open\n"
-                             "10,2026-10-01,1,x\n";
+                             "9,2026-10-32,1,x\n";
     const auto result = load_csv(text, shape, "t");
     REQUIRE(result);
     CHECK(rows(*result->table) == "1|2026-10-31|1.50|two\nlines;");
@@ -139,9 +138,26 @@ TEST_CASE("bad rows are reported with their line", "[csv]") {
             "'100')",
             "line 9, column note: there is text after the closing quote (the value is 'x')",
             "line 10, column note: the text is not UTF-8, expected VARCHAR (the value is '?')",
-            "line 11, column note: the quote is never closed (the value is 'open\n10,2026-10-01,1,x\n')",
+            "line 11, column day: October has 31 days, expected DATE (the value is '2026-10-32')",
         });
-    CHECK(result->lines == 12);
+    CHECK(result->lines == 11);
+}
+
+TEST_CASE("a quote that is never closed is an error", "[csv]") {
+    const auto problem = [](std::string_view text) {
+        const auto shape = inspect_csv(text, {.delimiter = ',', .header = true});
+        REQUIRE(shape);
+        const auto result = load_csv(text, *shape, "t");
+        REQUIRE_FALSE(result);
+        CHECK(result.error().code == ErrorCode::damaged);
+        return result.error().message;
+    };
+    CHECK(problem("a,b\n1,x\n2,\"open\n3,y\n4,z\n") ==
+          "the quote that is opened in line 3 is never closed, so the rest of the file cannot be read");
+    // The record begins in line 2, but the quote is in line 4.
+    CHECK(problem("a,b\n\"two\n\nlines\",\"open\n3,y\n").contains("opened in line 4 "));
+    CHECK(problem("a,\"b\n1,2\n").contains("opened in line 1 "));
+    CHECK(problem("a,b\n1,\"").contains("opened in line 2 "));
 }
 
 TEST_CASE("a row after the sample does not have to fit", "[csv]") {

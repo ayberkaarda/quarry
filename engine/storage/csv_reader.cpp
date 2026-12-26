@@ -26,6 +26,7 @@ void CsvReader::skip_line() {
 bool CsvReader::quoted_field(CsvRecord& record) {
     ++at_;
     const std::size_t begin = at_;
+    const std::size_t line = line_;
     bool doubled = false;
     while (true) {
         const std::size_t quote = text_.find('"', at_);
@@ -42,6 +43,7 @@ bool CsvReader::quoted_field(CsvRecord& record) {
             at_ = text_.size();
             record.fields.push_back({text_.substr(begin), true});
             record.problem = "the quote is never closed";
+            record.open_quote = line;
             return false;
         }
         at_ = quote + 1;
@@ -73,6 +75,7 @@ bool CsvReader::quoted_field(CsvRecord& record) {
 bool CsvReader::next(CsvRecord& record) {
     record.fields.clear();
     record.problem = {};
+    record.open_quote.reset();
     unquoted_used_ = 0;
     if (at_ >= text_.size())
         return false;

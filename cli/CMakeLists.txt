@@ -27,6 +27,11 @@ set_tests_properties(cli_skip_bad PROPERTIES PASS_REGULAR_EXPRESSION
 add_test(NAME cli_bad_type COMMAND quarry load ${plays} --type "day=DECIMAL(15,4")
 set_tests_properties(cli_bad_type PROPERTIES PASS_REGULAR_EXPRESSION
                      "syntax error: --type day=DECIMAL\\(15,4: expected")
+add_test(NAME cli_open_quote COMMAND quarry load ${PROJECT_SOURCE_DIR}/tests/cli/open.csv --skip-bad)
+set_tests_properties(cli_open_quote PROPERTIES PASS_REGULAR_EXPRESSION
+                     "damaged file: the quote that is opened in line 3 is never closed")
+add_test(NAME cli_open_quote_code COMMAND quarry load ${PROJECT_SOURCE_DIR}/tests/cli/open.csv --skip-bad)
+set_tests_properties(cli_open_quote_code PROPERTIES WILL_FAIL ON)
 
 # The shell reads these files from its standard input.
 set(shell -DQUARRY=$<TARGET_FILE:quarry>)
