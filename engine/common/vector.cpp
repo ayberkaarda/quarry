@@ -61,6 +61,24 @@ Vector Vector::as(Type type) const {
     return result;
 }
 
+Vector Vector::gather(std::span<const std::uint32_t> rows) const {
+    if (constant_)
+        return *this;
+    Vector result = create(type_, rows.size());
+    dispatch(type_.physical(), [&]<class T>() {
+        T* const to = result.mutable_values<T>();
+        for (std::size_t index = 0; index < rows.size(); ++index)
+            to[index] = values<T>()[rows[index]];
+    });
+    if (validity_ != nullptr) {
+        std::uint8_t* const validity = result.mutable_validity();
+        for (std::size_t index = 0; index < rows.size(); ++index)
+            validity[index] = validity_[rows[index]];
+    }
+    result.keep_texts_of(*this);
+    return result;
+}
+
 char* TextArena::allocate(std::size_t size) {
     static constexpr std::size_t block_size = std::size_t{64} * 1'024;
     if (capacity_ - used_ < size) {

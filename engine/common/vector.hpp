@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -127,6 +128,8 @@ class Vector {
     void keep_texts_of(const Vector& other);
     /// The same values under another type with the same physical type.
     [[nodiscard]] Vector as(Type type) const;
+    /// The rows in the given order. Texts stay where they are.
+    [[nodiscard]] Vector gather(std::span<const std::uint32_t> rows) const;
 
   private:
     Type type_;

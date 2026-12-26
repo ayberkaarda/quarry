@@ -3,12 +3,16 @@
 #include "engine/common/values.hpp"
 #include "engine/common/vector.hpp"
 
+#include <cstdint>
 #include <memory>
 #include <span>
 #include <variant>
 #include <vector>
 
 namespace quarry {
+
+/// In a list of rows: none, which gives a null.
+inline constexpr std::uint32_t no_row = UINT32_MAX;
 
 /// A column that grows. It owns its texts.
 class Column {
@@ -46,6 +50,9 @@ class Column {
     /// The rows in the given order. Texts stay where they are.
     [[nodiscard]] static Vector gather(const std::shared_ptr<const Column>& column,
                                        std::span<const std::uint32_t> rows);
+    /// The same for a list that can have `no_row` in it.
+    [[nodiscard]] static Vector gather_or_null(const std::shared_ptr<const Column>& column,
+                                               std::span<const std::uint32_t> rows);
 
   private:
     using Values =
