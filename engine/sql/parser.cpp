@@ -117,6 +117,13 @@ class Parser {
         }
     }
 
+    Result<TypeName> only_type() {
+        QUARRY_TRY(type, type_name());
+        if (peek().kind != TokenKind::end)
+            return unexpected_token("the end of the type");
+        return type;
+    }
+
   private:
     // ---- tokens
 
@@ -1046,6 +1053,11 @@ Result<Statement> parse_one(std::string_view text) {
         return std::move(statements.front());
     return fail(ErrorCode::syntax,
                 statements.empty() ? "the query is empty" : "only one statement can be run at a time");
+}
+
+Result<TypeName> parse_type(std::string_view text) {
+    QUARRY_TRY(tokens, tokenize(text));
+    return Parser(std::move(tokens)).only_type();
 }
 
 } // namespace quarry::sql

@@ -24,3 +24,6 @@ set_tests_properties(cli_bad_rows_code PROPERTIES WILL_FAIL ON)
 add_test(NAME cli_skip_bad COMMAND quarry --format json ${load} --skip-bad -c "select sum(plays) as plays from plays")
 set_tests_properties(cli_skip_bad PROPERTIES PASS_REGULAR_EXPRESSION
                      "2 rows in table plays, 1 left out.*DECIMAL\\(38,0\\)\"}\\],\"rows\":\\[\n\\[12\\]")
+add_test(NAME cli_bad_type COMMAND quarry load ${plays} --type "day=DECIMAL(15,4")
+set_tests_properties(cli_bad_type PROPERTIES PASS_REGULAR_EXPRESSION
+                     "syntax error: --type day=DECIMAL\\(15,4: expected")

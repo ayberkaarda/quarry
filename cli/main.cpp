@@ -1,5 +1,6 @@
 #include "engine/api/database.hpp"
 #include "engine/common/text.hpp"
+#include "engine/sql/parser.hpp"
 #include "engine/storage/file.hpp"
 #include "output.hpp"
 #include "quarry/version.hpp"
@@ -7,6 +8,7 @@
 
 #include <CLI/CLI.hpp>
 
+#include <algorithm>
 #include <cstdio>
 #include <exception>
 #include <filesystem>
@@ -31,27 +33,21 @@ struct LoadArguments {
 
 /// "price=DECIMAL(15,2)"
 Result<void> change_type(storage::CsvShape& shape, const std::string& change) {
-    const std::size_t split = change.rfind('=');
+    const std::size_t split = std::min(change.rfind('='), change.size());
     const std::string name = change.substr(0, split);
-    const std::string type_text = split == std::string::npos ? "" : lower_case(change.substr(split + 1));
-    const std::size_t open = type_text.find('(');
-    std::vector<std::uint32_t> parameters;
-    if (open != std::string::npos) {
-        std::string digits;
-        for (const char character : type_text.substr(open + 1)) {
-            if (character >= '0' && character <= '9' && digits.size() < 6) {
-                digits += character;
-            } else if (!digits.empty()) {
-                parameters.push_back(static_cast<std::uint32_t>(std::stoul(digits)));
-                digits.clear();
-            }
-        }
+    const auto read = [&]() -> Result<Type> {
+        QUARRY_TRY_CONST(type, sql::parse_type(std::string_view(change).substr(std::min(split + 1, change.size()))));
+        return Type::from_name(type.name, type.parameters);
+    };
+    const auto type = read();
+    if (!type) {
+        return fail(type.error().code, "--type " + change + ": " + type.error().message,
+                    type.error().hint.empty() ? "write it like price=DECIMAL(15,2)" : type.error().hint);
     }
-    QUARRY_TRY_CONST(type, Type::from_name(type_text.substr(0, open), parameters));
     std::vector<std::string_view> names;
     for (ColumnInfo& column : shape.columns) {
         if (same_name(column.name, name)) {
-            column.type = type;
+            column.type = *type;
             return {};
         }
         names.push_back(column.name);

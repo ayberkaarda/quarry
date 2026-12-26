@@ -19,4 +19,7 @@ inline constexpr std::uint32_t max_depth = 500;
 /// Reads exactly one statement.
 [[nodiscard]] Result<Statement> parse_one(std::string_view text);
 
+/// Reads a type like DECIMAL(15,2) and nothing after it.
+[[nodiscard]] Result<TypeName> parse_type(std::string_view text);
+
 } // namespace quarry::sql
