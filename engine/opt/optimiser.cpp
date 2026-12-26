@@ -22,11 +22,8 @@ bool fails(const Plan& step) {
     if (const auto* join = std::get_if<Join>(&step.node))
         return found || join->kind == JoinKind::single;
     if (const auto* aggregate = std::get_if<Aggregate>(&step.node)) {
-        // Which rows come first can decide whether a sum becomes too large.
-        found =
-            found || std::ranges::any_of(aggregate->calls, [](const AggregateCall& call) {
-                return call.function == AggregateFunction::sum || call.function == AggregateFunction::average;
-            });
+        for (const AggregateCall& call : aggregate->calls)
+            found = found || sum_can_fail(call);
     }
     return found;
 }
