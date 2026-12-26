@@ -1,9 +1,11 @@
 """What the optimiser decides may change the time of a query and nothing else."""
 
 import json
+import math
 import random
 import subprocess
 import sys
+from itertools import pairwise
 
 import pytest
 from jsonschema import Draft202012Validator
@@ -26,11 +28,32 @@ def documents(statements: str, *arguments) -> list[dict]:
     )
     assert not done.stderr
     found = [json.loads(line) for line in done.stdout.splitlines() if line.startswith("{")]
+    rules_off = {rule for option, rule in pairwise(map(str, arguments)) if option == "--without"}
     validator = Draft202012Validator(SCHEMA)
     for document in found:
         errors = [f"{error.json_path}: {error.message}" for error in validator.iter_errors(document)]
         assert not errors, errors[:5]
+        check_decisions(document, rules_off)
     return found
+
+
+def check_decisions(document: dict, rules_off: set[str]) -> None:
+    """What has to be true for every query."""
+    assert set(document["settings"]["disabledRules"]) == rules_off
+    for rule in document["decisions"]["rules"]:
+        assert (rule["before"] is not None) == (rule["after"] is not None) == bool(rule["changes"]), rule[
+            "name"
+        ]
+    # Without the other rule conditions stay above the joins, and their tables count as smaller afterwards.
+    if rules_off & {"join-order", "move-conditions"}:
+        return
+    chosen = [
+        order for joins in document["decisions"]["joins"] for order in joins["orders"] if order["chosen"]
+    ]
+    steps = [step for step in document["steps"] if "join" in step["operation"]]
+    log = sum(order["milliseconds"] for order in chosen)
+    plan = sum(step["estimate"]["milliseconds"] for step in steps)
+    assert math.isclose(log, plan, rel_tol=1e-5), document["query"]
 
 
 def test_schema():
@@ -87,12 +110,10 @@ def test_document(tpch, query):
         assert [order["chosen"] for order in joins["orders"]].count(True) == 1
         assert [order["written"] for order in joins["orders"]].count(True) == 1
         assert all(order["reason"] for order in joins["orders"])
-    for rule in ran["decisions"]["rules"]:
-        assert (rule["before"] is not None) == bool(rule["changes"])
 
 
 def test_random_documents():
-    for number in range(60):
+    for number in range(150):
         source = random.Random(f"3 {number}")
         generator = Generator(source, many=number % 2 == 0)
         setup = [generator.table(name) for name in ("t1", "t2", "t3")]
@@ -115,6 +136,12 @@ def test_plan(tpch, query):
     """`just plans` writes the new ones."""
     _, _, file = tpch
     assert plan(query, file) == (PLANS / f"{query}.txt").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("statistics", ["real", "none", "wrong"])
+def test_statistics_in_document(statistics):
+    found = documents("explain (format json) select 1;", "--statistics", statistics)
+    assert found[0]["settings"]["statistics"] == statistics
 
 
 def test_random_joins_of_many_tables():
