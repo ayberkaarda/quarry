@@ -29,6 +29,10 @@ struct CsvShape {
     bool header = false;
     std::vector<ColumnInfo> columns;
     std::size_t sampled = 0; // records that were looked at, without the header
+    /// For each column, whether its type was guessed. Then every value has to look
+    /// like those that the guess came from, so that nothing of it gets lost. Who
+    /// chooses a type clears it. Missing: the types were chosen.
+    std::vector<bool> guessed;
 };
 
 struct BadRow {
@@ -37,6 +41,7 @@ struct BadRow {
     std::string expected; // the type, or the number of fields
     std::string value;
     std::string reason;
+    std::string hint; // what can be done, or empty
 
     /// All of it as one sentence.
     [[nodiscard]] std::string to_string() const;

@@ -115,7 +115,7 @@ struct Runner {
             content.error().where = copy.path_where;
             return std::unexpected(std::move(content.error()));
         }
-        const storage::CsvShape shape{copy.delimiter, copy.header, table->columns, 0};
+        const storage::CsvShape shape{copy.delimiter, copy.header, table->columns, 0, {}};
         auto loaded = storage::load_csv(*content, shape, table->name);
         if (!loaded) {
             loaded.error().where = copy.path_where;

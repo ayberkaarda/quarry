@@ -45,9 +45,11 @@ Result<void> change_type(storage::CsvShape& shape, const std::string& change) {
                     type.error().hint.empty() ? "write it like price=DECIMAL(15,2)" : type.error().hint);
     }
     std::vector<std::string_view> names;
-    for (ColumnInfo& column : shape.columns) {
+    for (std::size_t index = 0; index < shape.columns.size(); ++index) {
+        ColumnInfo& column = shape.columns[index];
         if (same_name(column.name, name)) {
             column.type = *type;
+            shape.guessed[index] = false;
             return {};
         }
         names.push_back(column.name);

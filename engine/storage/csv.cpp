@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <format>
 #include <iterator>
 #include <optional>
@@ -50,6 +51,102 @@ std::string excerpt(std::string_view text) {
     return cut ? result + "..." : result;
 }
 
+/// A number that is written in the usual way: 12, -0.50 or 1.5e3.
+struct PlainNumber {
+    std::string_view whole;    // without the sign
+    std::string_view fraction; // the digits after the point
+    std::string_view exponent; // what stands after the e
+    bool point = false;
+    bool has_exponent = false;
+};
+
+/// Empty if the text is no number, or if it is written in a way that would get
+/// lost, as in 007, +1 or a number with spaces around it.
+std::optional<PlainNumber> plain_number(std::string_view text) {
+    if (text.starts_with('-'))
+        text.remove_prefix(1);
+    PlainNumber number;
+    const std::size_t exponent = text.find_first_of("eE");
+    if (exponent != std::string_view::npos) {
+        number.has_exponent = true;
+        number.exponent = text.substr(exponent + 1);
+        text = text.substr(0, exponent);
+    }
+    const std::size_t point = text.find('.');
+    if (point != std::string_view::npos) {
+        number.point = true;
+        number.fraction = text.substr(point + 1);
+        text = text.substr(0, point);
+    }
+    number.whole = text;
+    const bool plain = !number.whole.empty() && std::ranges::all_of(number.whole, is_digit) &&
+                       std::ranges::all_of(number.fraction, is_digit) &&
+                       (number.whole.size() == 1 || number.whole[0] != '0') &&
+                       number.point == !number.fraction.empty();
+    return plain ? std::optional(number) : std::nullopt;
+}
+
+/// Whether both numbers have the same digits, wherever their points and exponents are.
+bool same_number(const PlainNumber& a, const PlainNumber& b) {
+    struct Digits {
+        std::string text;          // without zeros at the begin and at the end
+        std::int64_t exponent = 0; // of the last digit
+    };
+    const auto digits = [](const PlainNumber& number) -> std::optional<Digits> {
+        Digits result{std::string(number.whole) + std::string(number.fraction), 0};
+        result.text.erase(0, std::min(result.text.find_first_not_of('0'), result.text.size()));
+        if (result.text.empty())
+            return result;
+        if (number.has_exponent) {
+            std::string_view text = number.exponent;
+            if (text.starts_with('+'))
+                text.remove_prefix(1);
+            const char* const begin = text.data();
+            const char* const end = begin + text.size();
+            // A longer exponent would need a text of a billion zeros to be a DOUBLE.
+            std::int32_t exponent = 0;
+            if (std::from_chars(begin, end, exponent) != std::from_chars_result{end, std::errc()})
+                return std::nullopt;
+            result.exponent = exponent;
+        }
+        result.exponent -= static_cast<std::int64_t>(number.fraction.size());
+        const std::size_t used = result.text.find_last_not_of('0') + 1;
+        result.exponent += static_cast<std::int64_t>(result.text.size() - used);
+        result.text.resize(used);
+        return result;
+    };
+    const auto x = digits(a);
+    const auto y = digits(b);
+    return x && y && x->text == y->text && x->exponent == y->exponent;
+}
+
+/// Whether the DOUBLE that is nearest to the number is written with the same value again.
+bool survives_as_double(std::string_view text, const PlainNumber& number) {
+    const Type type{TypeId::real};
+    const auto value = read_value<double>(text, type);
+    if (!value)
+        return false;
+    std::string written;
+    write_value<double>(written, type, *value);
+    const auto again = plain_number(written);
+    return again && same_number(number, *again);
+}
+
+/// Why a value does not look like those that a type is guessed from, or empty. That
+/// the type can hold the value is checked elsewhere.
+std::string_view lost_in(const Type& type, std::string_view text) {
+    if (type.is(TypeId::boolean) && !same_name(text, "true") && !same_name(text, "false"))
+        return "this is neither true nor false";
+    if (!type.is_number())
+        return {};
+    const auto number = plain_number(text);
+    if (!number)
+        return "a zero in front, a plus sign or a space would get lost";
+    if (type.is(TypeId::real) && !survives_as_double(text, *number))
+        return "a DOUBLE cannot hold all digits of this number";
+    return {};
+}
+
 /// Which types can hold all values of a column that were seen so far.
 class TypeGuess {
   public:
@@ -73,7 +170,7 @@ class TypeGuess {
             return Type{TypeId::boolean};
         if (number_) {
             if (exponent_ || whole_ + scale_ > max_decimal_width)
-                return Type{TypeId::real};
+                return Type{real_ ? TypeId::real : TypeId::varchar};
             if (scale_ == 0 && !point_) {
                 if (integer_)
                     return Type{TypeId::integer};
@@ -92,28 +189,20 @@ class TypeGuess {
         return Type{TypeId::varchar};
     }
 
+    /// Whether the values are texts that are no numbers, as names of columns are.
+    [[nodiscard]] bool is_name() const { return !number_ && type().is(TypeId::varchar); }
+
   private:
     void add_number(std::string_view text) {
-        std::string_view digits = text;
-        if (digits.starts_with('-'))
-            digits.remove_prefix(1);
-        const std::size_t exponent = digits.find_first_of("eE");
-        const std::string_view mantissa = digits.substr(0, exponent);
-        const std::size_t point = mantissa.find('.');
-        const std::string_view whole = mantissa.substr(0, point);
-        const std::string_view fraction =
-            point == std::string_view::npos ? std::string_view() : mantissa.substr(point + 1);
-        // 007 is a code and not a number: its zeros would be lost.
-        number_ = !whole.empty() && std::ranges::all_of(whole, is_digit) &&
-                  std::ranges::all_of(fraction, is_digit) && (whole.size() == 1 || whole[0] != '0') &&
-                  (point == std::string_view::npos || !fraction.empty());
-        if (number_ && exponent != std::string_view::npos) {
-            number_ = read_value<double>(text, Type{TypeId::real}).has_value();
-            exponent_ = true;
-        }
-        point_ = point_ || point != std::string_view::npos;
-        whole_ = std::max(whole_, whole.size());
-        scale_ = std::max(scale_, fraction.size());
+        const auto number = plain_number(text);
+        number_ = number.has_value();
+        if (!number)
+            return;
+        point_ = point_ || number->point;
+        exponent_ = exponent_ || number->has_exponent;
+        whole_ = std::max(whole_, number->whole.size());
+        scale_ = std::max(scale_, number->fraction.size());
+        real_ = real_ && survives_as_double(text, *number);
         integer_ = integer_ && read_value<std::int32_t>(text, Type{TypeId::integer}).has_value();
         bigint_ = bigint_ && read_value<std::int64_t>(text, Type{TypeId::bigint}).has_value();
     }
@@ -125,6 +214,7 @@ class TypeGuess {
     bool bigint_ = true;
     bool point_ = false;
     bool exponent_ = false;
+    bool real_ = true;
     bool date_ = true;
     bool timestamp_ = true;
     std::size_t whole_ = 0;
@@ -164,8 +254,7 @@ bool looks_like_header(const CsvRecord& record) {
     return std::ranges::all_of(record.fields, [&](const CsvField& field) {
         TypeGuess guess;
         guess.add(field);
-        return !field.text.empty() && guess.type().is(TypeId::varchar) &&
-               names.insert(lower_case(field.text)).second;
+        return !field.text.empty() && guess.is_name() && names.insert(lower_case(field.text)).second;
     });
 }
 
@@ -190,6 +279,16 @@ std::vector<std::string> column_names(const CsvRecord& first, bool header) {
     return names;
 }
 
+/// How to load a column whose type was guessed too narrow.
+std::string way_out(std::string_view name) {
+    const bool word = std::ranges::all_of(name, [](char character) {
+        return is_digit(character) || character == '_' || (character >= 'a' && character <= 'z') ||
+               (character >= 'A' && character <= 'Z');
+    });
+    const std::string_view quote = word ? "" : "\"";
+    return std::format("--type {0}{1}=VARCHAR{0} keeps every value as it is", quote, name);
+}
+
 std::string field_count(std::size_t count) { return std::format("{} field{}", count, count == 1 ? "" : "s"); }
 
 /// Reads the fields of one record into columns that are built up.
@@ -207,11 +306,11 @@ class Loader {
                                            ? shape_.columns[record.fields.size() - 1].name
                                            : "";
             return BadRow{record.line, column, "", excerpt(record.fields.back().text),
-                          std::string(record.problem)};
+                          std::string(record.problem), ""};
         }
         if (record.fields.size() != shape_.columns.size()) {
             return BadRow{record.line, "", field_count(shape_.columns.size()), "",
-                          field_count(record.fields.size()) + " found"};
+                          field_count(record.fields.size()) + " found", ""};
         }
         for (std::size_t index = 0; index < record.fields.size(); ++index) {
             const std::string_view reason = check(record.fields[index], index);
@@ -219,7 +318,10 @@ class Loader {
                 continue;
             const ColumnInfo& column = shape_.columns[index];
             return BadRow{record.line, column.name, column.type.to_string(),
-                          excerpt(record.fields[index].text), std::string(reason)};
+                          excerpt(record.fields[index].text), std::string(reason),
+                          is_guessed(index) && !column.type.is(TypeId::varchar)
+                              ? way_out(column.name)
+                              : ""};
         }
         for (std::size_t index = 0; index < columns_.size(); ++index)
             commit(index);
@@ -242,6 +344,10 @@ class Loader {
         std::variant<std::uint8_t, std::int32_t, std::int64_t, Int128, double, std::string_view> value;
     };
 
+    [[nodiscard]] bool is_guessed(std::size_t index) const {
+        return index < shape_.guessed.size() && shape_.guessed[index];
+    }
+
     std::string_view check(const CsvField& field, std::size_t index) {
         slots_.resize(columns_.size());
         Slot& slot = slots_[index];
@@ -256,7 +362,7 @@ class Loader {
             if (!value)
                 return value.error();
             slot.value = *value;
-            return {};
+            return is_guessed(index) ? lost_in(type, field.text) : std::string_view();
         });
     }
     void commit(std::size_t index) {
@@ -285,6 +391,8 @@ std::string BadRow::to_string() const {
         result += ", expected " + expected;
     if (!value.empty())
         result += std::format(" (the value is '{}')", value);
+    if (!hint.empty())
+        result += "; " + hint;
     return result;
 }
 
@@ -320,6 +428,7 @@ Result<CsvShape> inspect_csv(std::string_view text, const CsvOptions& options) {
     }
     for (std::size_t index = 0; index < names.size(); ++index)
         shape.columns.push_back({names[index], guesses[index].type()});
+    shape.guessed.assign(names.size(), true);
     return shape;
 }
 

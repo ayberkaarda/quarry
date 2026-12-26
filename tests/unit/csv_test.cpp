@@ -160,6 +160,54 @@ TEST_CASE("a quote that is never closed is an error", "[csv]") {
     CHECK(problem("a,b\n1,\"").contains("opened in line 2 "));
 }
 
+TEST_CASE("a guessed DOUBLE keeps all digits", "[csv]") {
+    CHECK(detected("1e5,\n9007199254740992,") == "DOUBLE");
+    CHECK(detected("1e5,\n9007199254740993,") == "VARCHAR");
+    CHECK(detected("9007199254740993,\n1e5,") == "VARCHAR");
+    CHECK(detected("0.10000000000000000000000000000000000000001,") == "VARCHAR");
+    CHECK(detected("0.10000000000000000000000000000000000000000,") == "DOUBLE");
+    CHECK(detected("-1.50e-3,\n0e7,\n0.0,\n100E+2,\n1e22,\n123.456,") == "DOUBLE");
+    CHECK(detected("1e-400,") == "VARCHAR");
+    CHECK(detected("1e400,") == "VARCHAR");
+    // Without names, the first record is still data.
+    const CsvLoad result = load("0.10000000000000000000000000000000000000001\n");
+    CHECK(rows(*result.table) == "0.10000000000000000000000000000000000000001;");
+}
+
+TEST_CASE("values after the sample have to look like those in it", "[csv]") {
+    /// The problems of `values` in a column that begins with a sample of `usual`.
+    const auto problems = [](std::string_view usual, const std::vector<std::string>& values) {
+        std::string text = "n,x\n";
+        for (std::size_t row = 0; row < csv_sample; ++row)
+            text += std::string(usual) + ",\n";
+        for (const std::string& value : values)
+            text += value + ",\n";
+        const CsvLoad result = load(text);
+        CHECK(result.table->rows + result.bad.size() == csv_sample + values.size());
+        std::vector<std::string> bad;
+        for (const BadRow& row : result.bad) {
+            CHECK(row.to_string().ends_with("; --type n=VARCHAR keeps every value as it is"));
+            bad.push_back(row.value);
+        }
+        return bad;
+    };
+    using Texts = std::vector<std::string>;
+    CHECK(problems("1", {"007", " 8 ", "+9", "-5", "0", "x"}) == Texts{"007", " 8 ", "+9", "x"});
+    CHECK(problems("3000000000", {"01", "7"}) == Texts{"01"});
+    CHECK(problems("2.25", {"+1.5", "01.5", "1.5", ".5", "5.", "7"}) == Texts{"+1.5", "01.5", ".5", "5."});
+    CHECK(problems("true", {"1", "yes", "FALSE", " true"}) == Texts{"1", "yes", " true"});
+    CHECK(problems("1e5", {"9007199254740993", "2", "nan", "0.1", "01"}) ==
+          Texts{"9007199254740993", "nan", "01"});
+    CHECK(problems("abc", {"007", " 8 "}).empty());
+
+    // A type that was chosen reads all of them.
+    CsvShape shape;
+    shape.columns = {{"i", Type{TypeId::integer}}, {"b", Type{TypeId::boolean}}, {"d", Type{TypeId::real}}};
+    const auto chosen = load_csv("007,1,9007199254740993\n 8 ,yes,+1.5\n", shape, "t");
+    REQUIRE(chosen);
+    CHECK(rows(*chosen->table) == "7|true|9007199254740992.0;8|true|1.5;");
+}
+
 TEST_CASE("a row after the sample does not have to fit", "[csv]") {
     std::string text = "n\n";
     for (std::size_t row = 0; row < csv_sample; ++row)
