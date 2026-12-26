@@ -1,5 +1,6 @@
 #include "engine/api/database.hpp"
 
+#include "engine/api/guard.hpp"
 #include "engine/bind/binder.hpp"
 #include "engine/common/text.hpp"
 #include "engine/exec/execute.hpp"
@@ -136,18 +137,24 @@ struct Runner {
         }
         table->name = create.name.text;
         storage::collect_statistics(*table);
-        const std::size_t rows = table->rows;
-        if (!database.create(std::move(table)))
-            return exists(create.name);
-        return QueryResult(create.query ? std::format("table {} created with {} rows", create.name.text, rows)
-                                        : std::format("table {} created", create.name.text));
+        // Everything that needs memory comes first, so there is no table after an error.
+        QueryResult result(create.query
+                               ? std::format("table {} created with {} rows", create.name.text, table->rows)
+                               : std::format("table {} created", create.name.text));
+        if (auto created = database.create(std::move(table)); !created) {
+            if (created.error().code == ErrorCode::binding)
+                return exists(create.name);
+            return std::unexpected(std::move(created.error()));
+        }
+        return result;
     }
 
     [[nodiscard]] Result<QueryResult> execute(const sql::DropTable& drop) const {
         if (!drop.if_exists)
             QUARRY_CHECK(bind::find_table(drop.name, database.catalogue()));
-        const bool dropped = database.drop(drop.name.text);
-        return QueryResult(std::format("table {} {}", drop.name.text, dropped ? "dropped" : "did not exist"));
+        QueryResult dropped(std::format("table {} dropped", drop.name.text));
+        QueryResult missing(std::format("table {} did not exist", drop.name.text));
+        return database.drop(drop.name.text) ? std::move(dropped) : std::move(missing);
     }
 
     [[nodiscard]] Result<QueryResult> execute(const sql::CopyFrom& copy) const {
@@ -173,8 +180,9 @@ struct Runner {
                         "--skip-bad",
                         copy.path_where);
         }
+        QueryResult result(std::format("{} rows loaded into {}", load.table->rows, table->name));
         QUARRY_CHECK(database.append(*load.table));
-        return QueryResult(std::format("{} rows loaded into {}", load.table->rows, table->name));
+        return result;
     }
 
     [[nodiscard]] Result<QueryResult> execute(const sql::Explain& explain) const {
@@ -255,32 +263,62 @@ std::optional<DataChunk> QueryResult::next() {
 
 struct Database::State {
     Options options;
-    std::mutex mutex; // for the catalogue
+    std::mutex mutex; // for everything below
     storage::Catalogue catalogue;
     std::string path;
     /// The end of the file as this database has read or written it, or empty if there
     /// was no file. It has the checksum of the list of tables, so it changes with them.
     std::string mark;
     bool changed = false;
+    /// The tables of the last save, in the order of the file, until their rows are read
+    /// from there. Empty if that has worked.
+    std::vector<storage::TablePtr> saved;
 
+    // These need the lock.
     [[nodiscard]] Result<void> write(const std::string& to, const std::string& expected);
+    void read_from_file();
 };
 
 namespace {
 
+std::string make_mark(std::uint64_t size, std::string_view end) {
+    return std::format("{}:", size) + std::string(end);
+}
+
+Result<std::string> mark_of(const storage::ByteSource& source) {
+    const std::uint64_t size = std::min<std::uint64_t>(source.size(), storage::trailer_size);
+    QUARRY_TRY_CONST(end, source.read(source.size() - size, size));
+    return make_mark(source.size(), end);
+}
 /// Empty if there is no file.
 Result<std::string> mark_of(const std::string& path) {
     if (!storage::file_exists(path))
         return std::string();
     QUARRY_TRY_CONST(source, storage::open_file(path));
-    const std::uint64_t size = std::min<std::uint64_t>(source->size(), storage::trailer_size);
-    QUARRY_TRY_CONST(end, source->read(source->size() - size, size));
-    return std::format("{}:", source->size()) + end;
+    return mark_of(*source);
 }
+
+/// Knows the mark of a file that is being written, so nobody has to read it.
+class MarkSink : public storage::ByteSink {
+  public:
+    explicit MarkSink(storage::ByteSink& next) : next_(next) {}
+
+    Result<void> write(std::string_view bytes) override {
+        size_ += bytes.size();
+        end_ += bytes.substr(bytes.size() - std::min(bytes.size(), storage::trailer_size));
+        end_.erase(0, end_.size() - std::min(end_.size(), storage::trailer_size));
+        return next_.write(bytes);
+    }
+    [[nodiscard]] std::string mark() const { return make_mark(size_, end_); }
+
+  private:
+    storage::ByteSink& next_;
+    std::uint64_t size_ = 0;
+    std::string end_;
+};
 
 } // namespace
 
-/// Needs the lock.
 Result<void> Database::State::write(const std::string& to, const std::string& expected) {
     QUARRY_TRY_CONST(file, storage::AtomicFile::create(to));
     // From here on no other program of this kind can write it.
@@ -291,46 +329,78 @@ Result<void> Database::State::write(const std::string& to, const std::string& ex
                                      : std::format("{} was changed by another program", to),
                     expected.empty() ? "" : "nothing was written; save under another name with .save FILE");
     }
-    storage::TableWriter writer(*file);
-    for (const storage::TablePtr& table : catalogue.tables())
+    std::vector<storage::TablePtr> tables = catalogue.tables();
+    MarkSink sink(*file);
+    storage::TableWriter writer(sink);
+    for (const storage::TablePtr& table : tables)
         QUARRY_CHECK(writer.write(*table));
     QUARRY_CHECK(writer.finish());
+    std::string new_mark = sink.mark();
+    std::string new_path = to;
     QUARRY_CHECK(file->commit());
+    // The tables are saved, whatever comes now. Nothing here can fail.
     changed = false;
-    path = to;
-    QUARRY_ASSIGN(mark, mark_of(to));
-    // The rows are read from the new file now, and their memory is free.
-    QUARRY_TRY_CONST(source, storage::open_file(to));
-    QUARRY_TRY_CONST(tables, storage::open_tables(source));
-    for (const storage::TablePtr& table : tables)
-        catalogue.put(table);
+    path = std::move(new_path);
+    mark = std::move(new_mark);
+    saved = std::move(tables);
+    read_from_file();
     return {};
 }
 
+/// After a save the rows are read from the file, and their memory is free. If the file
+/// cannot be opened, the tables stay as they are, which gives the same answers, and the
+/// next access tries it again.
+void Database::State::read_from_file() {
+    if (saved.empty())
+        return;
+    const auto done = guarded([this]() -> Result<void> {
+        QUARRY_TRY_CONST(source, storage::open_file(path));
+        QUARRY_TRY_CONST(now, mark_of(*source));
+        if (now != mark) { // somebody else has written it since then
+            saved.clear();
+            return {};
+        }
+        QUARRY_TRY_CONST(tables, storage::open_tables(source));
+        for (std::size_t index = 0; index < tables.size(); ++index) {
+            // Not those that have changed since then.
+            if (catalogue.find(tables[index]->name) == saved[index])
+                catalogue.put(tables[index]);
+        }
+        saved.clear();
+        return {};
+    });
+    static_cast<void>(done);
+}
+
 Result<Database> Database::open(const std::string& path, Options options) {
-    Database database(options);
-    State& state = *database.state_;
-    state.path = path;
-    if (!storage::file_exists(path))
+    return guarded([&]() -> Result<Database> {
+        Database database(options);
+        State& state = *database.state_;
+        state.path = path;
+        if (!storage::file_exists(path))
+            return database;
+        QUARRY_TRY_CONST(source, storage::open_file(path));
+        QUARRY_ASSIGN(state.mark, mark_of(*source));
+        QUARRY_TRY_CONST(tables, storage::open_tables(source));
+        for (const storage::TablePtr& table : tables)
+            state.catalogue.put(table);
         return database;
-    QUARRY_ASSIGN(state.mark, mark_of(path));
-    QUARRY_TRY_CONST(source, storage::open_file(path));
-    QUARRY_TRY_CONST(tables, storage::open_tables(source));
-    for (const storage::TablePtr& table : tables)
-        state.catalogue.put(table);
-    return database;
+    });
 }
 
 Result<void> Database::save() {
     const std::scoped_lock lock(state_->mutex);
-    if (state_->path.empty() || !state_->changed)
-        return {};
-    return state_->write(std::string(state_->path), std::string(state_->mark));
+    return guarded([this]() -> Result<void> {
+        state_->read_from_file();
+        if (state_->path.empty() || !state_->changed)
+            return {};
+        return state_->write(std::string(state_->path), std::string(state_->mark));
+    });
 }
 
 Result<void> Database::save_as(const std::string& path) {
     const std::scoped_lock lock(state_->mutex);
-    return state_->write(path, "");
+    return guarded([&] { return state_->write(path, ""); });
 }
 
 std::string Database::path() const {
@@ -347,30 +417,36 @@ const Options& Database::options() const { return state_->options; }
 
 storage::Catalogue Database::catalogue() const {
     const std::scoped_lock lock(state_->mutex);
+    state_->read_from_file();
     return state_->catalogue;
 }
 
 Result<void> Database::create(storage::TablePtr table) {
     const std::scoped_lock lock(state_->mutex);
-    if (state_->catalogue.find(table->name)) {
-        return fail(ErrorCode::binding, std::format("there is a table {} already", table->name),
-                    "use DROP TABLE first");
-    }
-    state_->catalogue.put(std::move(table));
-    state_->changed = true;
-    return {};
+    return guarded([&]() -> Result<void> {
+        if (state_->catalogue.find(table->name)) {
+            return fail(ErrorCode::binding, std::format("there is a table {} already", table->name),
+                        "use DROP TABLE first");
+        }
+        state_->catalogue.put(std::move(table));
+        state_->changed = true;
+        return {};
+    });
 }
 
 Result<void> Database::append(const storage::Table& rows) {
     const std::scoped_lock lock(state_->mutex);
-    const storage::TablePtr table = state_->catalogue.find(rows.name);
-    if (!table || table->columns != rows.columns) {
-        return fail(ErrorCode::binding, std::format("the table {} has changed in the meantime", rows.name));
-    }
-    QUARRY_TRY(longer, storage::append(table, rows));
-    state_->catalogue.put(std::move(longer));
-    state_->changed = true;
-    return {};
+    return guarded([&]() -> Result<void> {
+        const storage::TablePtr table = state_->catalogue.find(rows.name);
+        if (!table || table->columns != rows.columns) {
+            return fail(ErrorCode::binding,
+                        std::format("the table {} has changed in the meantime", rows.name));
+        }
+        QUARRY_TRY(longer, storage::append(table, rows));
+        state_->catalogue.put(std::move(longer));
+        state_->changed = true;
+        return {};
+    });
 }
 
 bool Database::drop(std::string_view name) {
@@ -381,14 +457,16 @@ bool Database::drop(std::string_view name) {
 }
 
 Result<QueryResult> Connection::query(std::string_view text) {
-    QUARRY_TRY_CONST(statement, sql::parse_one(text));
-    return Runner{text, database_}.run(statement);
+    return guarded([&]() -> Result<QueryResult> {
+        QUARRY_TRY_CONST(statement, sql::parse_one(text));
+        return Runner{text, database_}.run(statement);
+    });
 }
 
 Result<void> Connection::run(std::string_view text, const std::function<void(QueryResult)>& each) {
-    QUARRY_TRY_CONST(statements, sql::parse(text));
+    QUARRY_TRY_CONST(statements, guarded([&] { return sql::parse(text); }));
     for (const sql::Statement& statement : statements) {
-        QUARRY_TRY(result, Runner{text, database_}.run(statement));
+        QUARRY_TRY(result, guarded([&] { return Runner{text, database_}.run(statement); }));
         each(std::move(result));
     }
     return {};

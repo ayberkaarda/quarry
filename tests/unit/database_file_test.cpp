@@ -7,7 +7,16 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <filesystem>
+#include <memory>
+#include <set>
 #include <string>
+#include <vector>
+
+#ifdef __linux__
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 using namespace quarry;
 using namespace quarry::test;
@@ -109,6 +118,89 @@ TEST_CASE("changes of somebody else are not written over") {
     CHECK(third.save().error().message.ends_with("was changed by another program"));
     CHECK(answer(open(path), "SELECT a.x + c.x FROM a, c") == "4|");
     CHECK(folder.count() == 2);
+}
+
+#ifdef __linux__
+TEST_CASE("a save that has worked is one, also if the new file cannot be opened") {
+    if (geteuid() == 0)
+        SKIP("this user may open every file");
+    const Folder folder("reopen");
+    const std::string path = folder.file("music.qry");
+    Database database;
+    REQUIRE(Connection(database).query("CREATE TABLE t AS SELECT 1 AS x"));
+    REQUIRE(Connection(database).query("CREATE TABLE u AS SELECT 2 AS x"));
+    const mode_t before = umask(0777); // nobody may read the new file
+    const auto saved = database.save_as(path);
+    umask(before);
+    REQUIRE(saved);
+    CHECK(database.path() == path);
+    CHECK(!storage::open_file(path));
+    // The rows are still in memory, and there is nothing left to save.
+    CHECK(answer(database, "SELECT t.x + u.x FROM t, u") == "3|");
+    CHECK(!database.catalogue().find("t")->stored);
+    CHECK(database.save());
+    CHECK(answer(database, "DROP TABLE u") == "table u dropped");
+    CHECK(answer(database, "CREATE TABLE u AS SELECT 5 AS x") == "table u created with 1 rows");
+
+    std::filesystem::permissions(path, std::filesystem::perms::owner_all);
+    CHECK(database.catalogue().find("t")->stored);  // the next access has opened it
+    CHECK(!database.catalogue().find("u")->stored); // but this one is new
+    CHECK(answer(database, "SELECT t.x + u.x FROM t, u") == "6|");
+    REQUIRE(database.save()); // it knows that the file is its own
+    CHECK(answer(open(path), "SELECT t.x + u.x FROM t, u") == "6|");
+}
+
+TEST_CASE("a file that somebody else has written is not taken for the own one") {
+    if (geteuid() == 0)
+        SKIP("this user may open every file");
+    const Folder folder("other");
+    const std::string path = folder.file("music.qry");
+    Database database;
+    REQUIRE(Connection(database).query("CREATE TABLE t AS SELECT 1 AS x"));
+    const mode_t before = umask(0777);
+    const auto saved = database.save_as(path);
+    umask(before);
+    REQUIRE(saved);
+    std::filesystem::remove(path);
+    Database other = open(path);
+    REQUIRE(Connection(other).query("CREATE TABLE t AS SELECT 9 AS x"));
+    REQUIRE(other.save());
+    CHECK(answer(database, "SELECT x FROM t") == "1|");
+    CHECK(answer(database, "CREATE TABLE u AS SELECT 5 AS x") == "table u created with 1 rows");
+    CHECK(database.save().error().message.ends_with("was changed by another program"));
+}
+#endif
+
+TEST_CASE("equal texts of a small file do not fill the memory") {
+    const Folder folder("texts");
+    const std::string path = folder.file("texts.qry");
+    static constexpr std::size_t rows = 100'000;
+    storage::Table table;
+    table.name = "t";
+    table.columns = {{"same", Type{TypeId::varchar}}, {"few", Type{TypeId::varchar}}};
+    table.rows = rows;
+    const auto same = std::make_shared<Column>(table.columns[0].type);
+    const auto few = std::make_shared<Column>(table.columns[1].type);
+    const std::string text(1'000, 'a');
+    const std::vector<std::string> texts = {text + "1", text + "2", text + "3"};
+    for (std::size_t row = 0; row < rows; ++row) {
+        same->append_value(std::string_view(text));
+        few->append_value(std::string_view(texts[row * row % 7 % 3]));
+    }
+    table.data = {same, few};
+    storage::collect_statistics(table);
+    Database database;
+    const auto shared = std::make_shared<const storage::Table>(std::move(table));
+    REQUIRE(database.create(shared));
+    REQUIRE(database.save_as(path));
+    REQUIRE(Connection(database).query("CREATE TABLE copy AS SELECT * FROM t ORDER BY few"));
+    const storage::TablePtr copy = database.catalogue().find("copy");
+    for (const auto& column : copy->data) {
+        std::set<const char*> places;
+        for (const std::string_view value : column->values<std::string_view>())
+            places.insert(value.data());
+        CHECK(places.size() <= 3);
+    }
 }
 
 TEST_CASE("damage is not hidden by saving") {

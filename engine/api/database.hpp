@@ -16,7 +16,9 @@
 #include <string_view>
 #include <vector>
 
-/// The way into the engine. No function throws; errors are values.
+/// The way into the engine. Errors are values, also if there is not enough memory for a
+/// statement or a save: then everything is as it was before. In the browser, where
+/// there are no exceptions, running out of memory ends the program.
 namespace quarry {
 
 struct Options {
@@ -80,7 +82,9 @@ class Database {
 
     /// Writes all tables to the file if something has changed since the last time.
     /// Without a file it does nothing. If it fails, the file is as it was before, and
-    /// the changes stay in memory. Refuses if somebody else has changed the file.
+    /// the changes stay in memory. Refuses if somebody else has changed the file. If it
+    /// succeeds, the file is complete, and the rows are read from it from then on; when
+    /// it cannot be opened, they stay in memory until an access can open it.
     [[nodiscard]] Result<void> save();
     /// Writes all tables to a new file, which is the file of the database from then on.
     [[nodiscard]] Result<void> save_as(const std::string& path);

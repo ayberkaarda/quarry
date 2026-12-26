@@ -1,5 +1,7 @@
 #include "engine/api/storage_report.hpp"
 
+#include "engine/api/guard.hpp"
+
 #include "engine/storage/table_file.hpp"
 
 #include <algorithm>
@@ -64,9 +66,7 @@ std::string reason_for(const storage::StoredColumn& column) {
     return text + rejected;
 }
 
-} // namespace
-
-Result<QueryResult> storage_report(const storage::Table& table) {
+Result<QueryResult> report_on(const storage::Table& table) {
     if (!table.stored) {
         return fail(ErrorCode::binding, std::format("table {} is not in a file", table.name),
                     "write it with .save FILE");
@@ -106,6 +106,12 @@ Result<QueryResult> storage_report(const storage::Table& table) {
         add_text(7, reason_for(column));
     }
     return QueryResult(columns, {data.begin(), data.end()}, table.columns.size(), default_vector_size);
+}
+
+} // namespace
+
+Result<QueryResult> storage_report(const storage::Table& table) {
+    return guarded([&] { return report_on(table); });
 }
 
 } // namespace quarry
