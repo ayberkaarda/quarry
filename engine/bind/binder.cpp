@@ -370,7 +370,7 @@ Result<Expression> QueryBinder::subquery(const sql::Expression& expression, Expr
     QUARRY_TRY(members, unnest_members(std::move(plan), first, ids_));
     sides.push_back(std::move(members.query.value));
     sides[1].where = where;
-    QUARRY_CHECK(unify(sides, "cannot be compared"));
+    QUARRY_CHECK(unify_to_compare(sides));
     Expression same = make(Operation::equal, boolean, where, std::move(sides));
     if (members.query.kind == JoinKind::mark) {
         same = add(std::move(members.query), std::move(same));
@@ -688,14 +688,16 @@ Result<QueryBinder::Tables> QueryBinder::join_using(const sql::Join& node, Table
             one.id = right_id;
             one.type = right_entry->type;
         }
+        std::vector<Expression> compared = sides;
+        QUARRY_CHECK(unify_to_compare(compared));
         QUARRY_TRY_CONST(type, unify(sides, "cannot be compared"));
         if (node.kind == sql::JoinKind::full) {
             one.id = ids_.take();
             one.type = type;
             added.push_back({one.id, one.name, type});
-            merged.expressions.push_back(make(Operation::coalesce, type, name.where, sides));
+            merged.expressions.push_back(make(Operation::coalesce, type, name.where, std::move(sides)));
         }
-        conditions.push_back(make(Operation::equal, boolean, name.where, std::move(sides)));
+        conditions.push_back(make(Operation::equal, boolean, name.where, std::move(compared)));
         right_entry->only_qualified = true;
         if (one.id != left_id) {
             one.table.clear();

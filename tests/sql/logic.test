@@ -82,3 +82,56 @@ error
 select case when true then 1 else date '2020-01-01' end
 ----
 INTEGER and DATE cannot be results of the same CASE
+
+statement
+create table wide as select cast('123456789012345678901234567890123.12345' as decimal(38,5)) as big, 0.000001 as small, 9223372036854775807 as whole union all select cast('-123456789012345678901234567890123.12345' as decimal(38,5)), -0.5, -1 union all select 0.5, 0.500000, 1 union all select null, 0.1, 0
+
+# 38 digits are not enough for a type that holds both sides, but every comparison is exact.
+query
+select big > small, big < small, big = small, big <> small, small >= big, small <= big from wide
+----
+BOOLEAN | BOOLEAN | BOOLEAN | BOOLEAN | BOOLEAN | BOOLEAN
+true | false | false | true | false | true
+false | true | false | true | true | false
+false | false | true | false | true | true
+NULL | NULL | NULL | NULL | NULL | NULL
+
+query
+select big between small and big, big between big and small, big not between 0.000001 and 1, null between big and small, big in (small, big), big in (small), big in (small, null), big not in (0.000001, 7) from wide
+----
+BOOLEAN | BOOLEAN | BOOLEAN | BOOLEAN | BOOLEAN | BOOLEAN | BOOLEAN | BOOLEAN
+true | false | true | NULL | true | false | NULL | true
+false | true | true | NULL | true | false | NULL | true
+true | true | false | NULL | true | true | true | true
+NULL | NULL | NULL | NULL | NULL | NULL | NULL | NULL
+
+# Two numbers that are both too large for the common type are still different.
+query
+select x in (cast('-99999999999999999999999999999999999999' as decimal(38,0)), 0.00000000000000000001), x between cast('99999999999999999999999999999999999998' as decimal(38,0)) and 0.00000000000000000001, case x when cast('99999999999999999999999999999999999998' as decimal(38,0)) then 'other' when 0.00000000000000000001 then 'small' when x then 'same' end, nullif(x, 0.00000000000000000001) from (select cast('99999999999999999999999999999999999999' as decimal(38,0)) as x) t
+----
+BOOLEAN | BOOLEAN | VARCHAR | DECIMAL(38,0)
+false | false | same | 99999999999999999999999999999999999999
+
+query
+select a.whole, b.small from wide a join wide b on a.whole > b.small and a.big <> b.small where b.small = 0.5
+----
+BIGINT | DECIMAL(7,6)
+9223372036854775807 | 0.500000
+
+query
+select a.big from wide a join wide b on a.big = b.small
+----
+DECIMAL(38,5)
+0.50000
+
+query
+select big from wide where big in (select small from wide) or whole = cast('1.00000000000000000000000000000000000' as decimal(38,35))
+----
+DECIMAL(38,5)
+0.50000
+
+query
+select small from wide where small in (select big from wide)
+----
+DECIMAL(7,6)
+0.500000

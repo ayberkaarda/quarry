@@ -22,6 +22,7 @@ struct Conversion {
     const DataChunk& chunk;
     const SelectionVector& selection;
     SourceRange where;
+    bool to_compare = false;
 
     template <class From, class To, class Function>
     [[nodiscard]] Vector map_values(Function function) const {
@@ -131,6 +132,17 @@ Result<Vector> rescale(const Conversion& job) {
         }
     }
     const Int128 factor = power_of_ten(static_cast<std::size_t>(std::abs(after - before)));
+    if constexpr (std::is_same_v<To, Int128>) {
+        if (job.to_compare && after >= before) {
+            return job.map_values<From, To>([&](const From& value) {
+                const Int128 whole = widen(value);
+                const auto wide = checked_multiply(whole, factor);
+                if (!wide || (bounded && (*wide >= bound || *wide <= lowest)))
+                    return whole.is_negative() ? Int128::min() : Int128::max();
+                return *wide;
+            });
+        }
+    }
     if (after >= before) {
         return job.checked<From, To>([&](const From& value, To& result) {
             const auto wide = checked_multiply(widen(value), factor);
@@ -249,10 +261,9 @@ Result<Vector> convert(const Conversion& job) {
     });
 }
 
-} // namespace
-
-Result<Vector> cast_vector(const Vector& input, const Type& type, const DataChunk& chunk,
-                           const SelectionVector& selection, SourceRange where) {
+Result<Vector> cast(const Conversion& job) {
+    const Vector& input = job.input;
+    const Type& type = job.type;
     const Type& from = input.type();
     if (from == type)
         return input;
@@ -263,14 +274,26 @@ Result<Vector> cast_vector(const Vector& input, const Type& type, const DataChun
         return input.as(type);
     }
     if (!input.is_constant())
-        return convert({input, type, chunk, selection, where});
-    if (selection.empty())
+        return convert(job);
+    if (job.selection.empty())
         return Vector::null(type);
     DataChunk one;
     one.size = 1;
-    QUARRY_TRY(result, convert({input, type, one, SelectionVector::all(1), where}));
+    QUARRY_TRY(result, convert({input, type, one, SelectionVector::all(1), job.where, job.to_compare}));
     result.set_constant();
     return result;
+}
+
+} // namespace
+
+Result<Vector> cast_vector(const Vector& input, const Type& type, const DataChunk& chunk,
+                           const SelectionVector& selection, SourceRange where) {
+    return cast({input, type, chunk, selection, where});
+}
+
+Result<Vector> cast_to_compare(const Vector& input, const Type& type, const DataChunk& chunk,
+                               const SelectionVector& selection) {
+    return cast({input, type, chunk, selection, {}, true});
 }
 
 } // namespace quarry::exec

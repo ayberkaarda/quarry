@@ -101,6 +101,8 @@ digits, `DOUBLE`, `DATE`, `TIMESTAMP` with microseconds, `VARCHAR` in UTF-8. Yea
   that type, so `price = '1.234'` is true for a `DECIMAL(15,2)` of 1.23, as in DuckDB.
 - A `CAST` that fails is an error only if a row needs its value. A text constant that takes the type of the other
   side is read before the query runs.
+- Whole numbers and decimals are compared exactly, also if 38 digits are not enough for a type that holds both
+  sides, as with a `DECIMAL(38,5)` and `0.000001`.
 - `/` always gives a `DOUBLE`. `%` keeps the type and the sign of the left side.
 - Sums and products of decimals grow. If both sides of a product have at most 18 digits, the result stays at 18,
   so that it fits in 64 bits. A result that does not fit is an error that shows the operator and both values.
@@ -128,6 +130,7 @@ digits, `DOUBLE`, `DATE`, `TIMESTAMP` with microseconds, `VARCHAR` in UTF-8. Yea
 | `CAST('1e3' AS INTEGER)` and `CAST('1e3' AS DECIMAL)` are errors | 1000 | Only a `DOUBLE` is read with an exponent. |
 | `CAST('1e400' AS DOUBLE)` is an error | infinity | The number does not fit. `'inf'` is read. |
 | `CAST('2026-12-31 24:00:00' AS TIMESTAMP)` is an error | the next day | The last second of a day is 23:59:59. |
+| Comparing a `DECIMAL(38,5)` with 33 digits before the point and `0.000001` works | an error in most cases, because the number is cast to `DECIMAL(38,6)` | The answer is known without the cast. |
 | `floor` and `ceil` of whole numbers keep the type | `DOUBLE` | Nothing has to change, and large numbers stay exact. |
 | `upper` and `lower` change the letters A to Z | all letters | The other letters need tables of Unicode. |
 | A column that is only `NULL` is `INTEGER`, and `NULL \|\| 'a'` is `VARCHAR` | a type `NULL` | Every result has a type that a table can have. |
