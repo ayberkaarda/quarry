@@ -1,0 +1,75 @@
+{
+  "version": 8,
+  "cmakeMinimumRequired": { "major": 4, "minor": 0, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "toolchainFile": "${sourceDir}/tools/vcpkg/scripts/buildsystems/vcpkg.cmake",
+      "cacheVariables": {
+        "VCPKG_OVERLAY_TRIPLETS": "${sourceDir}/cmake/triplets",
+        "VCPKG_INSTALL_OPTIONS": "--no-print-usage"
+      }
+    },
+    { "name": "native", "hidden": true, "inherits": "base", "cacheVariables": { "VCPKG_MANIFEST_FEATURES": "cli" } },
+    {
+      "name": "windows",
+      "displayName": "Windows, MSVC, optimised, with assertions",
+      "inherits": "native",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" },
+      "cacheVariables": {
+        "VCPKG_TARGET_TRIPLET": "x64-windows-static",
+        "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreaded",
+        "CMAKE_CXX_COMPILER": "cl",
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "linux",
+      "displayName": "Linux, Clang, optimised, with static analysis",
+      "inherits": "native",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
+      "cacheVariables": {
+        "VCPKG_TARGET_TRIPLET": "x64-linux-clang",
+        "VCPKG_CHAINLOAD_TOOLCHAIN_FILE": "${sourceDir}/cmake/toolchains/linux-clang.cmake",
+        "CMAKE_BUILD_TYPE": "Release",
+        "QUARRY_TIDY": "ON"
+      }
+    },
+    {
+      "name": "linux-asan",
+      "displayName": "Linux with address and undefined-behaviour sanitizers",
+      "inherits": "linux",
+      "cacheVariables": {
+        "VCPKG_TARGET_TRIPLET": "x64-linux-clang-asan",
+        "VCPKG_CXX_FLAGS": "-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer",
+        "VCPKG_LINKER_FLAGS": "-fsanitize=address,undefined",
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O1 -g",
+        "QUARRY_TIDY": "OFF"
+      }
+    },
+    {
+      "name": "linux-tsan",
+      "displayName": "Linux with the thread sanitizer",
+      "inherits": "linux-asan",
+      "cacheVariables": {
+        "VCPKG_TARGET_TRIPLET": "x64-linux-clang-tsan",
+        "VCPKG_CXX_FLAGS": "-fsanitize=thread -fno-omit-frame-pointer",
+        "VCPKG_LINKER_FLAGS": "-fsanitize=thread"
+      }
+    },
+    {
+      "name": "browser",
+      "displayName": "WebAssembly for the studio",
+      "inherits": "base",
+      "cacheVariables": {
+        "VCPKG_TARGET_TRIPLET": "wasm32-emscripten",
+        "VCPKG_CHAINLOAD_TOOLCHAIN_FILE": "${sourceDir}/tools/emsdk/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake",
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    }
+  ]
+}

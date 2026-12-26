@@ -1,0 +1,18 @@
+# Clang with its own standard library, the same one the browser build uses.
+foreach(name IN ITEMS clang++-23 clang++)
+  find_program(QUARRY_CLANG ${name} HINTS "$ENV{QUARRY_LLVM}/bin")
+endforeach()
+if(NOT QUARRY_CLANG)
+  message(FATAL_ERROR "Clang 23 was not found. Install it or set QUARRY_LLVM to its folder.")
+endif()
+get_filename_component(folder ${QUARRY_CLANG} DIRECTORY)
+string(REPLACE "clang++" "clang" c_compiler ${QUARRY_CLANG})
+set(CMAKE_SYSTEM_NAME Linux)
+set(CMAKE_SYSTEM_PROCESSOR x86_64)
+set(CMAKE_C_COMPILER ${c_compiler})
+set(CMAKE_CXX_COMPILER ${QUARRY_CLANG})
+set(CMAKE_CXX_FLAGS_INIT "-stdlib=libc++ ${VCPKG_CXX_FLAGS}")
+set(CMAKE_C_FLAGS_INIT "${VCPKG_C_FLAGS}")
+set(CMAKE_EXE_LINKER_FLAGS_INIT "-static-libstdc++ -fuse-ld=lld ${VCPKG_LINKER_FLAGS}")
+# The static library leaves the support for exceptions to a library of its own.
+set(CMAKE_CXX_STANDARD_LIBRARIES_INIT "-Wl,-Bstatic -lc++abi -Wl,-Bdynamic")
