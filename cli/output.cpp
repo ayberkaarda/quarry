@@ -210,9 +210,11 @@ std::string render(QueryResult& result, Format format) {
 }
 
 std::string render(const Error& error, std::string_view query) {
-    static constexpr std::array<std::string_view, 11> kinds = {
-        "syntax error",  "not supported", "error",     "overflow",   "conversion error", "error",
-        "limit reached", "out of memory", "cancelled", "file error", "damaged file"};
+    // One for each ErrorCode, in the same order.
+    static constexpr auto kinds = std::to_array<std::string_view>(
+        {"syntax error", "not supported", "error", "overflow", "conversion error", "error", "error",
+         "limit reached", "out of memory", "cancelled", "file error", "damaged file"});
+    static_assert(kinds.size() == static_cast<std::size_t>(ErrorCode::damaged) + 1);
     std::string result = std::format("{}: {}\n", kinds[static_cast<std::size_t>(error.code)], error.message);
     if (error.where && error.where->begin <= query.size() && !query.empty()) {
         const std::size_t begin = error.where->begin;
