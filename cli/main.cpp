@@ -67,10 +67,13 @@ int complain(const Error& error, std::string_view query = {}) {
     return 1;
 }
 
-int run_queries(const Database& database, const std::string& text, Format format) {
+int run_queries(Database& database, const std::string& text, Format format) {
     Connection connection(database);
     const auto done = connection.run(text, [&](QueryResult result) { write_out(render(result, format)); });
-    return done ? 0 : complain(done.error(), text);
+    const int code = done ? 0 : complain(done.error(), text);
+    // Also after an error, because the statements before it have worked.
+    const auto saved = database.save();
+    return saved ? code : complain(saved.error());
 }
 
 Result<void> load(Database& database, const LoadArguments& arguments, bool quiet) {
@@ -108,6 +111,7 @@ Result<void> load(Database& database, const LoadArguments& arguments, bool quiet
                     "change a type with --type column=TYPE, or leave these rows out with --skip-bad");
     }
     QUARRY_CHECK(database.create(std::move(loaded.table)));
+    QUARRY_CHECK(database.save());
     report(std::to_string(rows) + " rows in table " + name +
            (bad > 0 ? ", " + std::to_string(bad) + " left out" : "") + "\n");
     return {};
@@ -119,6 +123,10 @@ int run(int argc, char** argv) {
     use_binary_streams();
     app.set_version_flag("--version", "quarry " + std::string(version));
     app.footer("Without a command a shell reads SQL from the terminal or from a pipe.");
+    std::string path;
+    app.add_option("database", path,
+                   "A .qry file with tables, which is created if it does not exist. Without one, tables live "
+                   "in memory");
     std::string query;
     app.add_option("-c", query, "Run these statements and stop");
     Format format = Format::table;
@@ -146,7 +154,7 @@ int run(int argc, char** argv) {
 
     LoadArguments arguments;
     CLI::App* const command = app.add_subcommand(
-        "load", "Read a CSV file into memory, show its types and the rows that do not fit");
+        "load", "Read a CSV file into a new table, show its types and the rows that do not fit");
     command->fallthrough();
     command->add_option("file", arguments.file, "The CSV file")->required();
     command->add_option("--table", arguments.table, "Name of the table; without it the name of the file");
@@ -165,7 +173,10 @@ int run(int argc, char** argv) {
     for (const std::string& rule : without)
         options.rules.*rules.at(rule) = false;
 
-    Database database(options);
+    auto opened = path.empty() ? Result<Database>(Database(options)) : Database::open(path, options);
+    if (!opened)
+        return complain(opened.error());
+    Database& database = *opened;
     if (command->parsed()) {
         const bool more = !query.empty();
         if (const auto loaded = load(database, arguments, more); !loaded)

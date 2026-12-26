@@ -1,6 +1,8 @@
 #include "shell.hpp"
 
+#include "engine/api/storage_report.hpp"
 #include "engine/sql/token.hpp"
+#include "engine/storage/table_file.hpp"
 
 #include <array>
 #include <cstdio>
@@ -29,6 +31,9 @@ bool is_terminal() {
 
 constexpr std::string_view help = "SQL ends with a semicolon.\n"
                                   ".tables           the tables and their columns\n"
+                                  ".columns TABLE    how the columns of a table are stored\n"
+                                  ".save [FILE]      write all tables, to a new file or to the open one\n"
+                                  ".check            read the whole file and look for damage\n"
                                   ".format NAME      write results as table, csv or json\n"
                                   ".help             this text\n"
                                   ".quit             end the shell\n";
@@ -41,6 +46,14 @@ std::string describe(const Database& database) {
             text += std::format("  {} {}\n", column.name, column.type.to_string());
     }
     return text.empty() ? "there are no tables\n" : text;
+}
+
+Result<void> check(const Database& database) {
+    for (const storage::TablePtr& table : database.catalogue().tables()) {
+        if (table->stored)
+            QUARRY_CHECK(storage::verify(*table->stored));
+    }
+    return {};
 }
 
 /// Whether the text ends with a semicolon that is no part of a text or comment.
@@ -71,10 +84,25 @@ void write_out(std::string_view text) {
     static_cast<void>(std::fflush(stdout));
 }
 
-int run_shell(const Database& database, Format format) {
+int run_shell(Database& database, Format format) {
     const bool terminal = is_terminal();
-    if (terminal)
-        write_out("Tables live in memory until the shell ends. .help shows the commands.\n");
+    if (terminal) {
+        const std::size_t tables = database.catalogue().tables().size();
+        write_out(database.path().empty()
+                      ? "Tables live in memory until the shell ends, or until .save FILE.\n"
+                      : std::format("{}: {} table{}. Changes are saved after every statement.\n",
+                                    database.path(), tables, tables == 1 ? "" : "s"));
+        write_out(".help shows the commands.\n");
+    }
+    // What a command or a statement has done, whether it worked, and whether the shell goes on.
+    const auto report = [&](const Result<void>& done, std::string_view sql) {
+        if (!done) {
+            const std::string message = render(done.error(), sql);
+            static_cast<void>(std::fflush(stdout)); // what came before the error stays before it
+            static_cast<void>(std::fwrite(message.data(), 1, message.size(), stderr));
+        }
+        return done.has_value() || terminal;
+    };
     Connection connection(database);
     std::string text;
     std::string line;
@@ -82,16 +110,37 @@ int run_shell(const Database& database, Format format) {
     const auto run = [&] {
         const auto done =
             connection.run(text, [&](QueryResult result) { write_out(render(result, format)); });
-        if (!done) {
-            const std::string message = render(done.error(), text);
-            static_cast<void>(std::fwrite(message.data(), 1, message.size(), stderr));
-        }
+        const bool worked = report(done, text);
         text.clear();
-        return done.has_value() || terminal;
+        // Also after an error, because the statements before it have worked.
+        return report(database.save(), {}) && worked;
+    };
+    const auto columns = [&](std::string_view name) -> Result<void> {
+        const storage::TablePtr table = database.catalogue().find(name);
+        if (!table)
+            return fail(ErrorCode::binding, std::format("there is no table {}", name));
+        QUARRY_TRY(result, storage_report(*table));
+        write_out(render(result, format));
+        return {};
     };
     const auto command = [&] {
+        const std::size_t space = line.find(' ');
+        const std::string argument = space == std::string::npos ? "" : line.substr(space + 1);
         if (line == ".tables") {
             write_out(describe(database));
+        } else if (line.starts_with(".columns ")) {
+            return report(columns(argument), {});
+        } else if (line == ".save" && database.path().empty()) {
+            return report(fail(ErrorCode::file, "no file is open", "name one with .save FILE"), {});
+        } else if (line == ".save") {
+            return report(database.save(), {});
+        } else if (line.starts_with(".save ")) {
+            return report(database.save_as(argument), {});
+        } else if (line == ".check") {
+            const auto done = check(database);
+            if (done)
+                write_out("no damage was found\n");
+            return report(done, {});
         } else if (line == ".format table" || line == ".format csv" || line == ".format json") {
             format = line.ends_with("table") ? Format::table
                      : line.ends_with("csv") ? Format::csv
@@ -99,6 +148,7 @@ int run_shell(const Database& database, Format format) {
         } else {
             write_out(help);
         }
+        return true;
     };
     while (true) {
         if (terminal)
@@ -110,7 +160,8 @@ int run_shell(const Database& database, Format format) {
         if (text.empty() && line.starts_with('.')) {
             if (line == ".quit" || line == ".exit")
                 return 0;
-            command();
+            if (!command())
+                return 1;
             continue;
         }
         if (text.empty() && line.find_first_not_of(" \t") == std::string::npos)
