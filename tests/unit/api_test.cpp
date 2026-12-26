@@ -4,6 +4,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <chrono>
+#include <format>
 #include <string>
 
 using namespace quarry;
@@ -109,11 +110,11 @@ TEST_CASE("the time to bind a list grows with its length only", "[api]") {
         return duration.count();
     };
     const std::string plain = list("", "");
-    const double once = time("select " + plain + " from t");
+    const double once = time(std::format("select {} from t", plain));
     // Each of these takes far longer if every expression is compared with every other one.
-    CHECK(time("select " + plain + " from t group by " + plain) < 10 * once);
-    CHECK(time("select " + list("sum(", ")") + " from t") < 10 * once);
-    CHECK(time("select a from t order by " + plain) < 10 * once);
+    CHECK(time(std::format("select {0} from t group by {0}", plain)) < 10 * once);
+    CHECK(time(std::format("select {} from t", list("sum(", ")"))) < 10 * once);
+    CHECK(time(std::format("select a from t order by {}", plain)) < 10 * once);
 }
 
 TEST_CASE("the deepest expressions run", "[api]") {

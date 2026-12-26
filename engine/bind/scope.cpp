@@ -204,8 +204,10 @@ Result<Expression> arithmetic(sql::BinaryOperator op, Expression left, Expressio
     const auto keep_digits = [&](Operation operation, const Type& type) -> Result<Expression> {
         const bool small = type.width <= max_short_decimal_width;
         const std::uint8_t room = small ? max_short_decimal_width : max_decimal_width;
-        QUARRY_ASSIGN(left, cast(std::move(left), Type::decimal(room, as_decimal(left.type).scale)));
-        QUARRY_ASSIGN(right, cast(std::move(right), Type::decimal(room, as_decimal(right.type).scale)));
+        for (Expression* const side : {&left, &right}) {
+            const Type wide = Type::decimal(room, as_decimal(side->type).scale);
+            QUARRY_ASSIGN(*side, cast(std::move(*side), wide));
+        }
         return make(operation, type, where, std::move(left), std::move(right));
     };
     if (op == sql::BinaryOperator::modulo) {
