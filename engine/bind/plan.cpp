@@ -122,6 +122,34 @@ Result<void> replace_columns(Expression& expression, const Replacements& replace
     return fail(ErrorCode::limit, "this expression becomes too large", {}, where);
 }
 
+namespace {
+
+Result<void> check_depth(const Plan& plan, std::size_t left) {
+    if (left == 0) {
+        return fail(
+            ErrorCode::limit,
+            std::format("the plan of this query has more than {} steps below each other", max_plan_depth));
+    }
+    Result<void> done;
+    for_each_expression(plan, [&](const Expression& expression) {
+        if (done && depth_of(expression, max_expression_depth) > max_expression_depth) {
+            done = fail(
+                ErrorCode::limit,
+                std::format("this expression gets more than {} levels in the plan", max_expression_depth), {},
+                expression.where);
+        }
+    });
+    for (const PlanPtr& input : plan.inputs) {
+        if (done)
+            done = check_depth(*input, left - 1);
+    }
+    return done;
+}
+
+} // namespace
+
+Result<void> check_depth(const Plan& plan) { return check_depth(plan, max_plan_depth); }
+
 Result<void> place_columns(Plan& plan) {
     for (const PlanPtr& input : plan.inputs)
         QUARRY_CHECK(place_columns(*input));

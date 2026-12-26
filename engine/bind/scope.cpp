@@ -1,6 +1,7 @@
 #include "engine/bind/query_binder.hpp"
 
 #include "engine/common/text.hpp"
+#include "engine/sql/parser.hpp"
 #include "engine/sql/print.hpp"
 
 #include <algorithm>
@@ -412,6 +413,8 @@ Result<Expression> ExpressionBinder::subquery(const sql::Expression& expression)
         }
     }
     QUARRY_TRY(value, queries.subquery(expression, *this));
+    // What is computed after the join becomes a part of the expression around the subquery.
+    QUARRY_CHECK(queries.check_level(expression.where, depth_of(value, sql::max_depth)));
     if (known_subqueries != nullptr && !subqueries.empty())
         known_subqueries->emplace(key, KnownSubquery{value, subqueries.back().uses});
     return value;

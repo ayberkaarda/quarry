@@ -47,8 +47,8 @@ class QueryBinder {
         QueryBinder& binder_;
         std::uint32_t levels_;
     };
-    /// Fails if there are too many levels for the stack.
-    [[nodiscard]] Result<void> check_level(SourceRange where) const;
+    /// Fails if there are too many levels for the stack, with `more` below this one.
+    [[nodiscard]] Result<void> check_level(SourceRange where, std::size_t more = 0) const;
 
   private:
     /// The tables of a FROM, and what their columns are called.

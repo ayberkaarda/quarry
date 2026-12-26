@@ -182,4 +182,35 @@ TEST_CASE("the deepest plans run", "[api]") {
     for (int index = 0; index < 10; ++index)
         growing += " as x)";
     CHECK(connection.query(growing + " as x where b > 0)").error().code == ErrorCode::limit);
+
+    // Conditions above an aggregate that become a part of the value.
+    const auto conditions = [](const std::string& condition, std::size_t count) {
+        return condition + repeat(" and " + condition, count - 1);
+    };
+    const auto having = [&](std::size_t queries, std::size_t count) {
+        std::string query =
+            "select count(*) as c from t as u where u.a = t.a having " + conditions("count(*) >= 0", count);
+        for (std::size_t index = 0; index < queries; ++index)
+            query = std::format("select c from ({}) as q where {}", query, conditions("c >= 0", count));
+        return std::format("select ({}) from t", query);
+    };
+    CHECK(connection.query(having(1, 490)));
+    CHECK(connection.query(having(2, 490)));
+    CHECK(connection.query(having(20, 100)));
+    CHECK(connection.query(having(40, 20)));
+
+    // The value of a subquery is as deep as its parts, and so is what is around it.
+    const auto around = [&](std::size_t inside, std::size_t outside) {
+        return connection.query("select (select count(*)" + repeat(" + 0", inside) +
+                                " from t as u where u.a = t.a)" + repeat(" + 0", outside) + " from t");
+    };
+    CHECK(around(100, 300));
+    CHECK(around(400, 400).error().code == ErrorCode::limit);
+
+    // A column of the subquery that uses the outer row is put into the condition.
+    CHECK(connection.query("select a from t where exists (select 1 from (select t.a" + repeat(" + 0", 240) +
+                           " as x from t as u) as q where x" + repeat(" + 0", 480) + " = 1)"));
+
+    // Every second level gets a cast that is not in the query.
+    CHECK(connection.query("select " + repeat("length(", 90) + "a" + repeat(" || 'x')", 90) + " from t"));
 }

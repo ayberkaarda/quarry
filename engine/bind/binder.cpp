@@ -209,8 +209,8 @@ std::optional<JoinKind> filters_by(const Expression& condition, const Subquery& 
 
 } // namespace
 
-Result<void> QueryBinder::check_level(SourceRange where) const {
-    if (levels_ <= sql::max_depth)
+Result<void> QueryBinder::check_level(SourceRange where, std::size_t more) const {
+    if (levels_ + more <= sql::max_depth)
         return {};
     return fail(
         ErrorCode::limit,
@@ -900,7 +900,9 @@ Result<storage::TablePtr> find_table(const sql::Name& name, const storage::Catal
 
 Result<PlanPtr> bind_query(const sql::Query& query, std::string_view text,
                            const storage::Catalogue& catalogue) {
-    return QueryBinder(text, catalogue).query(query, nullptr, nullptr, false);
+    QUARRY_TRY(plan, QueryBinder(text, catalogue).query(query, nullptr, nullptr, false));
+    QUARRY_CHECK(check_depth(*plan));
+    return plan;
 }
 
 Result<std::vector<ColumnInfo>> bind_columns(const std::vector<sql::ColumnDefinition>& columns) {

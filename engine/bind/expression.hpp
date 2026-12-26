@@ -80,6 +80,12 @@ struct Expression {
 
 [[nodiscard]] Expression make_column(std::size_t index, Type type, SourceRange where);
 [[nodiscard]] Expression make_constant(Vector value, SourceRange where);
+/// `parts` with AND or OR between them, in this order. The tree is as flat as
+/// possible, so thousands of parts need only a few levels.
+[[nodiscard]] Expression combine(std::vector<Expression> parts, Operation operation);
+
+/// How many levels an expression has. Counts no further than `most` + 1.
+[[nodiscard]] std::size_t depth_of(const Expression& expression, std::size_t most);
 
 /// Whether CAST can turn values of one type into another. It may still fail for
 /// a single value.

@@ -49,18 +49,16 @@ bool has_inner(const Expression& expression, std::size_t first) {
     return found;
 }
 
+/// The value if all conditions are true, and NULL otherwise. A condition is only
+/// computed if those before it are true.
 Expression when(std::vector<Expression> conditions, Expression value) {
     const SourceRange where = value.where;
     const Type type = value.type;
-    // Nested and not one AND, so that a condition is computed only if those before it are true.
-    for (; !conditions.empty(); conditions.pop_back()) {
-        std::vector<Expression> arguments;
-        arguments.push_back(std::move(conditions.back()));
-        arguments.push_back(std::move(value));
-        arguments.push_back(make_constant(Vector::null(type), where));
-        value = make(Operation::choose, type, where, std::move(arguments));
-    }
-    return value;
+    std::vector<Expression> arguments;
+    arguments.push_back(combine(std::move(conditions), Operation::logical_and));
+    arguments.push_back(std::move(value));
+    arguments.push_back(make_constant(Vector::null(type), where));
+    return make(Operation::choose, type, where, std::move(arguments));
 }
 
 struct Pulled {

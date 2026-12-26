@@ -161,4 +161,35 @@ Result<Expression> written_cast(Expression operand, const Type& type, SourceRang
     return make_cast(std::move(operand), type, where);
 }
 
+Expression combine(std::vector<Expression> parts, Operation operation) {
+    // Joins neighbours until one is left.
+    while (parts.size() > 1) {
+        std::vector<Expression> next;
+        next.reserve((parts.size() + 1) / 2);
+        for (std::size_t index = 0; index + 1 < parts.size(); index += 2) {
+            Expression both;
+            both.operation = operation;
+            both.type = Type{TypeId::boolean};
+            both.where = {parts[index].where.begin, parts[index + 1].where.end};
+            both.arguments.push_back(std::move(parts[index]));
+            both.arguments.push_back(std::move(parts[index + 1]));
+            next.push_back(std::move(both));
+        }
+        if (parts.size() % 2 == 1)
+            next.push_back(std::move(parts.back()));
+        parts = std::move(next);
+    }
+    return std::move(parts[0]);
+}
+
+std::size_t depth_of(const Expression& expression, std::size_t most) {
+    std::size_t deepest = 0;
+    for (const Expression& argument : expression.arguments) {
+        if (deepest >= most)
+            break;
+        deepest = std::max(deepest, depth_of(argument, most - 1));
+    }
+    return deepest + 1;
+}
+
 } // namespace quarry::bind

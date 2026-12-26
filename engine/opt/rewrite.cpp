@@ -14,8 +14,6 @@ namespace {
 
 using namespace bind;
 
-constexpr Type boolean{TypeId::boolean};
-
 /// Appends the parts of `a op b op c`.
 void split(Expression expression, Operation operation, std::vector<Expression>& parts) {
     if (expression.operation != operation) {
@@ -24,20 +22,6 @@ void split(Expression expression, Operation operation, std::vector<Expression>& 
     }
     for (Expression& argument : expression.arguments)
         split(std::move(argument), operation, parts);
-}
-
-Expression combine(std::vector<Expression> parts, Operation operation) {
-    Expression result = std::move(parts[0]);
-    for (std::size_t index = 1; index < parts.size(); ++index) {
-        Expression next;
-        next.operation = operation;
-        next.type = boolean;
-        next.where = {result.where.begin, parts[index].where.end};
-        next.arguments.push_back(std::move(result));
-        next.arguments.push_back(std::move(parts[index]));
-        result = std::move(next);
-    }
-    return result;
 }
 
 /// (a AND b) OR (a AND c) becomes a AND (b OR c). That is also right if a is null.
@@ -168,9 +152,9 @@ class Mover {
         std::vector<Expression> above;
         for (Expression& condition : conditions) {
             Expression other = condition;
-            QUARRY_CHECK(replace_columns(other, replacements));
             std::size_t left = 100;
-            const bool good = is_small(other, left) && !can_fail(other);
+            const bool good =
+                replace_columns(other, replacements) && is_small(other, left) && !can_fail(other);
             (good ? below : above).push_back(good ? std::move(other) : std::move(condition));
         }
         conditions = std::move(above);
@@ -419,6 +403,7 @@ Result<PlanPtr> rewrite(PlanPtr plan, const Rules& rules) {
         Pruner().prune(*plan, ids_of(*plan));
     if (rules.top_rows)
         limit_sorts(*plan, std::nullopt);
+    QUARRY_CHECK(check_depth(*plan));
     return plan;
 }
 

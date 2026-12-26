@@ -182,6 +182,14 @@ void for_each_column(ExpressionType& expression, Function&& function) {
 using Replacements = std::map<std::size_t, Expression>;
 [[nodiscard]] Result<void> replace_columns(Expression& expression, const Replacements& replacements);
 
+/// How deep a plan and the expressions in it may be. Everything that works on them
+/// uses recursion, and the stack of a browser worker has 1 MB. The text of a query
+/// has at most 500 levels, but casts and subqueries that become joins can add more.
+inline constexpr std::size_t max_plan_depth = 1'000;
+inline constexpr std::size_t max_expression_depth = 1'000;
+/// Whoever builds plans or expressions that can be deeper than the query calls this.
+[[nodiscard]] Result<void> check_depth(const Plan& plan);
+
 /// The last step before a plan runs: `index` of every column becomes its position
 /// in the input. For the conditions of a join the right side follows the left one.
 [[nodiscard]] Result<void> place_columns(Plan& plan);
