@@ -4,3 +4,5 @@
 *.wasm binary
 *.qry binary
 tests/fuzz/corpus/csv/* -text
+tests/cli/bytes.* -text
+tests/cli/invalid.sql -text

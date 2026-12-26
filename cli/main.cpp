@@ -113,6 +113,7 @@ Result<void> load(Database& database, const LoadArguments& arguments, bool quiet
 int run(int argc, char** argv) {
     CLI::App app{"Columnar SQL engine with a visible query plan", "quarry"};
     argv = app.ensure_utf8(argv);
+    use_binary_streams();
     app.set_version_flag("--version", "quarry " + std::string(version));
     app.footer("Without a command a shell reads SQL from the terminal or from a pipe.");
     std::string query;

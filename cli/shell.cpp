@@ -9,6 +9,7 @@
 #include <string>
 
 #ifdef _WIN32
+#include <fcntl.h>
 #include <io.h>
 #else
 #include <unistd.h>
@@ -45,14 +46,25 @@ std::string describe(const Database& database) {
 /// Whether the text ends with a semicolon that is no part of a text or comment.
 bool is_complete(const std::string& text) {
     const auto tokens = sql::tokenize(text);
-    // An open quote goes on in the next line. Other mistakes are reported now.
-    if (!tokens)
-        return text.find('"') == std::string::npos && text.find('\'') == std::string::npos &&
-               text.find("/*") == std::string::npos;
+    if (!tokens) {
+        // An open quote goes on in the next line. Other mistakes are reported now.
+        const auto& where = tokens.error().where;
+        const std::string mistake = where ? text.substr(where->begin, where->end - where->begin) : "";
+        return mistake != "'" && mistake != "\"" && mistake != "/*";
+    }
     return tokens->size() == 1 || (*tokens)[tokens->size() - 2].is_symbol(";");
 }
 
 } // namespace
+
+void use_binary_streams() {
+#ifdef _WIN32
+    for (std::FILE* const stream : {stdin, stdout}) {
+        if (_isatty(_fileno(stream)) == 0)
+            static_cast<void>(_setmode(_fileno(stream), _O_BINARY));
+    }
+#endif
+}
 
 void write_out(std::string_view text) {
     static_cast<void>(std::fwrite(text.data(), 1, text.size(), stdout));

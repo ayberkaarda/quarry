@@ -27,3 +27,13 @@ set_tests_properties(cli_skip_bad PROPERTIES PASS_REGULAR_EXPRESSION
 add_test(NAME cli_bad_type COMMAND quarry load ${plays} --type "day=DECIMAL(15,4")
 set_tests_properties(cli_bad_type PROPERTIES PASS_REGULAR_EXPRESSION
                      "syntax error: --type day=DECIMAL\\(15,4: expected")
+
+# The shell reads these files from its standard input.
+set(shell -DQUARRY=$<TARGET_FILE:quarry>)
+set(files ${PROJECT_SOURCE_DIR}/tests/cli)
+add_test(NAME cli_shell_bytes
+         COMMAND ${CMAKE_COMMAND} ${shell} -DINPUT=${files}/bytes.sql -DOUTPUT=bytes.out -DEXPECTED=${files}/bytes.csv
+                 -P ${files}/shell.cmake)
+add_test(NAME cli_shell_not_utf8
+         COMMAND ${CMAKE_COMMAND} ${shell} -DINPUT=${files}/invalid.sql -DOUTPUT=invalid.out "-DPROBLEM=line 1: SELECT 'open \\xff"
+                 -P ${files}/shell.cmake)
