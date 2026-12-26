@@ -31,7 +31,11 @@ EQUAL = 0.05
 
 def documents(file: Path, statement: str, *options: str) -> list[dict]:
     done = subprocess.run(
-        [binary(), file, *options], input=statement, capture_output=True, encoding="utf-8", check=True
+        [binary(), file, "--threads", "1", *options],
+        input=statement,
+        capture_output=True,
+        encoding="utf-8",
+        check=True,
     )
     return [json.loads(line) for line in done.stdout.splitlines()]
 

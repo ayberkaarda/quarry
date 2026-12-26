@@ -28,6 +28,17 @@ def test_tpch(tpch, query, vector_size, stored):
     compare(result[-1], connection, text)
 
 
+@pytest.mark.parametrize("query", TPCH_QUERIES)
+def test_tpch_with_threads(tpch, query):
+    """The number of threads changes nothing, not even the order of the rows, and little memory neither."""
+    connection, _, file = tpch
+    text = (QUERIES / f"{query}.sql").read_text(encoding="utf-8")
+    one = run(text, file=file, threads=1)[-1]
+    compare(one, connection, text)
+    for threads, memory in ((2, None), (3, None), (8, None), (1, "200KB"), (8, "200KB"), (8, "1MB")):
+        assert run(text, file=file, threads=threads, memory=memory)[-1] == one, f"{threads} {memory}"
+
+
 @pytest.fixture(scope="session")
 def sample(tmp_path_factory):
     """Random rows with many nulls and few different values."""
@@ -76,6 +87,9 @@ def test_small(sample, query):
     for vector_size in (7, 2048):
         compare(run(f"{setup}{query};", vector_size)[-1], connection, query)
         compare(run(f"{query};", vector_size, file=stored)[-1], connection, query)
+    for memory in (None, "100KB"):
+        many = run(f"{setup}{query};", threads=8, morsel_rows=100, memory=memory)
+        compare(many[-1], connection, query)
 
 
 def test_random_joins():

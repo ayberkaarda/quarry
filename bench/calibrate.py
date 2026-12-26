@@ -38,7 +38,7 @@ from (select {NUMBER} as n, cast(cast({NUMBER} as bigint) * 7919 % 1000003 as in
 def measure(file: Path, query: str, operation: str) -> tuple[float, dict]:
     """The nanoseconds of the first step with this name, and the step."""
     # Rules that move work into other steps are off.
-    command = [binary(), file, "--without", "join-order"]
+    command = [binary(), file, "--threads", "1", "--without", "join-order"]
     statement = f"explain (analyze, format json) {query};\n"
     done = subprocess.run(command, input=statement * RUNS, capture_output=True, encoding="utf-8", check=True)
     steps = []
