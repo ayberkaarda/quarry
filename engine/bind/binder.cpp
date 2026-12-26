@@ -489,8 +489,11 @@ PlanPtr QueryBinder::sort(PlanPtr input, const std::vector<OrderKey>& keys) {
 PlanPtr QueryBinder::project(PlanPtr input, std::vector<Item> items) {
     Project node;
     std::vector<PlanColumn> columns;
+    std::set<std::size_t> used;
     for (Item& item : items) {
-        const bool plain = item.value.operation == Operation::column;
+        // A column keeps its number, but only once: names are looked up by the number, so
+        // two columns with the same one would get the same name in the next SELECT.
+        const bool plain = item.value.operation == Operation::column && used.insert(item.value.index).second;
         columns.push_back({plain ? item.value.index : ids_.take(), std::move(item.name), item.value.type});
         node.expressions.push_back(std::move(item.value));
     }

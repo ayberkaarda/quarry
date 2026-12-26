@@ -565,6 +565,25 @@ INTEGER | VARCHAR
 4 | x
 4 | y
 
+# one column under two names
+query
+select b from (select a, b from (select id as a, id as b from l) as q) as p order by b
+----
+INTEGER
+1
+2
+3
+4
+5
+
+query
+select p.a, p.b, r.t from (select a, b from (select k as a, k as b from l) as q order by a, b limit 2) as p left join r on p.b = r.k order by 1, 3
+----
+INTEGER | INTEGER | VARCHAR
+10 | 10 | NULL
+20 | 20 | x
+20 | 20 | y
+
 # HAVING, DISTINCT and UNION ALL over joins
 query
 select l.k, count(t) from l left join r on l.k = r.k group by l.k having count(*) > 1 order by 1
