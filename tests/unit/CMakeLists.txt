@@ -5,6 +5,7 @@ add_executable(unit_tests
   csv_test.cpp
   features_test.cpp
   int128_test.cpp
+  kernels_test.cpp
   parser_test.cpp
   values_test.cpp
 )
