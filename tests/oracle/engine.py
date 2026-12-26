@@ -3,6 +3,7 @@
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Iterable
@@ -78,6 +79,15 @@ def sort_key(row: list) -> list[str]:
     return [f"{value:.6e}" if isinstance(value, float) else str(value) for value in row]
 
 
+def without_subqueries(query: str) -> str:
+    """The query without everything in parentheses. The order of a subquery says nothing about the result."""
+    while True:
+        shorter = re.sub(r"\([^()]*\)", "", query)
+        if shorter == query:
+            return query
+        query = shorter
+
+
 def compare(result: dict, connection, query: str) -> None:
     cursor = connection.execute(query)
     types = [expected_type(str(column[1])) for column in cursor.description]
@@ -91,7 +101,7 @@ def compare(result: dict, connection, query: str) -> None:
         for row in result["rows"]
     ]
     assert len(actual) == len(expected)
-    if "order by" not in query.lower():
+    if "order by" not in without_subqueries(query.lower()):
         # Without ORDER BY the order of rows says nothing.
         actual, expected = (sorted(rows, key=sort_key) for rows in (actual, expected))
     for number, (left, right) in enumerate(zip(actual, expected, strict=True)):
