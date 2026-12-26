@@ -30,6 +30,16 @@ TEST_CASE("a file appears under its name only when it is complete") {
     CHECK(read_file(path) == "first" + std::string(3'000'000, 'x'));
 }
 
+TEST_CASE("a file can be read as soon as it has its name") {
+    // On Windows a file that is open without sharing cannot be opened again. It is still
+    // open for writing at the moment when it gets its name.
+    const Folder folder("shared");
+    const std::string path = folder.file("a.qry");
+    const auto file = AtomicFile::create(path);
+    REQUIRE((*file)->write(std::string(2'000'000, 'x')));
+    CHECK(open_file(path + std::string(unfinished)));
+}
+
 TEST_CASE("a file that is not finished leaves the old one as it was") {
     const Folder folder("unfinished");
     const std::string path = folder.file("a.qry");

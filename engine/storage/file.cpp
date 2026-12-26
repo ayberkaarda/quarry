@@ -74,7 +74,10 @@ class Handle {
     Handle(Handle&& other) noexcept : raw_(std::exchange(other.raw_, none())) {}
     Handle(const Handle&) = delete;
     Handle& operator=(const Handle&) = delete;
-    Handle& operator=(Handle&&) = delete;
+    Handle& operator=(Handle&& other) noexcept {
+        std::swap(raw_, other.raw_);
+        return *this;
+    }
     ~Handle() { reset(); }
 
     void reset() {
@@ -273,8 +276,10 @@ Result<Handle> open_to_write(const std::filesystem::path& place, const std::file
                              const std::string& name) {
 #ifdef _WIN32
     static_cast<void>(target); // the folder decides who may read the file
-    Handle file(CreateFileW(place.c_str(), GENERIC_WRITE | DELETE, 0, nullptr, CREATE_ALWAYS,
-                            FILE_ATTRIBUTE_NORMAL, nullptr));
+    // Others may read it, because it is still open when it gets its name. A second
+    // writer is refused, because it would have to share writing.
+    Handle file(CreateFileW(place.c_str(), GENERIC_WRITE | DELETE, FILE_SHARE_READ | FILE_SHARE_DELETE,
+                            nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
     if (!file)
         return cannot("written", name, last_problem());
     return file;
@@ -364,10 +369,11 @@ Result<void> AtomicFile::State::rename() const {
         return {};
     return cannot("replaced", name, last_problem());
 #else
+    const std::filesystem::path folder = target.has_parent_path() ? target.parent_path() : ".";
     if (::rename(place.c_str(), target.c_str()) != 0)
         return cannot("replaced", name, last_problem());
-    // The new name has to be stored too. Not every file system can do that for a folder.
-    const std::filesystem::path folder = target.has_parent_path() ? target.parent_path() : ".";
+    // From here on nothing fails, because the file has its name. That has to be stored
+    // too, but not every file system can do it for a folder.
     const Handle opened(::open(folder.c_str(), O_RDONLY | O_CLOEXEC));
     if (opened)
         static_cast<void>(::fsync(opened.get()));
@@ -389,13 +395,17 @@ Result<std::unique_ptr<AtomicFile>> AtomicFile::create(const std::string& path) 
         return cannot("written", path, "it is a folder");
     std::filesystem::path place = target;
     place += path_of(std::string(unfinished));
-    QUARRY_TRY(file, open_to_write(place, target, path));
-    return std::unique_ptr<AtomicFile>(new AtomicFile(
-        std::unique_ptr<State>(new State{path, std::move(target), std::move(place), std::move(file)})));
+    // All memory comes first, so that no file is left if there is not enough.
+    std::unique_ptr<AtomicFile> result(new AtomicFile(std::unique_ptr<State>(
+        new State{path, std::move(target), std::move(place), Handle(Handle::none())})));
+    State& state = *result->state_;
+    QUARRY_TRY(file, open_to_write(state.place, state.target, path));
+    state.file = std::move(file);
+    return result;
 }
 
 AtomicFile::~AtomicFile() {
-    if (state_->finished)
+    if (state_->finished || !state_->file)
         return;
     // While it is still open, so that it is not the file of somebody else.
 #ifdef _WIN32
