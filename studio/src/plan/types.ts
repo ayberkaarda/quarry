@@ -1,0 +1,213 @@
+// Made from schema/plan.schema.json by scripts/plan_types.py. Change the schema and not this file.
+
+export const PLAN_VERSION = 1;
+
+/** The plan of a query, every decision of the optimiser, and what was measured if the query ran. */
+export interface PlanDocument {
+  /** Changes if an older reader could not use the document any more. */
+  version: 1;
+  /** The text of the query. */
+  query: string;
+  settings: Settings;
+  /** The plan that runs. The inputs of a step follow it. */
+  steps: Step[];
+  decisions: Decisions;
+  /** Only if the query has run. */
+  measured: Measured | null;
+}
+
+/** The rules in the order in which they run. */
+export type RuleName = "fold-constants" | "common-conditions" | "move-conditions" | "prune-columns" | "join-order" | "top-rows";
+
+/** What an estimate relies on, from the best source to the worst one. With several sources it is the worst. */
+export type Basis = "counted" | "common values" | "histogram" | "distinct values" | "sample" | "spread" | "guess";
+
+/** How the order of the joins was found. */
+export type Algorithm = "dynamic programming" | "greedy search" | "as written" | "forced";
+
+/** One step of a plan as EXPLAIN shows it. */
+export interface Line {
+  /** The kind of the step, such as "inner join". */
+  operation: string;
+  /** The step with its columns and conditions. */
+  text: string;
+  /** How far the step is below the last one, which has 0. The inputs of a step follow it. */
+  depth: number;
+}
+
+/** The estimate for one condition. */
+export interface Condition {
+  /** The condition as SQL. */
+  condition: string;
+  /** The part of the rows, or of the pairs of rows, that is left. */
+  share: number;
+  basis: Basis;
+}
+
+/** What the optimiser expects of a step. */
+export interface Estimate {
+  /** Rows of the result. */
+  rows: number;
+  /** The predicted time of the step alone. */
+  milliseconds: number;
+  basis: Basis;
+  /** The conditions of the step. */
+  conditions: Condition[];
+}
+
+/** What a scan took from a file. */
+export interface FileRead {
+  /** Row groups that were read. */
+  groupsRead: number;
+  /** Row groups in which no row can pass the conditions. */
+  groupsSkipped: number;
+  /** Segments that were read. */
+  segmentsRead: number;
+  /** Segments of the skipped row groups. */
+  segmentsSkipped: number;
+  /** Bytes that were read. */
+  bytesRead: number;
+}
+
+/** What a step did. */
+export interface Actual {
+  /** Rows of the result. */
+  rows: number;
+  /** Rows of each input. */
+  inputRows: number[];
+  /** Chunks of the result. */
+  chunks: number;
+  /** The time of the step alone. */
+  milliseconds: number;
+  /** Only for a scan of a table in a file. */
+  file: FileRead | null;
+}
+
+/** One step of the plan that runs. */
+export interface Step {
+  /** The position in the list. */
+  id: number;
+  /** The step that takes the rows of this one. Nothing for the first step. */
+  parent: number | null;
+  /** How far the step is below the first one. */
+  depth: number;
+  /** The kind of the step, such as "inner join". */
+  operation: string;
+  /** The step with its columns and conditions. */
+  text: string;
+  estimate: Estimate;
+  /** Only if the query has run. */
+  actual: Actual | null;
+  /** How far the estimated rows are from the actual ones, as a factor. */
+  qError: number | null;
+}
+
+/** A part of the text of the query. */
+export interface Place {
+  /** The first byte. */
+  begin: number;
+  /** The byte after the last one. */
+  end: number;
+  /** The line of the first byte, beginning with 1. */
+  line: number;
+}
+
+/** One thing that a rule changed. */
+export interface Change {
+  /** What changed. */
+  text: string;
+  /** The part of the query, if there is one. */
+  where: Place | null;
+}
+
+/** What a rule did. */
+export interface Rule {
+  name: RuleName;
+  /** The name for a heading. */
+  title: string;
+  /** What the rule does and why. */
+  description: string;
+  /** Whether the rule was on. */
+  enabled: boolean;
+  /** The time that the rule took. */
+  milliseconds: number;
+  /** Empty if nothing was to do. */
+  changes: Change[];
+  /** The plan before the rule, if it changed something. */
+  before: Line[] | null;
+  /** The plan after the rule, if it changed something. */
+  after: Line[] | null;
+}
+
+/** One of the inputs whose joins are put in order. */
+export interface Relation {
+  /** The name in the orders. */
+  name: string;
+  /** The step that gives the rows. */
+  step: string;
+  /** Rows before the conditions. */
+  tableRows: number;
+  /** Rows that are expected. */
+  rows: number;
+  /** Whether it is the right side of an outer, semi, anti, single or mark join. */
+  dependent: boolean;
+  /** Relations that have to be joined before it. */
+  needs: string[];
+}
+
+/** One order of the joins. */
+export interface Order {
+  /** The order with parentheses. The hash table is built from the right side of each join. */
+  order: string;
+  /** The predicted time of the joins alone. */
+  milliseconds: number;
+  /** Rows of the largest result between two joins. */
+  mostRows: number;
+  /** Whether the plan has this order. */
+  chosen: boolean;
+  /** Whether it is the order of the query. */
+  written: boolean;
+  /** Why it was chosen, or why it was not. */
+  reason: string;
+}
+
+/** Joins that were put in order together. */
+export interface Joins {
+  /** What is joined. */
+  relations: Relation[];
+  /** The conditions between them. */
+  conditions: Condition[];
+  algorithm: Algorithm;
+  /** How many orders there were to choose from. */
+  considered: number;
+  /** The chosen order first, then the cheapest others, and the order of the query. */
+  orders: Order[];
+  /** Why the joins could not be put in any order. */
+  note: string | null;
+}
+
+/** Everything that the optimiser decided. */
+export interface Decisions {
+  /** The time of the optimiser, without the time to write this down. */
+  milliseconds: number;
+  /** The plan before all rules. */
+  written: Line[];
+  /** All rules in the order in which they run. */
+  rules: Rule[];
+  /** Empty if the query has no joins or the rule is off. */
+  joins: Joins[];
+}
+
+/** What was asked for. */
+export interface Settings {
+  /** Rules that were off. */
+  disabledRules: RuleName[];
+  /** Orders of joins that were asked for. */
+  joinOrders: string[];
+}
+
+/** Measurements of the whole query. */
+export interface Measured {
+  /** The time from the first row to the last one. */
+  milliseconds: number;
+}
