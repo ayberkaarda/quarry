@@ -1,0 +1,7 @@
+# A failed REQUIRE ends a test, which the analysis does not know.
+InheritParentConfig: true
+Checks: >
+  -bugprone-unchecked-optional-access,
+  -bugprone-chained-comparison,
+  -bugprone-throwing-static-initialization,
+  -clang-analyzer-optin.core.EnumCastOutOfRange

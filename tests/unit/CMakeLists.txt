@@ -1,0 +1,16 @@
+find_package(Catch2 CONFIG REQUIRED)
+include(Catch)
+
+add_executable(unit_tests
+  features_test.cpp
+  int128_test.cpp
+)
+target_link_libraries(unit_tests PRIVATE quarry_engine Catch2::Catch2WithMain)
+
+if(EMSCRIPTEN)
+  # Tests that expect an exception of the test library need them switched on.
+  target_link_options(unit_tests PRIVATE -sALLOW_MEMORY_GROWTH -sSTACK_SIZE=1MB -sEXIT_RUNTIME=1)
+  add_test(NAME unit_tests COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:unit_tests>)
+else()
+  catch_discover_tests(unit_tests)
+endif()
