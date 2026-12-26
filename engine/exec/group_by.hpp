@@ -21,7 +21,7 @@ namespace quarry::exec {
 class GroupBy {
   public:
     GroupBy(Execution& execution, std::string_view name, const std::vector<Type>& keys,
-            std::vector<std::unique_ptr<Aggregator>> aggregators);
+            std::vector<std::unique_ptr<Aggregator>> aggregators, const OperatorMemory* other = nullptr);
 
     class Table;
     class GroupSource;
@@ -34,11 +34,13 @@ class GroupBy {
     [[nodiscard]] MemoryTrace trace() const;
     [[nodiscard]] const RowLayout& layout() const { return layout_; }
     [[nodiscard]] OperatorMemory& memory() { return memory_; }
+    [[nodiscard]] const OperatorMemory& memory() const { return memory_; }
 
   private:
     [[nodiscard]] Result<void> compact(std::vector<Rows>& rows);
     [[nodiscard]] Result<std::size_t> match(const std::vector<Rows>& rows, RowDirectory& directory,
-                                            std::vector<std::byte*>& all, std::vector<std::byte*>& into) const;
+                                            std::vector<std::byte*>& all,
+                                            std::vector<std::byte*>& into) const;
     /// The keys and then the aggregates. If somebody sees the order of the groups, a LIMIT may
     /// keep the chunk until the rows of the partition are gone. Then it needs its own texts.
     [[nodiscard]] Result<DataChunk> chunk_of(std::span<const std::byte* const> groups,
@@ -106,6 +108,7 @@ class AggregateStage : public Stage {
 
     [[nodiscard]] Result<SinkPtr> open(Worker& worker) override;
     [[nodiscard]] std::optional<std::size_t> step() const override { return step_; }
+    [[nodiscard]] std::size_t most_workers() const override { return groups_.memory().most_workers(); }
     /// After the last row. Pushes the groups into the next stage.
     [[nodiscard]] Result<void> finish(Stage& next, bool ordered);
 

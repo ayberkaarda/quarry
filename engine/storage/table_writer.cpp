@@ -81,7 +81,8 @@ struct TableWriter::State {
     [[nodiscard]] Result<Written> make_segment(const Vector& vector, std::size_t count,
                                                std::size_t column) const;
     [[nodiscard]] Result<void> copy_segments(const StoredTable& table);
-    static void describe(std::string& to, const Segment& segment, const Vector& smallest, const Vector& largest);
+    static void describe(std::string& to, const Segment& segment, const Vector& smallest,
+                         const Vector& largest);
 };
 
 Result<void> TableWriter::State::write_header() {
@@ -94,7 +95,8 @@ Result<void> TableWriter::State::write_header() {
     return sink.write(bytes);
 }
 
-void TableWriter::State::describe(std::string& to, const Segment& segment, const Vector& smallest, const Vector& largest) {
+void TableWriter::State::describe(std::string& to, const Segment& segment, const Vector& smallest,
+                                  const Vector& largest) {
     put(to, segment.size);
     put(to, segment.checksum);
     put(to, segment.nulls);
@@ -178,7 +180,8 @@ Result<TableWriter::State::Written> TableWriter::State::make_segment(const Vecto
             std::string above(cut_text(largest, zone_text));
             if (above.size() < largest.size())
                 above += '\xff';
-            describe(result.description, segment, Vector::text(cut_text(smallest, zone_text)), Vector::text(above));
+            describe(result.description, segment, Vector::text(cut_text(smallest, zone_text)),
+                     Vector::text(above));
         } else {
             describe(result.description, segment, Vector::constant(vector.type(), smallest),
                      Vector::constant(vector.type(), largest));
@@ -217,8 +220,7 @@ Result<void> TableWriter::State::copy_segments(const StoredTable& table) {
     return {};
 }
 
-TableWriter::TableWriter(ByteSink& sink, Workers* workers)
-    : state_(std::make_unique<State>(sink, workers)) {}
+TableWriter::TableWriter(ByteSink& sink, Workers* workers) : state_(std::make_unique<State>(sink, workers)) {}
 TableWriter::~TableWriter() = default;
 
 Result<void> TableWriter::begin_table(std::string_view name, const std::vector<ColumnInfo>& columns) {

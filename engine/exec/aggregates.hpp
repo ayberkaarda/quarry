@@ -44,7 +44,8 @@ class Aggregator {
         Error error;
     };
     /// One value for each group. Texts stay where they are.
-    [[nodiscard]] virtual std::expected<Vector, GroupError> finish(std::span<const std::byte* const> groups) const = 0;
+    [[nodiscard]] virtual std::expected<Vector, GroupError>
+    finish(std::span<const std::byte* const> groups) const = 0;
 };
 
 /// `input` is the type of the argument. DISTINCT is the business of the caller.

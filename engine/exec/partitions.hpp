@@ -94,7 +94,7 @@ class Partitions {
     std::size_t writers_;
     Compact compact_;
     std::uint64_t compact_from_ = 0; // bytes
-    mutable std::mutex mutex_; // for everything below
+    mutable std::mutex mutex_;       // for everything below
     std::condition_variable written_;
     bool spilling_ = false;   // somebody writes a partition to make room
     std::size_t writing_ = 0; // workers that write to the file now

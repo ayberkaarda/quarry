@@ -66,11 +66,12 @@ class SortStage : public Stage {
     /// order.
     SortStage(Execution& execution, std::string_view name, std::vector<SortColumn> columns,
               const std::vector<Type>& types, std::optional<std::uint64_t> most,
-              std::optional<std::size_t> step, std::size_t hidden = 0);
+              std::optional<std::size_t> step, std::size_t hidden = 0, const OperatorMemory* other = nullptr);
     ~SortStage() override;
 
     [[nodiscard]] Result<SinkPtr> open(Worker& worker) override;
     [[nodiscard]] std::optional<std::size_t> step() const override { return step_; }
+    [[nodiscard]] std::size_t most_workers() const override { return memory_.most_workers(); }
     /// After the last row. Pushes the rows in their order into the next stage.
     [[nodiscard]] Result<void> finish(Stage& next);
 

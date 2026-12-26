@@ -5,7 +5,8 @@
 
 namespace quarry::exec {
 
-OperatorMemory::OperatorMemory(MemoryBudget& budget, std::string_view name) : budget_(budget), name_(name) {
+OperatorMemory::OperatorMemory(MemoryBudget& budget, std::string_view name, const OperatorMemory* other)
+    : budget_(budget), name_(name), step_(other != nullptr ? other->step_ : std::make_shared<Step>()) {
     const std::scoped_lock lock(budget_.mutex_);
     if (budget_.to_come_ == 0)
         return;
@@ -18,6 +19,7 @@ OperatorMemory::~OperatorMemory() {
     // Everybody else may have what was promised to this one.
     budget_.promised_ -= promise_ - std::min(promise_, used_);
     budget_.used_ -= used_;
+    step_->used -= used_;
 }
 
 std::uint64_t OperatorMemory::free_for_this() const {
@@ -33,7 +35,8 @@ bool OperatorMemory::take(std::uint64_t bytes) {
     used_ += bytes;
     budget_.used_ += bytes;
     budget_.promised_ -= std::min(promise_, used_) - before;
-    peak_ = std::max(peak_, used_);
+    step_->used += bytes;
+    step_->peak = std::max(step_->peak, step_->used);
     return true;
 }
 
@@ -41,6 +44,7 @@ void OperatorMemory::give_back(std::uint64_t bytes) {
     const std::scoped_lock lock(budget_.mutex_);
     const std::uint64_t before = std::min(promise_, used_);
     used_ -= bytes;
+    step_->used -= bytes;
     budget_.used_ -= bytes;
     budget_.promised_ += before - std::min(promise_, used_);
 }
@@ -52,7 +56,7 @@ std::uint64_t OperatorMemory::available() const {
 
 std::uint64_t OperatorMemory::peak() const {
     const std::scoped_lock lock(budget_.mutex_);
-    return peak_;
+    return step_->peak;
 }
 
 std::unexpected<Error> OperatorMemory::too_small(std::uint64_t needed) const {

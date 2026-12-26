@@ -232,8 +232,8 @@ Result<void> Execution::run(Source& source, Stage& stage) {
         stage.add_steps(steps);
     stage.begin(next_morsel_);
     auto done =
-        run_morsels(source.morsels(), source.most_workers(), std::move(steps), &stage,
-                    [&](Worker& worker) -> Result<std::unique_ptr<MorselWork>> {
+        run_morsels(source.morsels(), std::min(source.most_workers(), stage.most_workers()), std::move(steps),
+                    &stage, [&](Worker& worker) -> Result<std::unique_ptr<MorselWork>> {
                         QUARRY_TRY(sink, stage.open(worker));
                         QUARRY_TRY(work, source.open(worker, *sink, stage));
                         return std::make_unique<Work>(stage, worker, std::move(sink), std::move(work));

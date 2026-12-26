@@ -2,6 +2,7 @@
 
 #include "engine/common/error.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -54,8 +55,9 @@ class MemoryBudget {
 /// The part of one operator. For all threads.
 class OperatorMemory {
   public:
-    /// `name` is for messages, as in "the hash join".
-    OperatorMemory(MemoryBudget& budget, std::string_view name);
+    /// `name` is for messages, as in "GROUP BY". `other` does a part of the same step, so both have
+    /// one peak.
+    OperatorMemory(MemoryBudget& budget, std::string_view name, const OperatorMemory* other = nullptr);
     ~OperatorMemory();
     OperatorMemory(const OperatorMemory&) = delete;
     OperatorMemory(OperatorMemory&&) = delete;
@@ -67,23 +69,36 @@ class OperatorMemory {
     [[nodiscard]] std::uint64_t limit() const { return budget_.limit(); }
     /// What it certainly gets.
     [[nodiscard]] std::uint64_t promise() const { return promise_; }
+    /// How many workers have enough of that for themselves. With a very small limit few of them get
+    /// on, and many would only take the room from each other.
+    [[nodiscard]] std::size_t most_workers() const {
+        static constexpr std::uint64_t enough = std::uint64_t{4} * 1'024;
+        return is_limited() ? static_cast<std::size_t>(std::max<std::uint64_t>(promise_ / enough, 1))
+                            : SIZE_MAX;
+    }
     /// False if the limit does not allow it. Nobody waits for memory here.
     [[nodiscard]] bool take(std::uint64_t bytes);
     void give_back(std::uint64_t bytes);
     /// How much `take` would give now.
     [[nodiscard]] std::uint64_t available() const;
+    /// The most that the step had at once.
     [[nodiscard]] std::uint64_t peak() const;
     /// The error if even a file does not help.
     [[nodiscard]] std::unexpected<Error> too_small(std::uint64_t needed) const;
 
   private:
+    struct Step {
+        std::uint64_t used = 0;
+        std::uint64_t peak = 0;
+    };
+
     [[nodiscard]] std::uint64_t free_for_this() const; // needs the lock
 
     MemoryBudget& budget_;
     std::string name_;
     std::uint64_t promise_ = 0;
     std::uint64_t used_ = 0;
-    std::uint64_t peak_ = 0;
+    std::shared_ptr<Step> step_;
 };
 
 /// Memory that something holds, given back at its end.

@@ -76,7 +76,7 @@ void Tracer::add(std::size_t step, const MemoryTrace& memory) {
     const std::scoped_lock lock(mutex_);
     std::optional<MemoryTrace>& known = steps_[step].memory;
     MemoryTrace& all = known ? *known : known.emplace();
-    all.peak += memory.peak;
+    all.peak = std::max(all.peak, memory.peak); // the parts of a step count together
     all.spilled += memory.spilled;
     all.partitions += memory.partitions;
     all.spilled_partitions += memory.spilled_partitions;

@@ -360,6 +360,7 @@ class HashJoin::RightStage : public Stage {
     [[nodiscard]] Result<SinkPtr> open(Worker& worker) override {
         return std::make_unique<RightSink>(join_, worker);
     }
+    [[nodiscard]] std::size_t most_workers() const override { return join_.memory_.most_workers(); }
     [[nodiscard]] std::optional<std::size_t> step() const override { return join_.step_; }
 
   private:
@@ -418,9 +419,8 @@ class HashJoin::Prober {
             chunk.selection = SelectionVector::all(chunk.size);
             for (std::size_t index = 0; index < shape_.output.size(); ++index) {
                 const JoinShape::Place& place = shape_.output[index];
-                chunk.columns.push_back(place.right
-                                            ? gather(shape_.right_rows.field(place.index), part)
-                                            : Vector::null(shape_.output_types[index]));
+                chunk.columns.push_back(place.right ? gather(shape_.right_rows.field(place.index), part)
+                                                    : Vector::null(shape_.output_types[index]));
             }
             if (join_.sort_) {
                 chunk.columns.push_back(Vector::constant(Type{TypeId::bigint}, last_place));
@@ -819,6 +819,9 @@ class HashJoin::LeftStage : public PassingStage {
         QUARRY_TRY(sink, next().open(worker));
         return std::make_unique<LeftSink>(join_, worker, std::move(sink));
     }
+    [[nodiscard]] std::size_t most_workers() const override {
+        return std::min(join_.memory_.most_workers(), next().most_workers());
+    }
     [[nodiscard]] std::optional<std::size_t> step() const override { return join_.step_; }
 
   private:
@@ -1085,8 +1088,7 @@ class HashJoin::SpilledSource::Work : public MorselWork {
                 chunk.selection = SelectionVector::all(chunk.size);
                 chunk.columns.resize(shape.left_width);
                 for (std::size_t field = 0; field < shape.left_columns.size(); ++field)
-                    chunk.columns[shape.left_columns[field]] =
-                        gather(shape.left_rows.field(field), some);
+                    chunk.columns[shape.left_columns[field]] = gather(shape.left_rows.field(field), some);
                 std::vector<std::uint64_t> hashes(some.size());
                 std::vector<std::uint64_t> places(join_.sort_ ? some.size() : 0);
                 for (std::size_t index = 0; index < some.size(); ++index) {
@@ -1202,7 +1204,7 @@ Result<Stage*> HashJoin::left(Stage& next) {
             const std::size_t width = shape_.output_types.size();
             sort_ =
                 std::make_unique<SortStage>(execution_, "JOIN", std::vector<SortColumn>{{width}, {width + 1}},
-                                            types, std::nullopt, step_, 2);
+                                            types, std::nullopt, step_, 2, &memory_);
         }
     }
     left_stage_ = std::make_unique<LeftStage>(*this, target());

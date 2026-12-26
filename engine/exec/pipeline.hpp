@@ -143,6 +143,8 @@ class Stage {
     /// That a stage gives no more rows never says why. So whoever has rows left asks the
     /// stage that would get them. A stage that only passes rows on asks the next one.
     [[nodiscard]] virtual bool wants_more() const { return true; }
+    /// More workers than these have no memory.
+    [[nodiscard]] virtual std::size_t most_workers() const { return SIZE_MAX; }
     /// Before a pipeline begins, with the number of its first morsel.
     virtual void begin(std::uint64_t /*first_morsel*/) {}
     /// Before a worker looks at a morsel. It may wait here until it is worth it.
@@ -164,6 +166,7 @@ class PassingStage : public Stage {
   public:
     explicit PassingStage(Stage& next) : next_(next) {}
     [[nodiscard]] bool wants_more() const override { return next_.wants_more(); }
+    [[nodiscard]] std::size_t most_workers() const override { return next_.most_workers(); }
     void begin(std::uint64_t first_morsel) override { next_.begin(first_morsel); }
     [[nodiscard]] Result<void> begin_morsel(const Worker& worker) override {
         return next_.begin_morsel(worker);

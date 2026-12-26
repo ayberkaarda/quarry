@@ -215,7 +215,8 @@ class ExtremeAggregator
             }
         }
     }
-    std::expected<Vector, Aggregator::GroupError> finish(std::span<const std::byte* const> groups) const override {
+    std::expected<Vector, Aggregator::GroupError>
+    finish(std::span<const std::byte* const> groups) const override {
         Vector result = Vector::create(type_, groups.size());
         for (std::size_t index = 0; index < groups.size(); ++index) {
             const auto& state = this->state(groups[index]);

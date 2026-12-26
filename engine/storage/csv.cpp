@@ -451,7 +451,8 @@ class Cutter {
     /// Parts from the begin of the text on, without a gap. None if no line ends where it should.
     Result<std::vector<std::string_view>> cut(const WorkOptions& work) {
         QUARRY_CHECK(run_tasks(work.workers, quotes_.size(), [&](std::size_t index) -> Result<void> {
-            quotes_[index] = static_cast<std::size_t>(std::ranges::count(text_.substr(index * size_, size_), '"'));
+            quotes_[index] =
+                static_cast<std::size_t>(std::ranges::count(text_.substr(index * size_, size_), '"'));
             return {};
         }));
         std::vector<std::string_view> parts;
@@ -514,8 +515,8 @@ class CsvLoading {
                 parts[index] = std::make_unique<Part>(shape_);
                 return parts[index]->read(cuts[index], cuts[index].size(), shape_, options_.work);
             }));
-            const auto open = std::ranges::find_if(
-                parts, [](const auto& part) { return part->open_quote.has_value(); });
+            const auto open =
+                std::ranges::find_if(parts, [](const auto& part) { return part->open_quote.has_value(); });
             const bool all_good = open == parts.end() && !parts.empty();
             if (open != parts.end())
                 parts.erase(open + 1, parts.end());
@@ -566,8 +567,8 @@ class CsvLoading {
             Column& column = *columns_[index];
             if (before == 0 && rows_ != 0 && bytes_ < whole) {
                 // As many rows as the text will have if they stay as long.
-                const double rows = static_cast<double>(rows_) * static_cast<double>(whole) /
-                                    static_cast<double>(bytes_);
+                const double rows =
+                    static_cast<double>(rows_) * static_cast<double>(whole) / static_cast<double>(bytes_);
                 column.reserve(static_cast<std::size_t>(rows * 1.02));
             }
             for (const auto& part : parts)

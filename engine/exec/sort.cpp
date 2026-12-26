@@ -609,9 +609,9 @@ class SortStage::FileSource : public Source {
 
 SortStage::SortStage(Execution& execution, std::string_view name, std::vector<SortColumn> columns,
                      const std::vector<Type>& types, std::optional<std::uint64_t> most,
-                     std::optional<std::size_t> step, std::size_t hidden)
+                     std::optional<std::size_t> step, std::size_t hidden, const OperatorMemory* other)
     : execution_(execution), order_(std::move(columns), types), hidden_(hidden), most_(most), step_(step),
-      memory_(execution.budget(), name),
+      memory_(execution.budget(), name, other),
       block_bytes_(memory_.is_limited() ? std::clamp<std::uint64_t>(
                                               memory_.promise() / (8 * execution.threads()), 1'024, 262'144)
                                         : 0) {}

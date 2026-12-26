@@ -7,9 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <functional>
 #include <memory>
-#include <utility>
 #include <string>
 #include <utility>
 #include <vector>
