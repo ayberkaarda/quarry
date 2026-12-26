@@ -1,0 +1,38 @@
+#pragma once
+
+#include <cstddef>
+#include <functional>
+#include <memory>
+
+namespace quarry {
+
+/// Threads that wait for work. Several callers may use them at once.
+class Workers {
+  public:
+    /// The caller of `run` is one of them, so there is one thread less than this. Zero means
+    /// as many as the processor has. They are started when they are needed.
+    explicit Workers(std::size_t count = 0);
+    ~Workers();
+    Workers(const Workers&) = delete;
+    Workers(Workers&&) = delete;
+    Workers& operator=(const Workers&) = delete;
+    Workers& operator=(Workers&&) = delete;
+
+    [[nodiscard]] std::size_t count() const { return count_; }
+
+    /// Calls `work` with 0 in this thread, and with 1, 2 and so on up to `count` - 1 in others
+    /// that have nothing to do. Returns when all calls that have begun are at an end. If no
+    /// thread was free before this one was done, a call is left out. So the calls have to
+    /// share their work, and the first one alone has to be able to do all of it.
+    void run(std::size_t count, const std::function<void(std::size_t)>& work);
+
+    /// Whether this system can start threads. The browser cannot.
+    [[nodiscard]] static bool has_threads();
+
+  private:
+    struct State;
+    std::size_t count_;
+    std::unique_ptr<State> state_;
+};
+
+} // namespace quarry

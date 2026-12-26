@@ -3,6 +3,7 @@ include(Catch)
 
 add_executable(unit_tests
   api_test.cpp
+  budget_test.cpp
   csv_test.cpp
   database_file_test.cpp
   decisions_test.cpp
@@ -17,10 +18,12 @@ add_executable(unit_tests
   parser_test.cpp
   plan_test.cpp
   random_values.cpp
+  spill_test.cpp
   statistics_test.cpp
   sums_test.cpp
   table_file_test.cpp
   values_test.cpp
+  workers_test.cpp
 )
 target_link_libraries(unit_tests PRIVATE quarry_engine Catch2::Catch2WithMain)
 set(example ${CMAKE_CURRENT_SOURCE_DIR}/example.qry)

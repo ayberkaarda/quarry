@@ -15,12 +15,14 @@ add_library(quarry_engine STATIC
   common/text.cpp
   common/types.cpp
   common/vector.cpp
+  common/workers.cpp
   exec/aggregates.cpp
   exec/cast.cpp
   exec/evaluate.cpp
   exec/execute.cpp
   exec/file_scan.cpp
   exec/join.cpp
+  exec/memory.cpp
   exec/row_table.cpp
   exec/text_functions.cpp
   exec/trace.cpp
@@ -41,9 +43,15 @@ add_library(quarry_engine STATIC
   storage/csv_reader.cpp
   storage/encoding.cpp
   storage/file.cpp
+  storage/spill.cpp
   storage/statistics.cpp
+  storage/system_file.cpp
   storage/table_reader.cpp
   storage/table_writer.cpp
 )
 target_link_libraries(quarry_engine PUBLIC quarry_options)
+if(NOT EMSCRIPTEN)
+  find_package(Threads REQUIRED)
+  target_link_libraries(quarry_engine PUBLIC Threads::Threads)
+endif()
 target_include_directories(quarry_engine PUBLIC ${CMAKE_CURRENT_BINARY_DIR}/generated)

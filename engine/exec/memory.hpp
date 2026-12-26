@@ -1,0 +1,117 @@
+#pragma once
+
+#include "engine/common/error.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <utility>
+
+/// The memory that joins, aggregates and sorts keep. They ask before they take it, so a
+/// limit is never passed. docs/internals/execution.md says what is not counted.
+namespace quarry::exec {
+
+class OperatorMemory;
+
+/// The memory of one query. Every operator is promised a part of it, which the others
+/// leave alone. So an operator that begins late has enough to move its rows to a file.
+class MemoryBudget {
+  public:
+    /// Without a limit the memory is only counted. `operators` is how many of them will come.
+    MemoryBudget(std::uint64_t limit, std::size_t operators)
+        : limit_(limit), promise_(limit / (2 * std::uint64_t{operators} + 1)), to_come_(operators),
+          promised_(promise_ * operators) {}
+
+    [[nodiscard]] bool is_limited() const { return limit_ != 0; }
+    [[nodiscard]] std::uint64_t limit() const { return limit_; }
+    /// What is in use now, by all operators.
+    [[nodiscard]] std::uint64_t used() const {
+        const std::scoped_lock lock(mutex_);
+        return used_;
+    }
+
+  private:
+    friend class OperatorMemory;
+
+    std::uint64_t limit_;
+    std::uint64_t promise_;
+    mutable std::mutex mutex_; // for everything below and for all operators
+    std::size_t to_come_;
+    std::uint64_t used_ = 0;
+    std::uint64_t promised_; // and not used yet, also to those that will come
+};
+
+/// The part of one operator. For all threads.
+class OperatorMemory {
+  public:
+    /// `name` is for messages, as in "the hash join".
+    OperatorMemory(MemoryBudget& budget, std::string_view name);
+    ~OperatorMemory();
+    OperatorMemory(const OperatorMemory&) = delete;
+    OperatorMemory(OperatorMemory&&) = delete;
+    OperatorMemory& operator=(const OperatorMemory&) = delete;
+    OperatorMemory& operator=(OperatorMemory&&) = delete;
+
+    [[nodiscard]] bool is_limited() const { return budget_.is_limited(); }
+    /// What it certainly gets.
+    [[nodiscard]] std::uint64_t promise() const { return promise_; }
+    /// False if the limit does not allow it. Nobody waits for memory here.
+    [[nodiscard]] bool take(std::uint64_t bytes);
+    void give_back(std::uint64_t bytes);
+    /// How much `take` would give now.
+    [[nodiscard]] std::uint64_t available() const;
+    [[nodiscard]] std::uint64_t peak() const;
+    /// The error if even a file does not help.
+    [[nodiscard]] std::unexpected<Error> too_small(std::uint64_t needed) const;
+
+  private:
+    [[nodiscard]] std::uint64_t free_for_this() const; // needs the lock
+
+    MemoryBudget& budget_;
+    std::string name_;
+    std::uint64_t promise_ = 0;
+    std::uint64_t used_ = 0;
+    std::uint64_t peak_ = 0;
+};
+
+/// Memory that something holds, given back at its end.
+class MemoryClaim {
+  public:
+    MemoryClaim() = default;
+    explicit MemoryClaim(OperatorMemory& memory) : memory_(&memory) {}
+    MemoryClaim(MemoryClaim&& other) noexcept
+        : memory_(std::exchange(other.memory_, nullptr)), bytes_(std::exchange(other.bytes_, 0)) {}
+    MemoryClaim& operator=(MemoryClaim&& other) noexcept {
+        std::swap(memory_, other.memory_);
+        std::swap(bytes_, other.bytes_);
+        return *this;
+    }
+    MemoryClaim(const MemoryClaim&) = delete;
+    MemoryClaim& operator=(const MemoryClaim&) = delete;
+    ~MemoryClaim() { clear(); }
+
+    [[nodiscard]] bool grow(std::uint64_t bytes) {
+        if (bytes != 0 && !memory_->take(bytes))
+            return false;
+        bytes_ += bytes;
+        return true;
+    }
+    void shrink(std::uint64_t bytes) {
+        if (bytes != 0)
+            memory_->give_back(bytes);
+        bytes_ -= bytes;
+    }
+    void clear() { shrink(bytes_); }
+    [[nodiscard]] std::uint64_t bytes() const { return bytes_; }
+
+  private:
+    OperatorMemory* memory_ = nullptr;
+    std::uint64_t bytes_ = 0;
+};
+
+/// 262144 as "256 KB".
+[[nodiscard]] std::string size_text(std::uint64_t bytes);
+
+} // namespace quarry::exec

@@ -1,9 +1,9 @@
 #include "engine/storage/file.hpp"
 
 #include "engine/common/utf8.hpp"
+#include "engine/storage/system_file.hpp"
 
 #include <algorithm>
-#include <cerrno>
 #include <cstddef>
 #include <cstring>
 #include <filesystem>
@@ -14,11 +14,7 @@
 #include <utility>
 #include <vector>
 
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#else
+#ifndef _WIN32
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -28,69 +24,6 @@
 namespace quarry::storage {
 
 namespace {
-
-std::filesystem::path path_of(const std::string& text) {
-    return std::filesystem::path(std::u8string(text.begin(), text.end()));
-}
-
-std::unexpected<Error> cannot(std::string_view verb, const std::string& path, std::string_view reason) {
-    return fail(ErrorCode::file, std::format("{} cannot be {}: {}", path, verb, reason));
-}
-
-/// What the system says about its last mistake, without a full stop.
-std::string last_problem() {
-#ifdef _WIN32
-    const std::error_code code(static_cast<int>(GetLastError()), std::system_category());
-    if (code.value() == ERROR_DISK_FULL || code.value() == ERROR_HANDLE_DISK_FULL)
-        return "the disk is full";
-    if (code.value() == ERROR_ACCESS_DENIED)
-        return "the system does not allow it";
-    if (code.value() == ERROR_SHARING_VIOLATION)
-        return "another program uses it";
-    return std::format("error {} of the system", code.value()); // its text is in the language of the system
-#else
-    const int code = errno;
-    if (code == ENOSPC)
-        return "the disk is full";
-    if (code == EACCES || code == EPERM)
-        return "the system does not allow it";
-    return std::generic_category().message(code);
-#endif
-}
-
-/// An open file of the system, closed at the end.
-class Handle {
-  public:
-#ifdef _WIN32
-    using Raw = HANDLE;
-    static Raw none() { return INVALID_HANDLE_VALUE; }
-    static void close(Raw raw) { static_cast<void>(CloseHandle(raw)); }
-#else
-    using Raw = int;
-    static Raw none() { return -1; }
-    static void close(Raw raw) { static_cast<void>(::close(raw)); }
-#endif
-    explicit Handle(Raw raw) : raw_(raw) {}
-    Handle(Handle&& other) noexcept : raw_(std::exchange(other.raw_, none())) {}
-    Handle(const Handle&) = delete;
-    Handle& operator=(const Handle&) = delete;
-    Handle& operator=(Handle&& other) noexcept {
-        std::swap(raw_, other.raw_);
-        return *this;
-    }
-    ~Handle() { reset(); }
-
-    void reset() {
-        if (raw_ != none())
-            close(raw_);
-        raw_ = none();
-    }
-    [[nodiscard]] Raw get() const { return raw_; }
-    explicit operator bool() const { return raw_ != none(); }
-
-  private:
-    Raw raw_;
-};
 
 Handle open_to_read(const std::filesystem::path& path) {
 #ifdef _WIN32
@@ -114,35 +47,6 @@ std::optional<std::uint64_t> size_of(const Handle& file) {
     if (::fstat(file.get(), &facts) != 0)
         return std::nullopt;
     return static_cast<std::uint64_t>(facts.st_size);
-#endif
-}
-
-/// Reads up to `count` bytes at a place, or the next ones without one, as from a
-/// pipe. Zero is the end, and nothing is a mistake.
-std::optional<std::size_t> read_some(const Handle& file, std::optional<std::uint64_t> offset, char* into,
-                                     std::size_t count) {
-    count = std::min(count, std::size_t{1} << 30U);
-#ifdef _WIN32
-    OVERLAPPED place{};
-    if (offset) {
-        place.Offset = static_cast<DWORD>(*offset & 0xffff'ffffU);
-        place.OffsetHigh = static_cast<DWORD>(*offset >> 32U);
-    }
-    DWORD done = 0;
-    if (ReadFile(file.get(), into, static_cast<DWORD>(count), &done, offset ? &place : nullptr) != 0)
-        return done;
-    const DWORD problem = GetLastError();
-    return problem == ERROR_HANDLE_EOF || problem == ERROR_BROKEN_PIPE ? std::optional<std::size_t>(0)
-                                                                       : std::nullopt;
-#else
-    while (true) {
-        const ssize_t done = offset ? ::pread(file.get(), into, count, static_cast<off_t>(*offset))
-                                    : ::read(file.get(), into, count);
-        if (done >= 0)
-            return static_cast<std::size_t>(done);
-        if (errno != EINTR)
-            return std::nullopt;
-    }
 #endif
 }
 
@@ -313,19 +217,10 @@ Result<Handle> open_to_write(const std::filesystem::path& place, const std::file
 
 Result<void> AtomicFile::State::write_out(std::string_view bytes) const {
     while (!bytes.empty()) {
-        const std::size_t count = std::min(bytes.size(), std::size_t{1} << 30U);
-#ifdef _WIN32
-        DWORD done = 0;
-        if (WriteFile(file.get(), bytes.data(), static_cast<DWORD>(count), &done, nullptr) == 0)
+        const auto done = write_some(file, std::nullopt, bytes);
+        if (!done)
             return cannot("written", name, last_problem());
-#else
-        const ssize_t done = ::write(file.get(), bytes.data(), count);
-        if (done < 0 && errno == EINTR)
-            continue;
-        if (done < 0)
-            return cannot("written", name, last_problem());
-#endif
-        bytes.remove_prefix(static_cast<std::size_t>(done));
+        bytes.remove_prefix(*done);
     }
     return {};
 }
