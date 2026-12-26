@@ -24,6 +24,7 @@ using Evaluate = std::function<Result<Vector>(const bind::Expression&, const Dat
 /// Tests plan without statistics and with wrong ones: that makes other plans, but no
 /// other results.
 enum class StatisticsUse : std::uint8_t { real, none, wrong };
+[[nodiscard]] std::string_view name_of(StatisticsUse use);
 
 /// Where an estimate comes from. The later ones are worse.
 enum class Basis : std::uint8_t {

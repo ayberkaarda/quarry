@@ -131,7 +131,7 @@ export interface Rule {
   enabled: boolean;
   /** The time that the rule took. */
   milliseconds: number;
-  /** Empty if nothing was to do. */
+  /** Empty if the plan is the same as before, and only then. */
   changes: Change[];
   /** The plan before the rule, if it changed something. */
   before: Line[] | null;
@@ -202,6 +202,8 @@ export interface Decisions {
 export interface Settings {
   /** Rules that were off. */
   disabledRules: RuleName[];
+  /** What the optimiser knew about the tables: the real statistics, none, or wrong ones for tests. */
+  statistics: "real" | "none" | "wrong";
   /** Orders of joins that were asked for. */
   joinOrders: string[];
 }

@@ -83,6 +83,7 @@ class DocumentWriter {
                 out_.value(rule.name);
         }
         out_.close(']');
+        out_.key("statistics").value(opt::name_of(settings.statistics));
         out_.list("joinOrders", settings.join_orders, [&](const std::string& order) { out_.value(order); });
         out_.close('}');
         write_steps();

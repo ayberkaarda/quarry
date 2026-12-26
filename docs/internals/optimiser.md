@@ -67,11 +67,11 @@ The unit is a nanosecond of one thread. `just calibrate` measured the constants 
 
 | Step | Nanoseconds |
 |---|---|
-| scan | rows · (columns · `stored`) |
-| filter, projection | rows · operators · `operation`, and `copy` for the columns of the result |
+| scan | rows · (columns · `stored`), and nothing for a table in memory |
+| filter, projection | rows · operators · `operation`. Neither copies anything: a filter only marks rows, and a column that a projection passes on is shared |
 | hash join | build · (`build_row` + *k* + copy) + probe · (`probe_row` + *k*) + pairs · (`pair` + conditions) + rows · copy, with *k* = keys · `key` + `cache` · log₂(build / 4,096), and without the last part for a small table |
 | aggregation | rows · (`group_row` + groups · `key` + calls · `call`) + result · `group` |
-| sort | rows · log₂(rows) · `compare` |
+| sort | rows · (keys · log₂(rows) · `compare` + copy) |
 
 A row of the hash table costs much more than one that looks into it. That alone puts the smaller side on the right,
 and there is no other rule for it. "Copy" only counts columns that a later step needs.

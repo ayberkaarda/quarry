@@ -251,6 +251,18 @@ struct Estimator::Interval {
     Basis basis = Basis::histogram;
 };
 
+std::string_view name_of(StatisticsUse use) {
+    switch (use) {
+    case StatisticsUse::none:
+        return "none";
+    case StatisticsUse::wrong:
+        return "wrong";
+    case StatisticsUse::real:
+        break;
+    }
+    return "real";
+}
+
 std::string_view name_of(Basis basis) {
     switch (basis) {
     case Basis::counted:

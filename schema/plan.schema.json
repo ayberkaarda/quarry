@@ -410,7 +410,7 @@
           "minimum": 0
         },
         "changes": {
-          "description": "Empty if nothing was to do.",
+          "description": "Empty if the plan is the same as before, and only then.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/Change"
@@ -633,6 +633,7 @@
       "additionalProperties": false,
       "required": [
         "disabledRules",
+        "statistics",
         "joinOrders"
       ],
       "properties": {
@@ -642,6 +643,14 @@
           "items": {
             "$ref": "#/$defs/RuleName"
           }
+        },
+        "statistics": {
+          "description": "What the optimiser knew about the tables: the real statistics, none, or wrong ones for tests.",
+          "enum": [
+            "real",
+            "none",
+            "wrong"
+          ]
         },
         "joinOrders": {
           "description": "Orders of joins that were asked for.",
