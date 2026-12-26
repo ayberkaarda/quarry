@@ -1,7 +1,11 @@
-# A failed REQUIRE ends a test, which the analysis does not know.
+# A failed REQUIRE ends a test, which the analysis does not know. Random values
+# have to be the same in every run, and long expected texts go over two lines.
 InheritParentConfig: true
 Checks: >
   -bugprone-unchecked-optional-access,
   -bugprone-chained-comparison,
   -bugprone-throwing-static-initialization,
+  -bugprone-random-generator-seed,
+  -bugprone-suspicious-missing-comma,
+  -performance-inefficient-vector-operation,
   -clang-analyzer-optin.core.EnumCastOutOfRange

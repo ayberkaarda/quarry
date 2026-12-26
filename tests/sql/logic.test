@@ -1,0 +1,84 @@
+# Three values, comparisons, CASE and COALESCE
+query
+select null = 1, null <> null, null is null, 1 is not null, not null, null and false, null and true, null or true, null or false
+----
+BOOLEAN | BOOLEAN | BOOLEAN | BOOLEAN | BOOLEAN | BOOLEAN | BOOLEAN | BOOLEAN | BOOLEAN
+NULL | NULL | true | true | NULL | false | NULL | true | NULL
+
+query
+select 1 in (1, null), 1 in (2, null), 1 in (2, 3), 1 not in (2, null), null in (1), 1 between null and 0, 1 between null and 2, 3 not between 1 and 2
+----
+BOOLEAN | BOOLEAN | BOOLEAN | BOOLEAN | BOOLEAN | BOOLEAN | BOOLEAN | BOOLEAN
+true | NULL | false | NULL | NULL | false | NULL | true
+
+query
+select 1 = 1.0, 0.1 < 0.11, 2 > 1.5e0, 'a' < 'b', 'B' < 'a', 'a' < 'ab', date '2020-01-01' = timestamp '2020-01-01 00:00:00', false < true
+----
+BOOLEAN | BOOLEAN | BOOLEAN | BOOLEAN | BOOLEAN | BOOLEAN | BOOLEAN | BOOLEAN
+true | true | true | true | true | true | true | true
+
+# NaN is equal to itself and above everything else
+query
+select cast('nan' as double) = cast('nan' as double), cast('nan' as double) > cast('inf' as double), 0e0 = -0e0
+----
+BOOLEAN | BOOLEAN | BOOLEAN
+true | true | true
+
+statement
+create table t as
+select 1 as a, 10 as b union all
+select 2, null union all
+select 0, 5 union all
+select null, 7
+
+query
+select a, case when a > 1 then 'big' when a = 1 then 'one' end, case a when 1 then b when 2 then -1 else 0.5 end, coalesce(b, a, 0), nullif(a, 1) from t
+----
+INTEGER | VARCHAR | DECIMAL(11,1) | INTEGER | INTEGER
+1 | one | 10.0 | 10 | NULL
+2 | big | -1.0 | 2 | 2
+0 | NULL | 0.5 | 5 | 0
+NULL | NULL | 0.5 | 7 | NULL
+
+# Only the branch that is needed is computed
+query
+select case when a = 0 then -1 else 10 % a end, a <> 0 and 10 % a = 0, coalesce(a, 1 % 0 * 0) from t where a is not null
+----
+INTEGER | BOOLEAN | INTEGER
+0 | true | 1
+0 | true | 2
+-1 | false | 0
+
+query
+select a from t where a > 0 or b = 7
+----
+INTEGER
+1
+2
+NULL
+
+query
+select a from t where not (a > 0)
+----
+INTEGER
+0
+
+query
+select a from t where null
+----
+INTEGER
+
+error
+select 1 = true
+----
+INTEGER and BOOLEAN cannot be compared; use CAST
+
+error
+select case when 1 then 2 end
+----
+WHEN needs BOOLEAN and not INTEGER
+
+error
+select case when true then 1 else date '2020-01-01' end
+----
+INTEGER and DATE cannot be results of the same CASE

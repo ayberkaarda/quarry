@@ -1,0 +1,137 @@
+# ORDER BY and UNION ALL
+statement
+create table t as
+select 3 as a, 'x' as b union all
+select 1, 'y' union all
+select null, 'z' union all
+select 1, 'w' union all
+select 2, null
+
+query
+select a, b from t order by a, b
+----
+INTEGER | VARCHAR
+1 | w
+1 | y
+2 | NULL
+3 | x
+NULL | z
+
+query
+select a, b from t order by a desc nulls first, b desc
+----
+INTEGER | VARCHAR
+NULL | z
+3 | x
+2 | NULL
+1 | y
+1 | w
+
+query
+select b from t order by a desc, 1 limit 3
+----
+VARCHAR
+x
+NULL
+w
+
+query
+select -a as a from t order by a limit 2
+----
+INTEGER
+-3
+-2
+
+query
+select a from t order by a % 2, a desc limit 4 offset 1
+----
+INTEGER
+3
+1
+1
+NULL
+
+query
+select 1 as n union all select 2.5 union all select null order by n desc
+----
+DECIMAL(11,1)
+2.5
+1.0
+NULL
+
+query
+select a from t union all select 10 order by a % 3, a
+----
+INTEGER
+3
+1
+1
+10
+2
+NULL
+
+query
+select a from t union all select a from t limit 6 offset 4
+----
+INTEGER
+2
+3
+1
+NULL
+1
+2
+
+error
+select 1 union all select 1, 2
+----
+the parts of UNION ALL have 1 and 2 columns
+
+error
+select 1 union all select 'a'
+----
+column 1 of the parts of UNION ALL is INTEGER and VARCHAR
+
+error
+select a from t order by 2
+----
+ORDER BY 2 is no column of the result
+
+# Rows that LIMIT or OFFSET leaves out are not computed, whatever the size of a chunk is
+statement
+create table zeros as select 1 as x union all select 2 union all select 0
+
+query
+select 10 / x from zeros union all select 5.0 limit 2
+----
+DOUBLE
+10.0
+5.0
+
+query
+select 6 % x from zeros union all select 5 limit 2
+----
+INTEGER
+0
+0
+
+query
+select x from zeros union all select 6 % (x - 1) from zeros union all select 7.5 limit 1 offset 4
+----
+DECIMAL(11,1)
+0.0
+
+query
+select 6 % x from zeros union all select 5 limit 1 offset 3
+----
+INTEGER
+5
+
+statement
+create table long_texts as select '1' as s union all select '2' union all select 'x'
+
+query
+select cast(s as integer) as n from long_texts union all select 2.5 limit 2
+----
+DECIMAL(11,1)
+1.0
+2.0

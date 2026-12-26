@@ -1,0 +1,90 @@
+#pragma once
+
+#include "engine/common/column.hpp"
+#include "engine/common/error.hpp"
+#include "engine/common/types.hpp"
+#include "engine/storage/catalogue.hpp"
+#include "engine/storage/csv.hpp"
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+/// The way into the engine. No function throws; errors are values.
+namespace quarry {
+
+struct Options {
+    /// Rows in a chunk, 1 to 2,048. It never changes a result.
+    std::size_t vector_size = default_vector_size;
+    /// A query with more rows is stopped with an error.
+    std::size_t max_result_rows = 1'000'000;
+};
+
+/// The rows of a query, handed out in chunks.
+class QueryResult {
+  public:
+    QueryResult() = default;
+    explicit QueryResult(std::string message) : message_(std::move(message)) {}
+    QueryResult(std::vector<ColumnInfo> columns, std::vector<std::shared_ptr<const Column>> data,
+                std::size_t rows, std::size_t chunk_size)
+        : has_rows_(true), columns_(std::move(columns)), data_(std::move(data)), rows_(rows),
+          chunk_size_(chunk_size) {}
+
+    /// False for a statement that only changes something. Then there is a message.
+    [[nodiscard]] bool has_rows() const { return has_rows_; }
+    [[nodiscard]] const std::string& message() const { return message_; }
+    [[nodiscard]] const std::vector<ColumnInfo>& columns() const { return columns_; }
+    [[nodiscard]] std::size_t rows() const { return rows_; }
+
+    /// The next rows, all of them selected, or nothing at the end.
+    [[nodiscard]] std::optional<DataChunk> next();
+
+  private:
+    bool has_rows_ = false;
+    std::string message_;
+    std::vector<ColumnInfo> columns_;
+    std::vector<std::shared_ptr<const Column>> data_;
+    std::size_t rows_ = 0;
+    std::size_t chunk_size_ = default_vector_size;
+    std::size_t given_ = 0;
+};
+
+/// Tables in memory. Copies are the same database, and may be used from several threads.
+class Database {
+  public:
+    explicit Database(Options options = {});
+
+    [[nodiscard]] const Options& options() const;
+    /// The tables as they are now. Later changes do not reach them.
+    [[nodiscard]] storage::Catalogue catalogue() const;
+    /// Fails if there is such a table already.
+    [[nodiscard]] Result<void> create(storage::TablePtr table);
+    /// Adds rows to a table with the same columns.
+    [[nodiscard]] Result<void> append(const storage::Table& rows);
+    [[nodiscard]] bool drop(std::string_view name);
+
+  private:
+    struct State;
+    std::shared_ptr<State> state_;
+};
+
+/// Runs statements one after another. Not for several threads at once.
+class Connection {
+  public:
+    explicit Connection(Database database) : database_(std::move(database)) {}
+
+    /// Runs one statement.
+    [[nodiscard]] Result<QueryResult> query(std::string_view text);
+    /// Runs statements separated by semicolons until one fails. Nothing runs if
+    /// the text cannot be read as SQL.
+    [[nodiscard]] Result<void> run(std::string_view text, const std::function<void(QueryResult)>& each);
+
+  private:
+    Database database_;
+};
+
+} // namespace quarry

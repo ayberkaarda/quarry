@@ -1,0 +1,57 @@
+# CREATE TABLE and DROP TABLE
+statement
+create table t (a integer, "B b" decimal(10,2), c varchar)
+
+query
+select a, "B b", c from t
+----
+INTEGER | DECIMAL(10,2) | VARCHAR
+
+error
+create table T (a integer)
+----
+there is a table t already
+
+error
+create table u (a integer, A varchar)
+----
+there are two columns a
+
+error
+create table u as select 1 as a, 2 as a
+----
+the query has more than one column a
+
+error
+create table u (a varchar(10))
+----
+VARCHAR with a length or precision is not supported
+
+statement
+drop table t
+
+statement
+drop table if exists t
+
+error
+drop table t
+----
+there is no table t
+
+error
+copy t from 'missing.csv'
+----
+there is no table t
+
+statement
+create table t (a integer)
+
+error
+copy t from 'missing.csv'
+----
+missing.csv cannot be read: there is no such file
+
+error
+explain select 1
+----
+EXPLAIN is not supported yet

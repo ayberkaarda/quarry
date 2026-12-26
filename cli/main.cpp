@@ -1,25 +1,175 @@
+#include "engine/api/database.hpp"
+#include "engine/common/text.hpp"
+#include "engine/sql/parser.hpp"
+#include "engine/storage/file.hpp"
+#include "output.hpp"
 #include "quarry/version.hpp"
+#include "shell.hpp"
 
 #include <CLI/CLI.hpp>
 
+#include <algorithm>
 #include <cstdio>
 #include <exception>
+#include <filesystem>
+#include <map>
 #include <string>
+#include <utility>
+#include <vector>
+
+namespace quarry::cli {
 
 namespace {
 
+struct LoadArguments {
+    std::string file;
+    std::string table;
+    std::string delimiter;
+    std::vector<std::string> types;
+    bool header = false;
+    bool no_header = false;
+    bool skip_bad = false;
+};
+
+/// "price=DECIMAL(15,2)"
+Result<void> change_type(storage::CsvShape& shape, const std::string& change) {
+    const std::size_t split = std::min(change.rfind('='), change.size());
+    const std::string name = change.substr(0, split);
+    const auto read = [&]() -> Result<Type> {
+        QUARRY_TRY_CONST(
+            type, sql::parse_type(std::string_view(change).substr(std::min(split + 1, change.size()))));
+        return Type::from_name(type.name, type.parameters);
+    };
+    const auto type = read();
+    if (!type) {
+        return fail(type.error().code, "--type " + change + ": " + type.error().message,
+                    type.error().hint.empty() ? "write it like price=DECIMAL(15,2)" : type.error().hint);
+    }
+    std::vector<std::string_view> names;
+    for (std::size_t index = 0; index < shape.columns.size(); ++index) {
+        ColumnInfo& column = shape.columns[index];
+        if (same_name(column.name, name)) {
+            column.type = *type;
+            shape.guessed[index] = false;
+            return {};
+        }
+        names.push_back(column.name);
+    }
+    const std::string_view close = closest_name(name, names);
+    return fail(ErrorCode::binding, "the file has no column " + name,
+                close.empty() ? "" : "did you mean " + std::string(close) + "?");
+}
+
+int complain(const Error& error, std::string_view query = {}) {
+    const std::string text = render(error, query);
+    static_cast<void>(std::fflush(stdout)); // what came before the error stays before it
+    static_cast<void>(std::fwrite(text.data(), 1, text.size(), stderr));
+    return 1;
+}
+
+int run_queries(const Database& database, const std::string& text, Format format) {
+    Connection connection(database);
+    const auto done = connection.run(text, [&](QueryResult result) { write_out(render(result, format)); });
+    return done ? 0 : complain(done.error(), text);
+}
+
+Result<void> load(Database& database, const LoadArguments& arguments, bool quiet) {
+    storage::CsvOptions options;
+    if (!arguments.delimiter.empty())
+        options.delimiter = arguments.delimiter == "\\t" ? '\t' : arguments.delimiter[0];
+    if (arguments.header)
+        options.header = true;
+    if (arguments.no_header)
+        options.header = false;
+    QUARRY_TRY_CONST(content, storage::read_file(arguments.file));
+    QUARRY_TRY(shape, storage::inspect_csv(content, options));
+    for (const std::string& change : arguments.types)
+        QUARRY_CHECK(change_type(shape, change));
+    // The report goes to the other channel if a query writes its result.
+    const auto report = [&](const std::string& text) {
+        static_cast<void>(std::fwrite(text.data(), 1, text.size(), quiet ? stderr : stdout));
+    };
+    report(render(shape));
+    std::string name = arguments.table;
+    if (name.empty()) {
+        // As UTF-8 and not in the code page of the system.
+        const std::u8string path(arguments.file.begin(), arguments.file.end());
+        const std::u8string stem = std::filesystem::path(path).stem().u8string();
+        name.assign(stem.begin(), stem.end());
+    }
+    QUARRY_TRY(loaded, storage::load_csv(content, shape, name));
+    report(render(loaded));
+    const std::size_t bad = loaded.bad.size();
+    const std::size_t rows = loaded.table->rows;
+    if (bad > 0 && !arguments.skip_bad) {
+        return fail(ErrorCode::conversion,
+                    std::to_string(bad) + " of " + std::to_string(rows + bad) +
+                        " rows do not fit, and nothing was loaded",
+                    "change a type with --type column=TYPE, or leave these rows out with --skip-bad");
+    }
+    QUARRY_CHECK(database.create(std::move(loaded.table)));
+    report(std::to_string(rows) + " rows in table " + name +
+           (bad > 0 ? ", " + std::to_string(bad) + " left out" : "") + "\n");
+    return {};
+}
+
 int run(int argc, char** argv) {
     CLI::App app{"Columnar SQL engine with a visible query plan", "quarry"};
-    app.set_version_flag("--version", "quarry " + std::string(quarry::version));
+    argv = app.ensure_utf8(argv);
+    use_binary_streams();
+    app.set_version_flag("--version", "quarry " + std::string(version));
+    app.footer("Without a command a shell reads SQL from the terminal or from a pipe.");
+    std::string query;
+    app.add_option("-c", query, "Run these statements and stop");
+    Format format = Format::table;
+    const std::map<std::string, Format> formats = {
+        {"table", Format::table}, {"csv", Format::csv}, {"json", Format::json}};
+    app.add_option("--format", format, "How results are written: table, csv or json")
+        ->transform(CLI::CheckedTransformer(formats, CLI::ignore_case).description(""));
+    Options options;
+    app.add_option("--max-rows", options.max_result_rows, "Stop a query whose result has more rows")
+        ->capture_default_str();
+    app.add_option("--vector-size", options.vector_size, "Rows that are computed at once, for tests")
+        ->check(CLI::Range(std::size_t{1}, default_vector_size));
+
+    LoadArguments arguments;
+    CLI::App* const command = app.add_subcommand(
+        "load", "Read a CSV file into memory, show its types and the rows that do not fit");
+    command->fallthrough();
+    command->add_option("file", arguments.file, "The CSV file")->required();
+    command->add_option("--table", arguments.table, "Name of the table; without it the name of the file");
+    command
+        ->add_option("--delimiter", arguments.delimiter,
+                     "Separator, one character or \\t; without it the file decides")
+        ->check([](const std::string& text) {
+            return text.size() == 1 || text == "\\t" ? "" : "one character is needed";
+        });
+    CLI::Option* const header = command->add_flag("--header", arguments.header, "The first line has names");
+    command->add_flag("--no-header", arguments.no_header, "The first line has data")->excludes(header);
+    command->add_option("--type", arguments.types, "Another type for a column: name=TYPE")
+        ->allow_extra_args(false);
+    command->add_flag("--skip-bad", arguments.skip_bad, "Load the other rows if some do not fit");
     CLI11_PARSE(app, argc, argv);
-    return 0;
+
+    Database database(options);
+    if (command->parsed()) {
+        const bool more = !query.empty();
+        if (const auto loaded = load(database, arguments, more); !loaded)
+            return complain(loaded.error());
+        return more ? run_queries(database, query, format) : 0;
+    }
+    if (app.count("-c") > 0)
+        return run_queries(database, query, format);
+    return run_shell(database, format);
 }
 
 } // namespace
 
+} // namespace quarry::cli
+
 int main(int argc, char** argv) {
     try {
-        return run(argc, argv);
+        return quarry::cli::run(argc, argv);
     } catch (const std::exception& error) {
         std::fprintf(stderr, "quarry: %s\n", error.what());
         return 70;

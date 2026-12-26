@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 4.0)
 project(quarry VERSION 0.1.0 LANGUAGES CXX)
 
 option(QUARRY_TIDY "Run clang-tidy while compiling" OFF)
+option(QUARRY_FUZZ "Build the fuzz targets, which need Clang" OFF)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -23,6 +24,8 @@ if(QUARRY_TIDY)
   set(CMAKE_CXX_CLANG_TIDY ${CLANG_TIDY} --quiet)
 endif()
 
+# Before the folders, or else their tests are not found.
+enable_testing()
 add_subdirectory(engine)
 if(EMSCRIPTEN)
   add_subdirectory(wasm)
@@ -30,5 +33,8 @@ else()
   add_subdirectory(cli)
 endif()
 
-enable_testing()
 add_subdirectory(tests/unit)
+add_subdirectory(tests/sql)
+if(QUARRY_FUZZ)
+  add_subdirectory(tests/fuzz)
+endif()

@@ -1,0 +1,1 @@
+explain analyze select -5::bigint, a || 'x', interval '3 months', timestamp '2000-01-01 00:00:00' from t left join u using (a, b) full join v on t.a % 2 = -1 order by 1 desc nulls first limit 1 offset 2

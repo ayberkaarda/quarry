@@ -1,0 +1,144 @@
+# Numbers: types of results, overflow, division
+statement
+create table n (i integer, b bigint, d decimal(15,2), e decimal(4,1), w decimal(38,2), f double)
+
+query
+select i + i, i + b, i * 1.5, i / i, i % b, d + e, 1 - d, d * d, d * b, d / e, d % e, w * d, b + d, f + d from n
+----
+INTEGER | BIGINT | DECIMAL(12,1) | DOUBLE | BIGINT | DECIMAL(16,2) | DECIMAL(16,2) | DECIMAL(18,4) | DECIMAL(34,2) | DOUBLE | DECIMAL(15,2) | DECIMAL(38,4) | DECIMAL(22,2) | DOUBLE
+
+query
+select 7 % 3, -7 % 3, 7 % -3, -7.5 % 2, 7e0 % 4, 1 / 4, 0.1 + 0.2, 1.0 * 0.05, -(-3), - 2147483648
+----
+INTEGER | INTEGER | INTEGER | DECIMAL(11,1) | DOUBLE | DOUBLE | DECIMAL(3,1) | DECIMAL(5,3) | INTEGER | INTEGER
+1 | -1 | 1 | -1.5 | 3.0 | 0.25 | 0.3 | 0.050 | 3 | -2147483648
+
+query
+select 1 + null, null * 2.5, null / 0, -null, null + null
+----
+INTEGER | DECIMAL(12,1) | DOUBLE | INTEGER | INTEGER
+NULL | NULL | NULL | NULL | NULL
+
+query
+select '2' + 1, 1.5 + '0.25'
+----
+INTEGER | DECIMAL(3,1)
+3 | 1.8
+
+query
+select abs(-3), abs(-2.5), abs(-1e0), sqrt(9), floor(-2.5), ceil(-2.5), ceil(2.1e0), floor(7), mod(9, 4)
+----
+INTEGER | DECIMAL(2,1) | DOUBLE | DOUBLE | DECIMAL(2,0) | DECIMAL(2,0) | DOUBLE | INTEGER | INTEGER
+3 | 2.5 | 1.0 | 3.0 | -3 | -2 | 3.0 | 7 | 1
+
+query
+select round(2.5), round(-2.5), round(2.345, 2), round(2.345, 5), round(9.99, 1), round(2.5e0), round(1.234e0, 2), round(7, 1)
+----
+DECIMAL(2,0) | DECIMAL(2,0) | DECIMAL(4,2) | DECIMAL(4,3) | DECIMAL(3,1) | DOUBLE | DOUBLE | INTEGER
+3 | -3 | 2.35 | 2.345 | 10.0 | 3.0 | 1.23 | 7
+
+error
+select 2147483647 + 1
+----
+2147483647 + 1 does not fit in INTEGER; cast one side to BIGINT
+
+error
+select -2147483648 - 1
+----
+-2147483648 - 1 does not fit in INTEGER
+
+error
+select 9223372036854775807 * 2
+----
+9223372036854775807 * 2 does not fit in BIGINT
+
+error
+select abs(-2147483648)
+----
+abs(-2147483648) does not fit in INTEGER
+
+error
+select cast('99999999999999.99' as decimal(16,2)) * cast('999999.99' as decimal(8,2))
+----
+99999999999999.99 * 999999.99 does not fit in DECIMAL(18,4)
+
+error
+select cast('999999999999999999999999999999999999.99' as decimal(38,2)) + 0.01
+----
+999999999999999999999999999999999999.99 + 0.01 does not fit in DECIMAL(38,2)
+
+error
+select 1 / 0
+----
+division by zero
+
+error
+select 5 % 0
+----
+division by zero: 5 % 0; nullif(value, 0) turns a zero into NULL
+
+error
+select 1.5 % 0.0
+----
+division by zero: 1.5 % 0
+
+error
+select 1 + 'x'
+----
+'x' cannot be read as INTEGER: this is no whole number
+
+error
+select true + 1
+----
+the operator + needs a number and not BOOLEAN
+
+error
+select 0.00000000000000000001 * 0.00000000000000000001
+----
+more than 38 digits after the point
+
+error
+select round(1.5, -1)
+----
+round needs a constant number of digits
+
+# Decimals with different digits after the point
+statement
+create table mixed as
+select cast(1.5 as decimal(9,1)) as a, cast(-0.125 as decimal(9,3)) as b, cast(12345678901234567890.5 as decimal(38,1)) as c, 7 as n union all
+select -2.5, 1.250, -0.5, -3 union all
+select null, 1, 1, 1
+
+query
+select a + b, a - b, b - a, a % b, n % b, c + b, b - c, c % a, a + n, n - b from mixed
+----
+DECIMAL(14,3) | DECIMAL(14,3) | DECIMAL(14,3) | DECIMAL(13,3) | DECIMAL(13,3) | DECIMAL(38,3) | DECIMAL(38,3) | DECIMAL(38,1) | DECIMAL(12,1) | DECIMAL(14,3)
+1.375 | 1.625 | -1.625 | 0.000 | 0.000 | 12345678901234567890.375 | -12345678901234567890.625 | 0.5 | 8.5 | 7.125
+-1.250 | -3.750 | 3.750 | 0.000 | -0.500 | 0.750 | 1.750 | -0.5 | -5.5 | -4.250
+NULL | NULL | NULL | NULL | 0.000 | 2.000 | 0.000 | NULL | NULL | 0.000
+
+# An error shows the operator and both values, also if one of them alone is too large for the result
+error
+select cast(123456789012345678 as decimal(18,0)) + 0.5
+----
+123456789012345678 + 0.5 does not fit in DECIMAL(18,1)
+
+error
+select 0.5 - cast(123456789012345678 as decimal(18,0))
+----
+0.5 - 123456789012345678 does not fit in DECIMAL(18,1)
+
+error
+select cast(99999999999999999999999999999999999999 as decimal(38,0)) % 0.25
+----
+99999999999999999999999999999999999999 % 0.25 does not fit in DECIMAL(38,2)
+
+error
+select cast(99999999999999999999999999999999999999 as decimal(38,0)) + 0.25
+----
+99999999999999999999999999999999999999 + 0.25 does not fit in DECIMAL(38,2)
+
+error
+select 1.5 % 0.00
+----
+division by zero: 1.5 % 0
