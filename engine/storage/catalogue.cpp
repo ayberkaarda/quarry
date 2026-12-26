@@ -25,8 +25,6 @@ void collect_statistics(Table& table) {
     table.statistics = collector.finish();
 }
 
-Result<TablePtr> in_memory(const TablePtr& table) { return table; }
-
 Result<TablePtr> append(const TablePtr& first, const Table& second) {
     QUARRY_TRY_CONST(before, in_memory(first));
     auto result = std::make_shared<Table>(*before);
