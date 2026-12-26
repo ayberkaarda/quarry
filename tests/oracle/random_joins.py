@@ -34,6 +34,8 @@ class Generator:
         self.source = source
         self.many = many
         self.names = (f"x{number}" for number in count(1))
+        # A LIMIT without an order takes the first rows, and other ones could fail.
+        self.limited = many and self.chance(0.15)
 
     def chance(self, probability: float) -> bool:
         return self.source.random() < probability
@@ -45,7 +47,7 @@ class Generator:
             text = "null" if self.chance(0.2) else self.source.choice(VALUES[column])
             return f"cast({text} as {COLUMNS[column]}) as {column}"
 
-        size = self.source.choice([0, 1, 2, 4, 7, 12])
+        size = self.source.choice([7, 12, 20] if self.limited else [0, 1, 2, 4, 7, 12])
         rows = [f"select {', '.join(map(value, COLUMNS))}" for _ in range(max(size, 1))]
         only = "" if size else " where false"
         return f"create table {name} as {' union all '.join(rows)}{only}"
@@ -210,7 +212,7 @@ class Generator:
 
     def many_tables(self) -> str:
         """Three to seven tables whose joins can run in many orders."""
-        aliases = [next(self.names) for _ in range(self.source.randint(3, 7))]
+        aliases = [next(self.names) for _ in range(3 if self.limited else self.source.randint(3, 7))]
         tables = []
         inner, where = [], []
         text = ""
@@ -240,7 +242,8 @@ class Generator:
                 if self.chance(0.95):
                     where.append(condition)
             tables = tables + own
-        for _ in range(self.source.choice([0, 1, 1, 2, 3])):
+        # Most queries with more conditions have no rows, and then a LIMIT says nothing.
+        for _ in range(0 if self.limited else self.source.choice([0, 1, 1, 2, 3])):
             roll = self.source.random()
             if roll < 0.45:
                 where.append(self.subquery(tables, 1))
@@ -250,16 +253,31 @@ class Generator:
                 where.append(self.condition(tables, (), 1, queries=False))
         self.source.shuffle(where)
         items = [self.column(tables) for _ in range(3)]
-        if self.chance(0.3):
+        if not self.limited and self.chance(0.3):
             items = ["count(*)", f"sum({self.column(tables)})", f"min({self.column(tables)})"]
         elif self.chance(0.2):
             items.append(self.condition(tables, (), 2))
         query = f"select {', '.join(items)} from {text}"
         if where:
             query += f" where {' and '.join(where)}"
-        # An unordered LIMIT may give other rows, but always as many, and never an error.
-        if items[0] != "count(*)" and self.chance(0.1):
-            query = f"select count(*) from ({query} limit {self.source.randint(1, 5)}) as limited"
+        # An unordered LIMIT may give other rows, but always as many, and never an error that the
+        # query as written does not have.
+        if self.limited:
+            query = (
+                f"select count(*) from ({self.failing(query, items[0])} limit {self.source.randint(1, 2)})"
+            )
+            query += " as limited"
+        return query
+
+    def failing(self, query: str, item: str) -> str:
+        """Perhaps with a step above the joins that fails for some rows or groups."""
+        roll = self.source.random()
+        number = self.source.randint(0, 3)
+        if roll < 0.5:
+            return query.replace(item, f"12 / ({item} - {number})", 1)
+        if roll < 0.8:
+            groups = query.replace(item, f"{item} as v", 1)
+            return f"select 12 / (coalesce(v, 1) - {number}) from ({groups}) as grouped group by v"
         return query
 
     def query(self) -> str:
@@ -352,12 +370,16 @@ def check(seed: int, number: int, many: bool = False) -> tuple[str, str]:
     query = generator.query()
     tables = "".join(f"{statement};\n" for statement in setup)
     text = f"{tables}{query};\n"
-    ours = attempt(text)
-    written = attempt(text, without=RULES)
+    # Which rows come first only matters if the steps do not see all rows at once.
+    size = 1 if generator.limited else 2048
+    ours = attempt(text, vector_size=size)
+    written = attempt(text, vector_size=size, without=RULES)
     # No rule may cause an error that the query as it is written does not have.
     if not agree(ours, written, query, True):
         return "the rules change the result", f"{text}{ours}\n{written}"
     for options, free in other_plans(source, tables, query, many):
+        if generator.limited:
+            options["vector_size"] = size
         other = attempt(text, stored=source.random() < 0.5, **options)
         if isinstance(other, str) and not isinstance(written, str):
             return "a plan has an error of its own", f"{text}{options}\n{other}"
