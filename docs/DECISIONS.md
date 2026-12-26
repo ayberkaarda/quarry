@@ -29,7 +29,7 @@ Small decisions that are cheap to change. Larger ones are in [adr](adr).
 | 2026-12-26 | The rules of the planner can be switched off one by one, with `--without` in the command line. | Tests compare the results with and without them. |
 | 2026-12-26 | A join gives its rows in the order of the left side, and then of the right side. | The result of `LIMIT` without `ORDER BY` does not depend on the size of a chunk. |
 | 2026-12-26 | `NOT IN` without other conditions looks its value up in the hash table and remembers whether there was a null. | Comparing all pairs would take the product of both sizes. |
-| 2026-12-26 | `ORDER BY` with `LIMIT` sorts now and then and keeps the best rows. | Memory stays small, and rows that are equal keep their order without more code. |
+| 2026-12-26 | `ORDER BY` with `LIMIT` throws away the worst rows now and then instead of keeping a heap. The workers share the worst key that is still needed. | Most rows are left out by comparing eight bytes of a whole chunk. A heap would move rows one by one. |
 | 2026-12-26 | The shell saves after each input, and the command line at the end. There is no `BEGIN` or `COMMIT`. | Nothing is lost if the program is closed, and a script with many statements in one input writes the file once. |
 | 2026-12-26 | `quarry FILE` with a name that does not exist begins a new file, which appears with the first change. | It is how other tools of this kind work, and a wrong name leaves nothing behind. |
 | 2026-12-26 | `.save FILE` never replaces a file. A file that somebody else has changed is not written either. | Losing data takes no confirmation here, so it must not happen by accident. |
@@ -52,3 +52,10 @@ Small decisions that are cheap to change. Larger ones are in [adr](adr).
 | 2026-12-26 | Snapshots of the 22 plans have the steps and not the estimates. | The last digit of an estimate depends on the mathematics library of the system. |
 | 2026-12-26 | The decision log writes sentences and not codes. | A reason that a program puts together later could differ from what the optimiser did. |
 | 2026-12-26 | A sum of 128 bits counts how often it wraps, and only the result has to fit. A sum of `DOUBLE` that would become infinite moves to a second one in units of 2^64. | The optimiser chooses the order of the rows, and threads will add up parts. Neither may decide whether a query fails. The normal case costs one comparison per row, which cannot be measured in query 1. |
+| 2026-12-26 | The first workers of a `LIMIT` begin with few morsels, and more only if these were not enough. | `LIMIT 10` must not read the whole table on many threads. |
+| 2026-12-26 | Groups come in the order of the hashes of their keys if somebody sees their order. | It does not depend on the threads, the memory or the size of a chunk, and costs less than remembering where each group was first. |
+| 2026-12-26 | `-0.0` and `0.0` are one group, which is shown as `0.0`. | They are equal, and which of them came first would depend on the threads. |
+| 2026-12-26 | CSV files are cut by counting quotes. Where a stray quote makes the count wrong, one worker reads the part again. | Nearly every file has quotes only where they belong. The result is always the one of reading from the beginning. |
+| 2026-12-26 | With a very small limit for the memory fewer workers take part, one for each 4 KB of the promise. | Many would only take the room away from each other, and the query would fail although one worker could finish it. |
+| 2026-12-26 | Writing a `.qry` file cannot be cancelled. | Half a file is worth nothing, and the old one is only replaced at the end. |
+| 2026-12-26 | Joins with rows in files sort their result if somebody sees its order. | Merging the parts in the order of the left rows would need all of them open at once. |
