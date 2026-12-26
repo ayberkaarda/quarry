@@ -1,4 +1,4 @@
-foreach(target IN ITEMS sql)
+foreach(target IN ITEMS sql csv)
   add_executable(fuzz_${target} ${target}.cpp)
   target_link_libraries(fuzz_${target} PRIVATE quarry_engine)
   target_link_options(fuzz_${target} PRIVATE -fsanitize=fuzzer)
