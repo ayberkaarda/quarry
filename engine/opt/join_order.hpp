@@ -2,6 +2,7 @@
 
 #include "engine/opt/join_graph.hpp"
 
+#include <chrono>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -29,6 +30,8 @@ struct OrderChoice {
     double considered = 1;
     /// The cheapest orders, beginning with the best one.
     std::vector<JoinTree> best;
+    std::chrono::nanoseconds
+        listing{}; // the time for `best` and `considered`, which the choice does not need
 };
 
 /// `listed` is how many of the best orders are wanted.

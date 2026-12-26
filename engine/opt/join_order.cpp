@@ -451,8 +451,11 @@ OrderChoice choose_order(const JoinGraph& graph, std::size_t listed) {
         const Search search(graph);
         choice.tree = search.tree();
         choice.nanoseconds = search.cost();
-        if (listed > 0)
+        if (listed > 0) {
+            const auto begin = std::chrono::steady_clock::now();
             std::tie(choice.best, choice.considered) = search.best(listed);
+            choice.listing = std::chrono::steady_clock::now() - begin;
+        }
         return choice;
     }
     choice.algorithm = OrderAlgorithm::greedy;

@@ -46,7 +46,7 @@ constexpr std::string_view order_stays =
 class Orderer {
   public:
     Orderer(const Settings& settings, const Evaluate& evaluate, const PlanText* texts)
-        : settings_(settings), estimator_(evaluate, settings.statistics, texts), texts_(texts) {}
+        : settings_(settings), estimator_(evaluate, settings.statistics), texts_(texts) {}
 
     Result<PlanPtr> run(PlanPtr plan) {
         for (const std::string& text : settings_.join_orders) {
@@ -65,6 +65,8 @@ class Orderer {
         return plan;
     }
     std::vector<JoinReport> take_reports() { return std::move(reports_); }
+    /// The time for the reports, which is no part of the decisions.
+    [[nodiscard]] std::chrono::nanoseconds report_time() const { return report_time_; }
 
   private:
     /// Who looks at the rows of a step.
@@ -139,16 +141,16 @@ class Orderer {
             QUARRY_ASSIGN(choice.tree, forced->order.tree(graph));
             choice.algorithm = OrderAlgorithm::forced;
             choice.nanoseconds = graph.cost(choice.tree);
-            if (settings_.explain) {
+            write_down([&] {
                 OrderChoice free = choose_order(graph, listed_orders);
                 choice.best = std::move(free.best);
                 choice.considered = free.considered;
-            }
+            });
         } else {
             choice = choose_order(graph, settings_.explain ? listed_orders : 0);
+            report_time_ += choice.listing;
         }
-        if (settings_.explain)
-            report(graph, choice);
+        write_down([&] { report(graph, choice); });
         std::vector<PlanColumn> needed;
         const std::vector<bool> used = estimator_.used_above(*plan);
         for (std::size_t index = 0; index < used.size(); ++index) {
@@ -201,27 +203,38 @@ class Orderer {
 
     Result<void> keep_order(const Plan& plan) {
         any_joins_ = true;
-        if (!settings_.explain && forced_.empty())
-            return {};
-        const JoinGraph graph(plan, estimator_);
-        if (const Forced* const forced = find_forced(graph)) {
-            QUARRY_TRY_CONST(tree, forced->order.tree(graph));
-            if (tree != graph.written()) {
-                return fail(
-                    ErrorCode::binding,
-                    std::format("the joins have to stay in the order {}", graph.to_text(graph.written())),
-                    std::string(order_stays));
+        if (!forced_.empty()) {
+            const JoinGraph graph(plan, estimator_);
+            if (const Forced* const forced = find_forced(graph)) {
+                QUARRY_TRY_CONST(tree, forced->order.tree(graph));
+                if (tree != graph.written()) {
+                    return fail(
+                        ErrorCode::binding,
+                        std::format("the joins have to stay in the order {}", graph.to_text(graph.written())),
+                        std::string(order_stays));
+                }
             }
         }
-        if (!settings_.explain)
-            return {};
-        OrderChoice choice;
-        choice.tree = graph.written();
-        choice.nanoseconds = graph.cost(choice.tree);
-        choice.algorithm = OrderAlgorithm::written;
-        report(graph, choice);
-        reports_.back().note = order_stays;
+        write_down([&] {
+            const JoinGraph graph(plan, estimator_);
+            OrderChoice choice;
+            choice.tree = graph.written();
+            choice.nanoseconds = graph.cost(choice.tree);
+            choice.algorithm = OrderAlgorithm::written;
+            report(graph, choice);
+            reports_.back().note = order_stays;
+        });
         return {};
+    }
+
+    /// Calls `function` if somebody wants the reports.
+    template <class Function>
+    void write_down(Function function) {
+        if (!settings_.explain)
+            return;
+        const auto begin = Clock::now();
+        function();
+        report_time_ += Clock::now() - begin;
     }
 
     void report(const JoinGraph& graph, const OrderChoice& choice) {
@@ -308,6 +321,7 @@ class Orderer {
     const PlanText* texts_;
     std::vector<Forced> forced_;
     std::vector<JoinReport> reports_;
+    std::chrono::nanoseconds report_time_{};
     bool any_joins_ = false;
 };
 
@@ -500,7 +514,7 @@ class Optimiser {
                 before = state();
             const auto begin = Clock::now();
             QUARRY_CHECK(change(rule));
-            report.time = Clock::now() - begin;
+            report.time = Clock::now() - begin - std::exchange(report_time_, {});
             result_.decisions.time += report.time;
             if (texts_) {
                 texts_->add(*plan_);
@@ -537,6 +551,7 @@ class Optimiser {
             Orderer orderer(settings_, evaluate_, texts_ ? &*texts_ : nullptr);
             QUARRY_ASSIGN(plan_, orderer.run(std::move(plan_)));
             result_.decisions.joins = orderer.take_reports();
+            report_time_ = orderer.report_time();
         } else {
             limit_sorts(*plan_);
         }
@@ -607,6 +622,7 @@ class Optimiser {
     const Settings& settings_;
     const Evaluate& evaluate_;
     std::optional<PlanText> texts_;
+    std::chrono::nanoseconds report_time_{}; // of the last rule
     Optimised result_;
 };
 
