@@ -69,7 +69,7 @@ struct Runner {
             QUARRY_CHECK(bind::place_columns(plan));
             return exec::execute(plan, options, sink);
         }
-        const std::vector<std::string> lines = bind::describe(plan); // before the columns lose their numbers
+        const std::vector<std::string> lines = lines_of(plan); // before the columns lose their numbers
         QUARRY_CHECK(bind::place_columns(plan));
         exec::Tracer tracer(plan);
         options.tracer = &tracer;
@@ -99,6 +99,13 @@ struct Runner {
                            database.options().vector_size);
         result.set_steps(std::move(steps));
         return result;
+    }
+
+    static std::vector<std::string> lines_of(const bind::Plan& plan) {
+        std::vector<std::string> lines;
+        for (const bind::PlanLine& line : bind::PlanText(plan).lines(plan))
+            lines.push_back(std::string(line.depth * 2, ' ') + line.text);
+        return lines;
     }
 
     static std::vector<TracedStep> steps_of(const std::vector<std::string>& lines,
@@ -195,7 +202,7 @@ struct Runner {
         }
         QUARRY_TRY_CONST(plan, plan_of(*explain.query));
         const auto column = std::make_shared<Column>(Type{TypeId::varchar});
-        for (const std::string& line : bind::describe(*plan))
+        for (const std::string& line : lines_of(*plan))
             column->append_value(std::string_view(line));
         const std::size_t rows = column->size();
         return QueryResult({{"plan", column->type()}}, {column}, rows, database.options().vector_size);

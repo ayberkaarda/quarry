@@ -130,10 +130,10 @@ query
 explain select * from (select k, count(*) as c from o group by k) as g where k = 10 and c > 1
 ----
 VARCHAR
-project k, count(*)
-  project k, count(*)
-    filter count(*) > CAST(1 AS BIGINT)
-      aggregate count(*) by k
+project k, c
+  project k, c
+    filter c > CAST(1 AS BIGINT)
+      aggregate count(*) AS c by k
         filter k = 10
           scan o: k
 

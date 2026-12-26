@@ -73,7 +73,7 @@ std::vector<quarry::Type> plan(const quarry::sql::Query& query, std::string_view
             return {};
         complain("a rule failed", print(query), plan.error().message);
     }
-    if (describe(**plan).empty())
+    if (quarry::bind::PlanText(**plan).lines(**plan).empty())
         complain("the plan has no steps", print(query), {});
     if (const auto placed = place_columns(**plan); !placed)
         complain("a column is lost", print(query), placed.error().message);
