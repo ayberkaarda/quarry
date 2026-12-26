@@ -79,7 +79,7 @@ rows; a table without rows has none.
 | `u8`, `u8`, `u8` | number of the type, and width and scale of a `DECIMAL`, else 0 |
 | `u64` | estimate of the different values |
 | `u32` | values in the sample for the next parts |
-| `u8`, then values | histogram: 0 values, or 65 in ascending order. The first is the smallest value of the column, the last one the largest |
+| `u8`, then values | histogram: 65 values in ascending order, or 0 if the sample has no value. The first is the smallest value of the column, the last one the largest |
 | `u8`, then values | most common values, at most 32, the most frequent first |
 | `u32` for each of them | how often it was in the sample |
 
@@ -161,7 +161,17 @@ them, that
 - the marks of the nulls have as many zeros as the description says, runs add up to the rows, and no row has an entry
   that does not exist,
 - a segment ends with its last value, and unused bits are zero,
-- histograms ascend, and the smallest value of a zone map is not above the largest one.
+- a histogram has 65 values that ascend, or none if the sample has none, and then there are no common values either,
+- there are at most 32 common values, each was in the sample, none more often than the one before, and together not more
+  often than the sample has values,
+- the smallest value of a zone map is not above the largest one.
+
+A small file can still have many rows. While they are read, only a few row groups are in memory, but
+`CREATE TABLE AS`, `ORDER BY` and joins keep rows. Equal texts next to each other, and equal texts of 64 bytes or more
+anywhere in a column, are kept once, as in the file. What is left is up to 80 bytes for each row and column, so one
+constant segment of a few bytes can become 2 MB for numbers, and `min` or `max` of a text keeps a copy for each group.
+There is no limit on that memory yet. If the system has no more, the statement ends with an error and the tables stay
+as they were; in the browser, which has no exceptions here, the program ends and the page has to load it again.
 
 It does not check that a zone map or the statistics tell the truth, because that would take a look at every value. With
 such a file queries can give wrong rows, but nothing worse. `.check` in the shell reads everything and compares zone
@@ -178,5 +188,22 @@ a crash or on a full disk. An unfinished file that a crash has left is written o
 - Two programs cannot write the same file at once, and a program that has read an older version of the file does not
   write over the newer one.
 - A program that is still reading the old file keeps it until it is done.
+- Somebody who opens the file at any moment gets the old or the new one, and is never refused because it is being
+  replaced.
 - Some file systems, mostly of networks, do not promise that a name changes in one step. The browser has no files that
   outlive the page.
+
+What a program sees that saves with `Database::save` or `save_as`:
+
+| Step that fails | Answer | File | Database |
+|---|---|---|---|
+| `NAME.unfinished` cannot be created, or another program writes it | error | old | all changes in memory, not saved |
+| the old file cannot be read, or is not the one that was opened | error | old | the same |
+| a table cannot be written, or was damaged in the old file | error | old | the same |
+| the system cannot store the file, or not give it its name | error | old | the same |
+| *from here on the file has its name* | | | |
+| the folder cannot be stored (Linux) | saved | new; a power failure right now can bring back the old one | saved |
+| the new file cannot be opened | saved | new | saved. The rows stay where they were, so queries answer the same. Each access tries again to open the file, and then their memory is free |
+| somebody else has written the file before it could be opened | saved | theirs | saved. The rows stay where they were, and the next save is refused because the file has changed |
+
+The mark that tells whether somebody else has changed the file is known from writing it, and is not read again.

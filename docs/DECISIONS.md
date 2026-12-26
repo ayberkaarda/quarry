@@ -38,3 +38,7 @@ Small decisions that are cheap to change. Larger ones are in [adr](adr).
 | 2026-12-26 | Conditions right above a scan of a file run inside of the scan. | It is the only place that knows the zone maps and the codes. `EXPLAIN ANALYZE` still shows both steps. |
 | 2026-12-26 | Zone maps are used for comparisons with constants, `BETWEEN`, `IN` with up to 64 values, `IS NULL`, `AND`, `OR` and `NOT`, also through casts that keep the order. Not for `LIKE`. | This covers the conditions on dates and numbers, for which sorted tables are common. |
 | 2026-12-26 | Fused multiplications are switched off for the compiler. | A sum of `DOUBLE` has the same digits on every processor. |
+| 2026-12-26 | A number that does not fit into the common type of a comparison becomes the largest number in memory. | The other side always fits, so the answer is exact, and a hash join still has keys of one type. `BETWEEN`, `IN` and `CASE x` compare pair by pair then. |
+| 2026-12-26 | Running out of memory is an error of the API and not an exception. | `std::bad_alloc` is caught where the API begins. The tests let every single allocation fail. |
+| 2026-12-26 | A save is a success as soon as the file has its name, also if it cannot be opened again. | The data is stored. An error would make people save again or look for a loss that did not happen. |
+| 2026-12-26 | Memory for texts keeps equal ones once if they are neighbours or have at least 64 bytes. | A file of a few KB must not need a GB. Looking up short texts would cost more than it saves. |
