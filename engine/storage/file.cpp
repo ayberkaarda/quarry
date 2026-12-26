@@ -256,10 +256,12 @@ struct AtomicFile::State {
     std::filesystem::path target;
     std::filesystem::path place; // where it is until the commit
     Handle file;
-    std::string waiting; // small pieces are written together
+    std::string waiting{}; // small pieces are written together
     bool finished = false;
+    bool broken = false; // a part is missing, so it must never get its name
 
     [[nodiscard]] Result<void> write_out(std::string_view bytes) const;
+    [[nodiscard]] Result<void> write_waiting();
     [[nodiscard]] Result<void> flush() const;
     [[nodiscard]] Result<void> rename() const;
 };
@@ -323,6 +325,15 @@ Result<void> AtomicFile::State::write_out(std::string_view bytes) const {
     return {};
 }
 
+Result<void> AtomicFile::State::write_waiting() {
+    if (broken)
+        return cannot("written", name, "a part could not be written before");
+    const auto done = write_out(waiting);
+    waiting.clear();
+    broken = !done;
+    return done;
+}
+
 Result<void> AtomicFile::State::flush() const {
 #ifdef _WIN32
     const bool stored = FlushFileBuffers(file.get()) != 0;
@@ -379,8 +390,8 @@ Result<std::unique_ptr<AtomicFile>> AtomicFile::create(const std::string& path) 
     std::filesystem::path place = target;
     place += path_of(std::string(unfinished));
     QUARRY_TRY(file, open_to_write(place, target, path));
-    return std::unique_ptr<AtomicFile>(new AtomicFile(std::unique_ptr<State>(
-        new State{path, std::move(target), std::move(place), std::move(file), {}, false})));
+    return std::unique_ptr<AtomicFile>(new AtomicFile(
+        std::unique_ptr<State>(new State{path, std::move(target), std::move(place), std::move(file)})));
 }
 
 AtomicFile::~AtomicFile() {
@@ -402,14 +413,14 @@ Result<void> AtomicFile::write(std::string_view bytes) {
         state_->waiting += bytes;
         return {};
     }
-    QUARRY_CHECK(state_->write_out(state_->waiting));
-    state_->waiting.clear();
-    return state_->write_out(bytes);
+    QUARRY_CHECK(state_->write_waiting());
+    const auto done = state_->write_out(bytes);
+    state_->broken = !done;
+    return done;
 }
 
 Result<void> AtomicFile::commit() {
-    QUARRY_CHECK(state_->write_out(state_->waiting));
-    state_->waiting.clear();
+    QUARRY_CHECK(state_->write_waiting());
     QUARRY_CHECK(state_->flush());
     QUARRY_CHECK(state_->rename());
     state_->finished = true;

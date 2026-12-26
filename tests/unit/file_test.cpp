@@ -5,6 +5,11 @@
 
 #include <string>
 
+#ifdef __linux__
+#include <csignal>
+#include <sys/resource.h>
+#endif
+
 using namespace quarry;
 using namespace quarry::storage;
 using namespace quarry::test;
@@ -85,6 +90,37 @@ TEST_CASE("two writers of one file are refused") {
     REQUIRE((*first)->write("x"));
     REQUIRE((*first)->commit());
     CHECK(read_file(folder.file("a.qry")) == "x");
+}
+#endif
+
+#ifdef __linux__
+TEST_CASE("a file for which there is no room leaves the old one as it was") {
+    const Folder folder("full");
+    const std::string path = folder.file("a.qry");
+    {
+        const auto file = AtomicFile::create(path);
+        REQUIRE((*file)->write("old"));
+        REQUIRE((*file)->commit());
+    }
+    // The system refuses to make a file longer than this, as it does on a full disk.
+    rlimit before{};
+    REQUIRE(getrlimit(RLIMIT_FSIZE, &before) == 0);
+    auto* const handler = std::signal(SIGXFSZ, SIG_IGN);
+    const rlimit small{100'000, before.rlim_max};
+    REQUIRE(setrlimit(RLIMIT_FSIZE, &small) == 0);
+    {
+        const auto file = AtomicFile::create(path);
+        REQUIRE(file);
+        CHECK((*file)->write("new")); // waits in memory
+        const auto written = (*file)->write(std::string(2'000'000, 'x'));
+        REQUIRE(!written);
+        CHECK(written.error().code == ErrorCode::file);
+        CHECK(!(*file)->commit());
+    }
+    REQUIRE(setrlimit(RLIMIT_FSIZE, &before) == 0);
+    std::signal(SIGXFSZ, handler);
+    CHECK(folder.count() == 1);
+    CHECK(read_file(path) == "old");
 }
 #endif
 
