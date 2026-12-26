@@ -18,6 +18,7 @@ add_executable(unit_tests
   parser_test.cpp
   plan_test.cpp
   random_values.cpp
+  rows_test.cpp
   spill_test.cpp
   statistics_test.cpp
   sums_test.cpp
