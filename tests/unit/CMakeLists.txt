@@ -6,6 +6,7 @@ add_executable(unit_tests
   csv_test.cpp
   encoding_test.cpp
   features_test.cpp
+  file_scan_test.cpp
   file_test.cpp
   int128_test.cpp
   kernels_test.cpp

@@ -2,6 +2,7 @@
 
 #include "engine/exec/aggregates.hpp"
 #include "engine/exec/evaluate.hpp"
+#include "engine/exec/file_scan.hpp"
 #include "engine/exec/join.hpp"
 #include "engine/exec/row_table.hpp"
 #include "engine/exec/trace.hpp"
@@ -273,7 +274,9 @@ class Executor {
         chunk.selection = SelectionVector::all(1);
         return next.push(std::move(chunk));
     }
-    Result<void> run(const bind::Scan& scan, const bind::Plan& /*plan*/, Sink& next) const {
+    Result<void> run(const bind::Scan& scan, const bind::Plan& plan, Sink& next) const {
+        if (scan.table->stored)
+            return scan_file(plan, {}, options_, next);
         std::vector<ColumnPtr> columns;
         columns.reserve(scan.columns.size());
         for (const std::size_t column : scan.columns)
@@ -281,6 +284,9 @@ class Executor {
         return emit(columns, scan.table->rows, options_, next);
     }
     Result<void> run(const bind::Filter& filter, const bind::Plan& plan, Sink& next) const {
+        const auto* scan = std::get_if<bind::Scan>(&plan.inputs[0]->node);
+        if (scan != nullptr && scan->table->stored)
+            return scan_file(*plan.inputs[0], filter.conditions, options_, next);
         FilterSink step(filter, next);
         return run(*plan.inputs[0], step);
     }

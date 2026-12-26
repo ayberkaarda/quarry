@@ -17,10 +17,12 @@ add_library(quarry_engine STATIC
   exec/cast.cpp
   exec/evaluate.cpp
   exec/execute.cpp
+  exec/file_scan.cpp
   exec/join.cpp
   exec/row_table.cpp
   exec/text_functions.cpp
   exec/trace.cpp
+  exec/zones.cpp
   opt/failure.cpp
   opt/rewrite.cpp
   sql/lexer.cpp
