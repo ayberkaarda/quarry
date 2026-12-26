@@ -85,9 +85,13 @@ struct Expression {
 [[nodiscard]] Type as_decimal(const Type& type);
 
 /// Changes the type. A constant text is read at once, so a mistake in it is
-/// found before the query runs.
+/// found before the query runs. For casts that the binder adds, as in
+/// day < '2026-12-31'.
 [[nodiscard]] Result<Expression> cast(Expression operand, const Type& type, SourceRange where);
 /// A cast that is not written in the query. It has the place of its operand.
 [[nodiscard]] Result<Expression> cast(Expression operand, const Type& type);
+/// A cast that is written in the query. If a constant text cannot be read, that
+/// is an error only when a row needs the value, as for every other operand.
+[[nodiscard]] Result<Expression> written_cast(Expression operand, const Type& type, SourceRange where);
 
 } // namespace quarry::bind

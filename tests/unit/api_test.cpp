@@ -72,6 +72,18 @@ TEST_CASE("nothing runs if a later statement is no SQL", "[api]") {
     CHECK(database.catalogue().tables().empty());
 }
 
+TEST_CASE("a cast that fails while the query runs names its place", "[api]") {
+    const Database database;
+    Connection connection(database);
+    const std::string query = "select 1, cast('abc' as integer)";
+    const auto result = connection.query(query);
+    REQUIRE_FALSE(result);
+    CHECK(result.error().code == ErrorCode::conversion);
+    REQUIRE(result.error().where);
+    CHECK(query.substr(result.error().where->begin) == "cast('abc' as integer)");
+    CHECK(result.error().where->end == query.size());
+}
+
 TEST_CASE("the deepest expressions run", "[api]") {
     const Database database;
     Connection connection(database);

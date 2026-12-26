@@ -32,6 +32,15 @@ Result<Expression> read_constant(const Expression& operand, const Type& type, So
     });
 }
 
+Expression make_cast(Expression operand, const Type& type, SourceRange where) {
+    Expression result;
+    result.operation = Operation::cast;
+    result.type = type;
+    result.where = where;
+    result.arguments.push_back(std::move(operand));
+    return result;
+}
+
 } // namespace
 
 bool Expression::same(const Expression& other) const {
@@ -112,17 +121,21 @@ Result<Expression> cast(Expression operand, const Type& type, SourceRange where)
                     std::format("{} cannot be turned into {}", operand.type.to_string(), type.to_string()),
                     {}, where);
     }
-    Expression result;
-    result.operation = Operation::cast;
-    result.type = type;
-    result.where = where;
-    result.arguments.push_back(std::move(operand));
-    return result;
+    return make_cast(std::move(operand), type, where);
 }
 
 Result<Expression> cast(Expression operand, const Type& type) {
     const SourceRange where = operand.where;
     return cast(std::move(operand), type, where);
+}
+
+Result<Expression> written_cast(Expression operand, const Type& type, SourceRange where) {
+    const bool text = operand.operation == Operation::constant && operand.type.is(TypeId::varchar);
+    if (!text || type.is(TypeId::varchar) || !operand.value.is_valid(0))
+        return cast(std::move(operand), type, where);
+    if (auto value = read_constant(operand, type, where))
+        return value;
+    return make_cast(std::move(operand), type, where);
 }
 
 } // namespace quarry::bind

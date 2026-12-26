@@ -56,3 +56,31 @@ error
 select cast(1 as nothing)
 ----
 there is no type nothing
+
+# A CAST that fails is an error only if a row computes it
+query
+select case when false then cast('abc' as integer) else 1 end, coalesce(2, cast('' as integer)), false and cast('x' as boolean)
+----
+INTEGER | INTEGER | BOOLEAN
+1 | 2 | false
+
+query
+select cast('abc' as integer), date '2026-02-30' where false
+----
+INTEGER | DATE
+
+error
+select cast('abc' as integer)
+----
+'abc' cannot be read as INTEGER
+
+error
+select date '2026-02-30'
+----
+February has 28 days in this year
+
+# A text that takes the type of the other side is read before the query runs
+error
+select 1 where false and date '2026-01-01' < 'abc'
+----
+'abc' cannot be read as DATE

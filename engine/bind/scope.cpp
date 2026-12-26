@@ -367,7 +367,7 @@ Result<Expression> ExpressionBinder::bind_node(const sql::Expression& expression
                     return std::unexpected(std::move(type.error()));
                 }
                 QUARRY_TRY(operand, bind(*node.operand));
-                return cast(std::move(operand), *type, where);
+                return written_cast(std::move(operand), *type, where);
             },
             [&](const sql::Extract& node) -> Result<Expression> {
                 QUARRY_TRY(operand, bind(*node.operand));
