@@ -66,4 +66,22 @@ class Column {
     std::shared_ptr<TextArena> texts_ = std::make_shared<TextArena>();
 };
 
+/// Rows that a step keeps. Columns and the number of rows only grow together, so
+/// the number holds for every column. There can be rows without any column.
+class RowStore {
+  public:
+    explicit RowStore(const std::vector<Type>& types);
+
+    /// Adds the selected rows. The chunk has one vector for each type.
+    void append(const DataChunk& chunk);
+
+    [[nodiscard]] std::size_t rows() const { return rows_; }
+    [[nodiscard]] const std::vector<std::shared_ptr<const Column>>& columns() const { return shared_; }
+
+  private:
+    std::vector<std::shared_ptr<Column>> columns_;
+    std::vector<std::shared_ptr<const Column>> shared_; // the same, for readers
+    std::size_t rows_ = 0;
+};
+
 } // namespace quarry

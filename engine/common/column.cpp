@@ -95,4 +95,17 @@ Vector Column::gather_or_null(const std::shared_ptr<const Column>& column,
     return result;
 }
 
+RowStore::RowStore(const std::vector<Type>& types) {
+    columns_.reserve(types.size());
+    for (const Type& type : types)
+        columns_.push_back(std::make_shared<Column>(type));
+    shared_.assign(columns_.begin(), columns_.end());
+}
+
+void RowStore::append(const DataChunk& chunk) {
+    for (std::size_t index = 0; index < columns_.size(); ++index)
+        columns_[index]->append(chunk.columns[index], chunk.selection);
+    rows_ += chunk.selection.count();
+}
+
 } // namespace quarry
