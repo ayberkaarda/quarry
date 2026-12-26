@@ -56,8 +56,8 @@ struct RuleChange {
 struct RuleReport {
     const RuleInfo* rule = nullptr;
     bool enabled = true;
-    std::vector<RuleChange> changes;
-    std::vector<bind::PlanLine> before; // only if something has changed
+    std::vector<RuleChange> changes;    // empty if the plan is the same as before, and only then
+    std::vector<bind::PlanLine> before; // empty too then
     std::vector<bind::PlanLine> after;
     std::chrono::nanoseconds time{};
 };

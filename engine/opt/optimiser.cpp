@@ -377,6 +377,25 @@ class Changes {
         return changes;
     }
 
+    /// Which steps are gone or new, for a change that nothing else describes. There is always one
+    /// if the plans are different.
+    [[nodiscard]] static std::vector<RuleChange> steps(const std::vector<PlanLine>& before,
+                                                       const std::vector<PlanLine>& after) {
+        std::map<std::string_view, std::ptrdiff_t> added;
+        for (const PlanLine& line : before)
+            --added[line.text];
+        for (const PlanLine& line : after)
+            ++added[line.text];
+        std::vector<RuleChange> changes;
+        for (const auto& [text, number] : added) {
+            if (number != 0)
+                changes.push_back({std::format("The step {} is {}", text, number > 0 ? "new" : "gone"), {}});
+        }
+        if (changes.empty())
+            changes.push_back({"The same steps have another order", {}});
+        return changes;
+    }
+
     /// The expressions of the plan in a fixed order.
     // NOLINTNEXTLINE(misc-no-recursion)
     void add_expressions(const Plan& plan, std::vector<RuleChange>& expressions) const {
@@ -486,8 +505,13 @@ class Optimiser {
             if (texts_) {
                 texts_->add(*plan_);
                 State after = state();
-                report.changes = compare(rule, before, after);
-                if (!std::ranges::equal(before.lines, after.lines, {}, &PlanLine::text, &PlanLine::text)) {
+                const auto same = [](const PlanLine& a, const PlanLine& b) {
+                    return a.text == b.text && a.depth == b.depth;
+                };
+                if (!std::ranges::equal(before.lines, after.lines, same)) {
+                    report.changes = compare(rule, before, after);
+                    if (report.changes.empty())
+                        report.changes = Changes::steps(before.lines, after.lines);
                     report.before = std::move(before.lines);
                     report.after = std::move(after.lines);
                 }
