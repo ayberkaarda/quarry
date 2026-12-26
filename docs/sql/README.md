@@ -65,5 +65,7 @@ the first 2,048 records. Each can be set: `--delimiter`, `--header`, `--no-heade
 
 ## An error after the last row
 
-`LIMIT` without `ORDER BY` stops early. If a condition in `WHERE` fails for a row that the result would not
-have needed, the query may stop with that error or not. The rows that a query gives never depend on this.
+`LIMIT` without `ORDER BY` stops early. Rows that it or `OFFSET` leaves out are not computed, so they cause no
+error, also in the parts of a `UNION ALL`. Conditions are the exception: if `WHERE` or `HAVING` fails for a row
+that the result would not have needed, the query may stop with that error or not. The rows that a query gives
+never depend on this.

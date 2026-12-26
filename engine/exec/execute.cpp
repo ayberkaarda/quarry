@@ -51,18 +51,26 @@ class ProjectSink : public Sink {
     Sink& next_;
 };
 
+/// The rows that a LIMIT still has to skip and to give. The parts of a UNION ALL share it.
+struct RowBudget {
+    std::uint64_t skip;
+    std::optional<std::uint64_t> left; // empty: all rows
+
+    [[nodiscard]] bool used_up() const { return left && *left == 0; }
+};
+
 class LimitSink : public Sink {
   public:
-    LimitSink(const bind::Limit& node, Sink& next) : skip_(node.offset), left_(node.count), next_(next) {}
+    LimitSink(RowBudget& budget, Sink& next) : budget_(budget), next_(next) {}
 
     Result<bool> push(DataChunk chunk) override {
         const std::size_t count = chunk.selection.count();
-        const auto skipped = static_cast<std::size_t>(std::min<std::uint64_t>(skip_, count));
-        skip_ -= skipped;
+        const auto skipped = static_cast<std::size_t>(std::min<std::uint64_t>(budget_.skip, count));
+        budget_.skip -= skipped;
         std::size_t taken = count - skipped;
-        if (left_) {
-            taken = static_cast<std::size_t>(std::min<std::uint64_t>(taken, *left_));
-            *left_ -= taken;
+        if (budget_.left) {
+            taken = static_cast<std::size_t>(std::min<std::uint64_t>(taken, *budget_.left));
+            *budget_.left -= taken;
         }
         if (taken > 0) {
             chunk.selection = chunk.selection.part(skipped, taken);
@@ -70,12 +78,11 @@ class LimitSink : public Sink {
             if (!more)
                 return false;
         }
-        return !left_ || *left_ > 0;
+        return !budget_.used_up();
     }
 
   private:
-    std::uint64_t skip_;
-    std::optional<std::uint64_t> left_;
+    RowBudget& budget_;
     Sink& next_;
 };
 
@@ -246,8 +253,10 @@ struct Executor {
             ProjectSink step(*project, next);
             return input(step);
         }
-        if (const auto* limit = std::get_if<bind::Limit>(&plan.node))
-            return run_limit(plan, *limit, next);
+        if (const auto* limit = std::get_if<bind::Limit>(&plan.node)) {
+            RowBudget budget{limit->offset, limit->count};
+            return run_limited(*plan.inputs[0], budget, next);
+        }
         if (const auto* aggregate = std::get_if<bind::Aggregate>(&plan.node)) {
             AggregateSink step(*aggregate);
             QUARRY_CHECK(input(step));
@@ -266,20 +275,26 @@ struct Executor {
         return true;
     }
 
-    /// LIMIT goes below projections, so that expressions are computed only for
-    /// rows of the result. Otherwise the size of a chunk could decide whether a
-    /// row after the last one causes an error.
-    Result<bool> run_limit(const bind::Plan& plan, const bind::Limit& limit, Sink& next) const {
-        if (limit.count == 0)
+    /// LIMIT goes below projections and into the parts of a UNION ALL, so that
+    /// expressions are computed only for rows of the result. Otherwise the size of a
+    /// chunk could decide whether a row after the last one causes an error.
+    Result<bool> run_limited(const bind::Plan& plan, RowBudget& budget, Sink& next) const {
+        if (budget.used_up())
             return true;
-        const bind::Plan& input = *plan.inputs[0];
-        if (const auto* project = std::get_if<bind::Project>(&input.node)) {
+        if (const auto* project = std::get_if<bind::Project>(&plan.node)) {
             ProjectSink last(*project, next);
-            LimitSink step(limit, last);
-            return run(*input.inputs[0], step);
+            return run_limited(*plan.inputs[0], budget, last);
         }
-        LimitSink step(limit, next);
-        return run(input, step);
+        if (std::holds_alternative<bind::UnionAll>(plan.node)) {
+            for (const bind::PlanPtr& part : plan.inputs) {
+                QUARRY_TRY_CONST(more, run_limited(*part, budget, next));
+                if (!more)
+                    return false;
+            }
+            return true;
+        }
+        LimitSink step(budget, next);
+        return run(plan, step);
     }
 };
 

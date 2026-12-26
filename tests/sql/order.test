@@ -95,3 +95,43 @@ error
 select a from t order by 2
 ----
 ORDER BY 2 is no column of the result
+
+# Rows that LIMIT or OFFSET leaves out are not computed, whatever the size of a chunk is
+statement
+create table zeros as select 1 as x union all select 2 union all select 0
+
+query
+select 10 / x from zeros union all select 5.0 limit 2
+----
+DOUBLE
+10.0
+5.0
+
+query
+select 6 % x from zeros union all select 5 limit 2
+----
+INTEGER
+0
+0
+
+query
+select x from zeros union all select 6 % (x - 1) from zeros union all select 7.5 limit 1 offset 4
+----
+DECIMAL(11,1)
+0.0
+
+query
+select 6 % x from zeros union all select 5 limit 1 offset 3
+----
+INTEGER
+5
+
+statement
+create table long_texts as select '1' as s union all select '2' union all select 'x'
+
+query
+select cast(s as integer) as n from long_texts union all select 2.5 limit 2
+----
+DECIMAL(11,1)
+1.0
+2.0
