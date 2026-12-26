@@ -61,6 +61,23 @@ Vector Vector::as(Type type) const {
     return result;
 }
 
+Vector Vector::with_validity(const std::uint8_t* validity, Owner owner) const {
+    Vector result = *this;
+    result.validity_ = validity;
+    result.keep(std::move(owner));
+    return result;
+}
+
+Vector Vector::from(std::size_t begin) const {
+    Vector result = *this;
+    if (constant_ || begin == 0)
+        return result;
+    dispatch(type_.physical(), [&]<class T>() { result.values_ = values<T>() + begin; });
+    if (validity_ != nullptr)
+        result.validity_ = validity_ + begin;
+    return result;
+}
+
 Vector Vector::gather(std::span<const std::uint32_t> rows) const {
     if (constant_)
         return *this;

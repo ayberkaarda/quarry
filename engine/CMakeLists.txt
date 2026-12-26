@@ -26,8 +26,10 @@ add_library(quarry_engine STATIC
   sql/parser.cpp
   sql/print.cpp
   storage/catalogue.cpp
+  storage/checksum.cpp
   storage/csv.cpp
   storage/csv_reader.cpp
+  storage/encoding.cpp
   storage/file.cpp
 )
 target_link_libraries(quarry_engine PUBLIC quarry_options)

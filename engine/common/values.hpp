@@ -1,12 +1,14 @@
 #pragma once
 
+#include "engine/common/bytes.hpp"
 #include "engine/common/int128.hpp"
 
+#include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <compare>
 #include <cstdint>
-#include <cstring>
 #include <string_view>
 
 /// Order, equality and hashes of single values. NaN equals itself and is above
@@ -55,18 +57,16 @@ template <std::integral T>
         value = 0;
     return std::isnan(value) ? hash(std::uint64_t{0x7ff8} << 48U) : hash(std::bit_cast<std::uint64_t>(value));
 }
+/// The same on every machine, because files keep what was counted with it.
 [[nodiscard]] inline std::uint64_t hash(std::string_view text) {
     std::uint64_t result = text.size();
     while (text.size() >= 8) {
-        std::uint64_t word = 0;
-        std::memcpy(&word, text.data(), sizeof(word));
-        result = mix(result, word);
+        result = mix(result, load<std::uint64_t>(text));
         text.remove_prefix(8);
     }
-    std::uint64_t rest = 0;
-    if (!text.empty())
-        std::memcpy(&rest, text.data(), text.size());
-    return mix(result, rest);
+    std::array<char, 8> rest{};
+    std::ranges::copy(text, rest.begin());
+    return mix(result, load<std::uint64_t>(rest.data()));
 }
 
 } // namespace quarry

@@ -128,6 +128,10 @@ class Vector {
     void keep_texts_of(const Vector& other);
     /// The same values under another type with the same physical type.
     [[nodiscard]] Vector as(Type type) const;
+    /// The same values with nulls, one byte for each value. Not for a constant.
+    [[nodiscard]] Vector with_validity(const std::uint8_t* validity, Owner owner) const;
+    /// The values from `begin` on, without copying them.
+    [[nodiscard]] Vector from(std::size_t begin) const;
     /// The rows in the given order. Texts stay where they are.
     [[nodiscard]] Vector gather(std::span<const std::uint32_t> rows) const;
 

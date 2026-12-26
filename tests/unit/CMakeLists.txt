@@ -4,12 +4,14 @@ include(Catch)
 add_executable(unit_tests
   api_test.cpp
   csv_test.cpp
+  encoding_test.cpp
   features_test.cpp
   file_test.cpp
   int128_test.cpp
   kernels_test.cpp
   parser_test.cpp
   plan_test.cpp
+  random_values.cpp
   values_test.cpp
 )
 target_link_libraries(unit_tests PRIVATE quarry_engine Catch2::Catch2WithMain)

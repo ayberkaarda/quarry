@@ -17,7 +17,9 @@ if(MSVC)
   target_compile_options(quarry_options INTERFACE /W4 /WX /permissive- /utf-8 /Zc:__cplusplus /Zc:preprocessor)
 else()
   target_compile_options(quarry_options INTERFACE -Wall -Wextra -Wpedantic -Wconversion -Wshadow
-                                                  -Wnon-virtual-dtor -Wold-style-cast -Werror)
+                                                  -Wnon-virtual-dtor -Wold-style-cast -Werror
+                                                  # No fused multiplications: the same digits on every processor.
+                                                  -ffp-contract=off)
 endif()
 if(QUARRY_TIDY)
   find_program(CLANG_TIDY NAMES clang-tidy-23 clang-tidy REQUIRED)
