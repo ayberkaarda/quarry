@@ -1,0 +1,6 @@
+{
+  "engine.loading": "Loading the engine",
+  "engine.ready": "Engine {version} runs in this browser. Nothing is sent anywhere.",
+  "engine.failed": "The engine could not be loaded. Reload the page to try again.",
+  "language": "Language"
+}
