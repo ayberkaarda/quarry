@@ -338,7 +338,7 @@ class Writer {
         if (values_.empty())
             return result;
         if (std::ranges::all_of(values_, [&](const T& value) { return identical(value, values_[0]); }))
-            result[number(Encoding::constant)] = static_cast<std::uint64_t>(width);
+            result[number(Encoding::constant)] = constant_size();
         if constexpr (has_distance<T>)
             result[number(Encoding::frame_of_reference)] = stored_size<T> + 1 + packed_size(count, bits_);
         const Sample sample = look();
@@ -359,6 +359,15 @@ class Writer {
         double runs;     // in all rows
         double distinct; // in all rows
     };
+
+    /// The first value without a length in front of it.
+    [[nodiscard]] std::uint64_t constant_size() const {
+        if constexpr (is_text<T>) {
+            return values_[0].size();
+        } else {
+            return stored_size<T>;
+        }
+    }
 
     [[nodiscard]] double plain_bytes() const {
         if constexpr (is_text<T>) {

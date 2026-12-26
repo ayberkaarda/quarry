@@ -170,6 +170,29 @@ TEST_CASE("the writer takes the encoding that is smallest") {
     CHECK(chosen(numbers(bigint, values), values.size()) == Encoding::plain);
 }
 
+TEST_CASE("the exact estimates are exact") {
+    Random random(5);
+    for (const Type& type : all_types) {
+        for (const Shape shape : all_shapes) {
+            for (const std::size_t rows : std::initializer_list<std::size_t>{1, 2, 3, 50}) {
+                const auto column = random_column(random, type, shape, Nulls::none, rows);
+                const Vector values = Column::slice(column, 0, rows);
+                const EncodedValues result = encode(values, rows);
+                CAPTURE(type.to_string(), static_cast<int>(shape), rows);
+                for (const Encoding encoding :
+                     {Encoding::plain, Encoding::constant, Encoding::frame_of_reference}) {
+                    const auto bytes = encode_as(encoding, values, rows);
+                    const std::uint64_t estimate = result.estimates[static_cast<std::size_t>(encoding)];
+                    CHECK(estimate == (bytes ? bytes->size() : no_estimate));
+                }
+            }
+        }
+    }
+    const EncodedValues radio = encode(Vector::text("radio"), 1);
+    CHECK(radio.encoding == Encoding::constant);
+    CHECK(radio.bytes == "radio");
+}
+
 TEST_CASE("a sample that was wrong does not decide") {
     // The blocks of the sample see few values, the rows between them have many.
     static constexpr std::size_t rows = 100'000;
