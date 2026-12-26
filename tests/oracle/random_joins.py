@@ -18,6 +18,7 @@ from engine import compare, run
 RULES = ["move-conditions", "common-conditions", "prune-columns", "top-rows"]
 COLUMNS = {"a": "integer", "b": "bigint", "d": "decimal(6,1)", "s": "varchar"}
 NUMBERS = ["a", "b", "d"]
+TABLES = ["t1", "t2", "t3", "nothing"]
 VALUES = {
     "a": ["0", "1", "2", "3"],
     "b": ["0", "1", "2", "3"],
@@ -159,10 +160,16 @@ class Generator:
                     query += f" where {self.conditions(tables, (), depth - 1)}"
                 if self.chance(0.2):
                     query += f" union all select a, b from {self.source.choice(['t1', 't2'])}"
+            if self.chance(0.4):
+                # Nobody may see from above that the LIMIT was reached.
+                query = f"select a, b from ({query}) as q order by a, b limit {self.source.randint(0, 3)}"
+                if self.chance(0.5):
+                    query = f"({query}) as l union all select b, a from {self.source.choice(TABLES)}"
+                    query = f"select a, b from {query}"
             return [(alias, ["a", "b"])], f"({query}) as {alias}"
         if roll < 0.3:
             return [(alias, ["a", "b"])], f"w as {alias}"
-        return [(alias, list(COLUMNS))], f"{self.source.choice(['t1', 't2', 't3'])} as {alias}"
+        return [(alias, list(COLUMNS))], f"{self.source.choice(TABLES)} as {alias}"
 
     def source_of_rows(self, depth):
         """The tables of a FROM and its text."""
@@ -185,7 +192,11 @@ class Generator:
             if kind != "cross join":
                 # DuckDB has no FULL JOIN with every condition, so it gets simple ones.
                 if kind == "full join":
-                    condition = f"{self.column(tables)} = {self.column(others)}"
+                    sides = [self.column(tables), self.column(others)]
+                    if self.chance(0.3):
+                        side = self.source.randrange(2)
+                        sides[side] = f"12 / {sides[side]}"
+                    condition = " = ".join(sides)
                 else:
                     condition = self.conditions(both, (), 1, queries=False)
                     if self.chance(0.7):
@@ -254,6 +265,7 @@ def check(seed: int, number: int) -> tuple[str, str]:
     source = random.Random(f"{seed} {number}")
     generator = Generator(source)
     setup = [generator.table(name) for name in ("t1", "t2", "t3")]
+    setup.append("create table nothing as select * from t1 where false")
     query = generator.query()
     text = "".join(f"{statement};\n" for statement in [*setup, query])
     without = source.choice([(), RULES, (source.choice(RULES),)])
@@ -304,7 +316,7 @@ GOOD = {
     "error in both",
     # Which rows need the value of a subquery differs. See docs/sql/README.md.
     "too many rows matter only in one",
-    "division by zero",  # NULL in DuckDB
+    "division by zero",  # infinity or NaN in DuckDB
     "DuckDB is broken",
     "DuckDB disagrees with itself",
 }
