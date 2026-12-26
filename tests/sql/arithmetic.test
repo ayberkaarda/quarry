@@ -117,17 +117,19 @@ DECIMAL(14,3) | DECIMAL(14,3) | DECIMAL(14,3) | DECIMAL(13,3) | DECIMAL(13,3) | 
 -1.250 | -3.750 | 3.750 | 0.000 | -0.500 | 0.750 | 1.750 | -0.5 | -5.5 | -4.250
 NULL | NULL | NULL | NULL | 0.000 | 2.000 | 0.000 | NULL | NULL | 0.000
 
+# A sum can have more than 18 digits, a product of two such numbers cannot
+query
+select cast(123456789012345678 as decimal(18,0)) + 0.5, 0.5 - cast(999999999999999999 as decimal(18,0)), cast(1.5 as decimal(15,2)) * 3 - 1
+----
+DECIMAL(20,1) | DECIMAL(20,1) | DECIMAL(19,2)
+123456789012345678.5 | -999999999999999998.5 | 3.50
+
+error
+select cast(123456789012345678 as decimal(18,0)) * 10
+----
+123456789012345678 * 10 does not fit in DECIMAL(18,0)
+
 # An error shows the operator and both values, also if one of them alone is too large for the result
-error
-select cast(123456789012345678 as decimal(18,0)) + 0.5
-----
-123456789012345678 + 0.5 does not fit in DECIMAL(18,1)
-
-error
-select 0.5 - cast(123456789012345678 as decimal(18,0))
-----
-0.5 - 123456789012345678 does not fit in DECIMAL(18,1)
-
 error
 select cast(99999999999999999999999999999999999999 as decimal(38,0)) % 0.25
 ----

@@ -59,8 +59,8 @@ digits, `DOUBLE`, `DATE`, `TIMESTAMP` with microseconds, `VARCHAR` in UTF-8. Yea
 - A `CAST` that fails is an error only if a row needs its value. A text constant that takes the type of the other
   side is read before the query runs.
 - `/` always gives a `DOUBLE`. `%` keeps the type and the sign of the left side.
-- Sums and products of decimals grow. If both sides have at most 18 digits, the result stays at 18, so that it
-  fits in 64 bits. A result that does not fit is an error that shows the operator and both values.
+- Sums and products of decimals grow. If both sides of a product have at most 18 digits, the result stays at 18,
+  so that it fits in 64 bits. A result that does not fit is an error that shows the operator and both values.
 - Rounding a decimal goes away from zero at a half. A `DOUBLE` that becomes a whole number goes to the even one.
 - Texts are compared byte by byte. `NaN` equals itself and is above all other numbers.
 

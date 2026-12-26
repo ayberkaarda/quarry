@@ -179,8 +179,8 @@ Result<Expression> arithmetic(sql::BinaryOperator op, Expression left, Expressio
     const bool product = operation == Operation::multiply;
     const int scale = product ? x.scale + y.scale : std::max(x.scale, y.scale);
     int width = product ? x.width + y.width : std::max(x.width - x.scale, y.width - y.scale) + scale + 1;
-    // Stays in 64 bits if both sides do. Every result is checked against its width.
-    if (width > max_short_decimal_width && widest <= max_short_decimal_width &&
+    // A product stays in 64 bits if both sides do. Every result is checked against its width.
+    if (product && width > max_short_decimal_width && widest <= max_short_decimal_width &&
         scale < max_short_decimal_width) {
         width = max_short_decimal_width;
     }
