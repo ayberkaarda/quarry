@@ -188,7 +188,7 @@ TEST_CASE("equal texts of a small file do not fill the memory") {
         few->append_value(std::string_view(texts[row * row % 7 % 3]));
     }
     table.data = {same, few};
-    storage::collect_statistics(table);
+    REQUIRE(storage::collect_statistics(table));
     Database database;
     const auto shared = std::make_shared<const storage::Table>(std::move(table));
     REQUIRE(database.create(shared));

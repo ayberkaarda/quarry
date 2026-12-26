@@ -20,8 +20,6 @@ constexpr std::uint64_t memory_of_worker = std::uint64_t{128} * 1'024;
 
 } // namespace
 
-std::unexpected<Error> cancelled() { return fail(ErrorCode::cancelled, "the query was cancelled"); }
-
 // ---- columns
 
 class ColumnSource::Work : public MorselWork {

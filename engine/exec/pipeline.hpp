@@ -39,9 +39,6 @@ struct ExecuteOptions {
     Tracer* tracer = nullptr;
 };
 
-/// The error of a query that was cancelled.
-[[nodiscard]] std::unexpected<Error> cancelled();
-
 /// One thread while it works for one pipeline.
 class Worker {
   public:

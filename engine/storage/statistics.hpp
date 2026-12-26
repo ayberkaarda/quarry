@@ -1,12 +1,17 @@
 #pragma once
 
 #include "engine/common/column.hpp"
+#include "engine/common/workers.hpp"
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <functional>
 #include <memory>
+#include <utility>
 #include <string>
+#include <utility>
 #include <vector>
 
 /// What is known about the values of a column without reading it. The optimiser
@@ -64,10 +69,17 @@ class StatisticsCollector {
     StatisticsCollector& operator=(StatisticsCollector&&) = delete;
 
     void add(const DataChunk& chunk);
+    /// The same for many chunks, a column for each worker.
+    [[nodiscard]] Result<void> add(std::size_t count, const std::function<DataChunk(std::size_t)>& chunk,
+                                   const WorkOptions& work);
     [[nodiscard]] StatisticsPtr finish() const;
 
   private:
     class ColumnCollector;
+
+    /// Where rows go in the sample, and their numbers in the chunk.
+    using Places = std::vector<std::pair<std::uint32_t, std::uint32_t>>;
+    [[nodiscard]] Places choose(const SelectionVector& selection);
 
     std::vector<std::unique_ptr<ColumnCollector>> columns_;
     std::uint64_t rows_ = 0;

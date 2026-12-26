@@ -113,11 +113,16 @@ Result<Handle> open_existing(const std::string& path) {
 
 } // namespace
 
-Result<std::string> read_file(const std::string& path) {
+Result<std::string> read_file(const std::string& path, const CancelToken& cancel) {
     QUARRY_TRY_CONST(file, open_existing(path));
     std::string content;
     static constexpr std::size_t block = std::size_t{1} << 20U;
+    // One block more, to see that the end is there. Something that is no file has no size.
+    if (const auto size = size_of(file); size && *size < std::numeric_limits<std::size_t>::max() / 2)
+        content.reserve(static_cast<std::size_t>(*size) + block);
     while (true) {
+        if (cancel.should_stop())
+            return cancelled();
         const std::size_t begin = content.size();
         content.resize(begin + block);
         const auto count = read_some(file, std::nullopt, content.data() + begin, block);

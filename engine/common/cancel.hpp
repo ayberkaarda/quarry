@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/common/error.hpp"
+
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -61,5 +63,10 @@ class CancelToken {
 
     std::shared_ptr<State> state_;
 };
+
+/// The error of work that was cancelled.
+[[nodiscard]] inline std::unexpected<Error> cancelled() {
+    return fail(ErrorCode::cancelled, "the query was cancelled");
+}
 
 } // namespace quarry

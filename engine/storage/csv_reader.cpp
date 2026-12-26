@@ -4,9 +4,10 @@
 
 namespace quarry::storage {
 
-CsvReader::CsvReader(std::string_view text, char delimiter) : text_(text), delimiter_(delimiter) {
+CsvReader::CsvReader(std::string_view text, char delimiter, bool begins_file)
+    : text_(text), delimiter_(delimiter) {
     static constexpr std::string_view byte_order_mark = "\xef\xbb\xbf";
-    if (text_.starts_with(byte_order_mark))
+    if (begins_file && text_.starts_with(byte_order_mark))
         text_.remove_prefix(byte_order_mark.size());
 }
 

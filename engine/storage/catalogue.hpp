@@ -3,6 +3,7 @@
 #include "engine/common/column.hpp"
 #include "engine/common/error.hpp"
 #include "engine/common/types.hpp"
+#include "engine/common/workers.hpp"
 #include "engine/storage/statistics.hpp"
 
 #include <map>
@@ -28,13 +29,14 @@ struct Table {
 using TablePtr = std::shared_ptr<const Table>;
 
 /// Collects the statistics of a table in memory that has none yet.
-void collect_statistics(Table& table);
+[[nodiscard]] Result<void> collect_statistics(Table& table, const WorkOptions& work = {});
 
 /// The table itself, or a copy in memory if its rows are in a file.
-[[nodiscard]] Result<TablePtr> in_memory(const TablePtr& table);
+[[nodiscard]] Result<TablePtr> in_memory(const TablePtr& table, const WorkOptions& work = {});
 
 /// The rows of `first` and then those of `second`, under the name of `first`, in memory.
-[[nodiscard]] Result<TablePtr> append(const TablePtr& first, const Table& second);
+[[nodiscard]] Result<TablePtr> append(const TablePtr& first, const Table& second,
+                                      const WorkOptions& work = {});
 
 /// The tables by name. The case of letters does not matter.
 class Catalogue {

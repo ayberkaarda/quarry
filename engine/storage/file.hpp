@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/common/cancel.hpp"
 #include "engine/common/error.hpp"
 
 #include <cstdint>
@@ -11,7 +12,7 @@
 namespace quarry::storage {
 
 /// The whole content of a file.
-[[nodiscard]] Result<std::string> read_file(const std::string& path);
+[[nodiscard]] Result<std::string> read_file(const std::string& path, const CancelToken& cancel = {});
 
 /// Whether something with this name exists.
 [[nodiscard]] bool file_exists(const std::string& path);

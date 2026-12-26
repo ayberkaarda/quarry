@@ -7,44 +7,54 @@
 
 namespace quarry::storage {
 
-void collect_statistics(Table& table) {
+Result<void> collect_statistics(Table& table, const WorkOptions& work) {
     std::vector<Type> types;
     types.reserve(table.columns.size());
     for (const ColumnInfo& column : table.columns)
         types.push_back(column.type);
     StatisticsCollector collector(types);
-    for (std::size_t begin = 0; begin < table.rows; begin += default_vector_size) {
+    const auto chunk_of = [&](std::size_t number) {
         DataChunk chunk;
+        const std::size_t begin = number * default_vector_size;
         chunk.size = std::min(default_vector_size, table.rows - begin);
         chunk.selection = SelectionVector::all(chunk.size);
         chunk.columns.reserve(table.data.size());
         for (const auto& column : table.data)
             chunk.columns.push_back(Column::slice(column, begin, chunk.size));
-        collector.add(chunk);
-    }
+        return chunk;
+    };
+    const std::size_t chunks = (table.rows + default_vector_size - 1) / default_vector_size;
+    QUARRY_CHECK(collector.add(chunks, chunk_of, work));
     table.statistics = collector.finish();
+    return {};
 }
 
-Result<TablePtr> append(const TablePtr& first, const Table& second) {
-    QUARRY_TRY_CONST(before, in_memory(first));
+Result<TablePtr> append(const TablePtr& first, const Table& second, const WorkOptions& work) {
+    QUARRY_TRY_CONST(before, in_memory(first, work));
     auto result = std::make_shared<Table>(*before);
     result->rows += second.rows;
-    for (std::size_t index = 0; index < result->data.size(); ++index) {
-        if (before->rows == 0) {
-            result->data[index] = second.data[index];
-            continue;
+    if (before->rows == 0) {
+        result->data = second.data;
+        if (second.statistics) {
+            result->statistics = second.statistics;
+            return result;
         }
-        auto column = std::make_shared<Column>(before->columns[index].type);
-        for (const auto& part : {before->data[index], second.data[index]}) {
-            column->append(Column::slice(part, 0, part->size()), SelectionVector::all(part->size()));
-        }
-        result->data[index] = std::move(column);
-    }
-    if (before->rows == 0 && second.statistics) {
-        result->statistics = second.statistics;
     } else {
-        collect_statistics(*result);
+        QUARRY_CHECK(run_tasks(work.workers, result->data.size(), [&](std::size_t index) -> Result<void> {
+            auto column = std::make_shared<Column>(before->columns[index].type);
+            column->reserve(result->rows);
+            for (const auto& part : {before->data[index], second.data[index]}) {
+                for (std::size_t begin = 0; begin < part->size(); begin += default_vector_size) {
+                    QUARRY_CHECK(work.check());
+                    const std::size_t count = std::min(default_vector_size, part->size() - begin);
+                    column->append(Column::slice(part, begin, count), SelectionVector::all(count));
+                }
+            }
+            result->data[index] = std::move(column);
+            return {};
+        }));
     }
+    QUARRY_CHECK(collect_statistics(*result, work));
     return result;
 }
 

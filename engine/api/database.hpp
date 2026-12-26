@@ -122,7 +122,7 @@ class Database {
     /// Fails if there is such a table already.
     [[nodiscard]] Result<void> create(storage::TablePtr table);
     /// Adds rows to a table with the same columns.
-    [[nodiscard]] Result<void> append(const storage::Table& rows);
+    [[nodiscard]] Result<void> append(const storage::Table& rows, const CancelToken& cancel = {});
     [[nodiscard]] bool drop(std::string_view name);
 
   private:

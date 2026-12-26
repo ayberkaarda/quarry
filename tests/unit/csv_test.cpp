@@ -3,7 +3,11 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+#include <array>
+#include <random>
 #include <string>
+#include <string_view>
 
 using namespace quarry;
 using namespace quarry::storage;
@@ -42,6 +46,23 @@ std::string detected(std::string_view values) {
     const auto shape = inspect_csv(text, {.delimiter = ',', .header = true});
     REQUIRE(shape);
     return shape->columns[0].type.to_string();
+}
+
+/// Everything that a load gives, as text.
+std::string outcome(const Result<CsvLoad>& load) {
+    if (!load)
+        return load.error().message;
+    std::string result = std::to_string(load->lines) + " lines, " + std::to_string(load->blank) + " blank\n" +
+                         rows(*load->table);
+    for (const BadRow& row : load->bad)
+        result += "\n" + row.to_string();
+    for (const ColumnStatistics& column : load->table->statistics->columns) {
+        result += "\n" + std::to_string(column.nulls) + " " + std::to_string(column.distinct) + " " +
+                  std::to_string(column.sampled);
+        for (std::size_t row = 0; row < column.histogram->size(); ++row)
+            result += " " + to_text(Column::slice(column.histogram, row, 1), 0);
+    }
+    return result;
 }
 
 } // namespace
@@ -219,4 +240,59 @@ TEST_CASE("a row after the sample does not have to fit", "[csv]") {
     CHECK(result.table->rows == csv_sample + 1);
     REQUIRE(result.bad.size() == 1);
     CHECK(result.bad[0].line == csv_sample + 2);
+}
+
+TEST_CASE("many workers read the same as one, wherever the text is cut", "[csv]") {
+    Workers workers(4);
+    CsvShape shape;
+    shape.columns = {{"a", Type{TypeId::integer}}, {"b", Type{TypeId::varchar}}};
+    // Good records, and everything that makes it hard to see where a record begins.
+    static constexpr std::array<std::string_view, 16> pieces = {
+        "1,x\n",        "22,yy\r\n",       "3,\r",       "\n",          "4,\"two\nlines\"\n", "5,\"a\r\n\r\nb\"\r\n",
+        "6,\"\"\"\n\"\n", "7,mid\"dle\n",     "\"8\",z\n",  "x,bad\n",     "9,\"t\"ail\n",        "10,a,b\n",
+        "\xef\xbb\xbf",   "\"\"\"\n,\"\"\"\n", "11,\",\"\n", "12,\"\n1,2\n"};
+    std::mt19937 random(5); // NOLINT(*-msc51-cpp)
+    std::size_t unclosed = 0;
+    for (int round = 0; round < 400; ++round) {
+        std::string text;
+        // Often without the pieces that can leave a quote open.
+        const std::size_t kinds = round % 3 == 0 ? pieces.size() : pieces.size() - 1;
+        for (std::size_t count = random() % 60; count > 0; --count)
+            text += pieces[random() % kinds];
+        shape.header = random() % 2 == 0;
+        shape.columns[0].type = Type{shape.header ? TypeId::varchar : TypeId::integer};
+        const std::string expected = outcome(load_csv(text, shape, "t"));
+        unclosed += expected.contains("never closed") ? 1 : 0;
+        for (const std::size_t part : {1U, 2U, 7U, 40U, 300U}) {
+            INFO(text << "in parts of " << part);
+            REQUIRE(outcome(load_csv(text, shape, "t", {.work = {&workers, {}}, .part_bytes = part})) == expected);
+            REQUIRE(outcome(load_csv(text, shape, "t", {.work = {}, .part_bytes = part})) == expected);
+        }
+    }
+    CHECK(unclosed > 10);
+    CHECK(unclosed < 200);
+}
+
+TEST_CASE("a load can be cancelled at every place", "[csv]") {
+    Workers workers(3);
+    std::string text = "a,b\n";
+    for (int row = 0; row < 9'000; ++row)
+        text += std::to_string(row) + ",\"some text\"\n";
+    const auto shape = inspect_csv(text);
+    REQUIRE(shape);
+    const CancelToken cancel;
+    std::size_t stopped = 0;
+    for (std::int64_t allowed = 0;; ++allowed) {
+        cancel.reset();
+        cancel.cancel_after(allowed);
+        const auto result = load_csv(text, *shape, "t", {.work = {&workers, cancel}, .part_bytes = 20'000});
+        if (result) {
+            CHECK(result->table->rows == 9'000);
+            break;
+        }
+        CHECK(result.error().code == ErrorCode::cancelled);
+        CHECK(cancel.late_questions() <= workers.count());
+        ++stopped;
+    }
+    CHECK(stopped > 20);
 }

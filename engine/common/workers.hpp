@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/common/cancel.hpp"
 #include "engine/common/error.hpp"
 
 #include <cstddef>
@@ -42,5 +43,18 @@ class Workers {
 /// after an error it begins no task with a larger one.
 [[nodiscard]] Result<void> run_tasks(Workers* workers, std::size_t count,
                                      const std::function<Result<void>(std::size_t)>& task);
+
+/// Who does something that is no query, and how it can be stopped.
+struct WorkOptions {
+    Workers* workers = nullptr; // without them everything runs in the thread of the caller
+    CancelToken cancel{};
+
+    [[nodiscard]] std::size_t threads() const { return workers == nullptr ? 1 : workers->count(); }
+    [[nodiscard]] Result<void> check() const {
+        if (cancel.should_stop())
+            return cancelled();
+        return {};
+    }
+};
 
 } // namespace quarry
