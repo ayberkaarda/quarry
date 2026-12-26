@@ -14,6 +14,7 @@ namespace {
 
 /// The most rows in the table of one worker. With its directory it fits in the cache of a core.
 constexpr std::size_t most_local = 65'536;
+constexpr std::size_t most_local_ever = std::size_t{1} << 20U;
 constexpr std::size_t first_local = 512;
 /// With a limit, room is made for so many rows at once, because each could be a new group.
 constexpr std::size_t careful_rows = 256;
@@ -188,6 +189,7 @@ GroupBy::Table::Table(const GroupBy& groups, Partitions& partitions, OperatorMem
 
 Result<void> GroupBy::Table::flush() {
     directory_.clear();
+    seen_ = 0;
     all_rows_ = nullptr;
     return writer_.hand_over_all();
 }
@@ -196,8 +198,14 @@ Result<bool> GroupBy::Table::make_room(std::span<const std::uint64_t> hashes,
                                        std::span<const std::size_t> text_bytes) {
     if (writer_.bytes() > enough_bytes_)
         QUARRY_CHECK(flush());
+    seen_ += hashes.size();
     while (directory_.room() < hashes.size()) {
         const std::size_t now = directory_.count() + directory_.room();
+        // If most rows have begun a group of their own, a larger table finds more rows of the same group,
+        // which is less work than putting them together later.
+        if (now >= largest_ && largest_ < most_local_ever && !memory_.is_limited() &&
+            seen_ < 2 * directory_.count())
+            largest_ *= 4;
         if (now < largest_ && directory_.grow(std::max({now * 2, first_local, hashes.size()})))
             continue;
         if (directory_.count() > 0) {
@@ -229,6 +237,13 @@ void GroupBy::Table::find(const std::vector<Vector>& keys, const SelectionVector
     for (std::size_t index = 0; index < count; ++index) {
         slots_[index] = static_cast<std::size_t>(hashes[index]);
         open_[index] = static_cast<std::uint32_t>(index);
+    }
+    // Looking at all entries first lets the memory work on many of them at once.
+    if (directory_.is_large()) {
+        for (const std::uint64_t hash : hashes)
+            directory_.prefetch_slot(hash);
+        for (const std::uint64_t hash : hashes)
+            directory_.prefetch_row(hash);
     }
     std::vector<std::uint32_t> added;
     while (!open_.empty()) {

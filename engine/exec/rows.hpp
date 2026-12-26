@@ -211,6 +211,14 @@ class RowDirectory {
     void prefetch_slot(std::uint64_t hash) const {
         prefetch(entries_.data() + (static_cast<std::size_t>(hash) & mask_));
     }
+    /// The row in this entry, which is most often the one that `walk` finds.
+    void prefetch_row(std::uint64_t hash) const {
+        const std::uint64_t entry = entries_[static_cast<std::size_t>(hash) & mask_];
+        if (entry != 0)
+            prefetch(pointer(entry));
+    }
+    /// Whether it is so large that most of it is not in a cache near the processor.
+    [[nodiscard]] bool is_large() const { return entries_.size() > 32'768; }
     /// Puts a row into the free place that `walk` has found.
     void put(std::size_t slot, std::uint64_t hash, std::byte* row) {
         entries_[slot] = (tag_of(hash) << pointer_bits) |

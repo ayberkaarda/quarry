@@ -88,6 +88,7 @@ class GroupBy::Table {
     RowDirectory directory_;
     PartitionWriter writer_;
     std::size_t largest_;           // rows in the directory
+    std::uint64_t seen_ = 0;        // rows since the directory was empty
     std::uint64_t enough_bytes_;    // of the rows, before they are handed over
     std::byte* all_rows_ = nullptr; // the only group, if there are no keys
     // Kept from one chunk to the next.
