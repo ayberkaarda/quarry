@@ -5,6 +5,7 @@ import math
 import os
 import subprocess
 import sys
+from collections.abc import Iterable
 from decimal import Decimal
 from pathlib import Path
 
@@ -26,9 +27,11 @@ def binary() -> Path:
     return path
 
 
-def run(statements: str, vector_size: int = 2048) -> list[dict]:
-    """Every statement gives one dictionary."""
+def run(statements: str, vector_size: int = 2048, without: Iterable[str] = ()) -> list[dict]:
+    """Every statement gives one dictionary. `without` are rules of the planner to leave out."""
     command = [binary(), "--format", "json", "--vector-size", str(vector_size)]
+    for rule in without:
+        command += ["--without", rule]
     done = subprocess.run(command, input=statements, capture_output=True, encoding="utf-8", timeout=100)
     if done.returncode != 0:
         raise RuntimeError(done.stderr)
