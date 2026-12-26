@@ -126,9 +126,10 @@ They are in a folder with a random name inside of the folder of the system for t
 `--spill-folder`. Only the user can open it. Each block has a checksum, which is compared after reading, and a full
 disk is an error of the query like any other.
 
-The system deletes a file when it is closed, so nothing stays after a success, an error, a cancel or a crash. Only
-the empty folder can be left, or files after a power cut. The next program that writes such files removes them, but
-only from folders with a name of this kind that have a lock file which nobody holds.
+The system deletes a file when it is closed, so nothing stays after a success, an error, a cancel or a crash. Files
+above 1 MB are closed by a thread of their own, a moment after the query, because the system may still be writing
+them. Only the empty folder can be left, or files after a power cut. The next program that writes such files
+removes them, but only from folders with a name of this kind that have a lock file which nobody holds.
 
 The browser has no such files. A query that needs them ends with an error there.
 
@@ -141,7 +142,10 @@ call returns, and the connection can be used again. Writing a `.qry` file cannot
 worth nothing.
 
 The tests count the questions instead of measuring time: a token says yes at the *n*-th question, and after it each
-worker may only ask once more.
+worker may only ask once more. `unit_tests "[clock]"` measures the time for each step with 8 threads and 6 million
+rows. On the machine of [the benchmarks](../benchmarks/execution.md) all of them stopped within 75 ms, with files
+and without, but for one: 570 MB of groups took up to 112 ms, because the system needs that long to take back the
+memory. So the time grows with the memory in use. A write also has to wait if the disk cannot take more.
 
 ## The trace
 
