@@ -84,7 +84,7 @@ jobs:
         run: |
           mkdir -p found
           pids=""
-          for target in sql csv; do
+          for target in sql csv table; do
             mkdir -p "build/corpus/$target"
             "build/linux-fuzz/tests/fuzz/fuzz_$target" -max_total_time=120 -max_len=4096 -timeout=10 \
               -artifact_prefix="found/$target-" "build/corpus/$target" "tests/fuzz/corpus/$target" \
