@@ -24,7 +24,9 @@ add_library(quarry_engine STATIC
   exec/text_functions.cpp
   exec/trace.cpp
   exec/zones.cpp
+  opt/estimate.cpp
   opt/failure.cpp
+  opt/join_graph.cpp
   opt/rewrite.cpp
   sql/lexer.cpp
   sql/parser.cpp
