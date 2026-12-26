@@ -9,6 +9,10 @@ add_library(quarry_engine STATIC
   sql/lexer.cpp
   sql/parser.cpp
   sql/print.cpp
+  storage/catalogue.cpp
+  storage/csv.cpp
+  storage/csv_reader.cpp
+  storage/file.cpp
 )
 target_link_libraries(quarry_engine PUBLIC quarry_options)
 target_include_directories(quarry_engine PUBLIC ${CMAKE_CURRENT_BINARY_DIR}/generated)

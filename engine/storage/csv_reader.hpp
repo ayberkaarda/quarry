@@ -1,0 +1,46 @@
+#pragma once
+
+#include <cstddef>
+#include <deque>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace quarry::storage {
+
+struct CsvField {
+    std::string_view text;
+    bool quoted = false;
+};
+
+struct CsvRecord {
+    std::vector<CsvField> fields;
+    std::size_t line = 0;     // where it begins, from 1
+    std::string_view problem; // why it cannot be split into fields, or empty
+};
+
+/// Splits CSV text into records. Lines end with \n, \r\n or \r.
+class CsvReader {
+  public:
+    CsvReader(std::string_view text, char delimiter);
+
+    /// Returns false at the end. The fields are valid until the next call.
+    [[nodiscard]] bool next(CsvRecord& record);
+    /// The number of the line that was read last.
+    [[nodiscard]] std::size_t lines() const { return line_; }
+
+  private:
+    [[nodiscard]] bool at_line_end() const { return text_[at_] == '\n' || text_[at_] == '\r'; }
+    void end_line();
+    void skip_line();
+    [[nodiscard]] bool quoted_field(CsvRecord& record);
+
+    std::string_view text_;
+    char delimiter_;
+    std::size_t at_ = 0;
+    std::size_t line_ = 0;
+    std::deque<std::string> unquoted_; // fields that had doubled quotes; they never move
+    std::size_t unquoted_used_ = 0;
+};
+
+} // namespace quarry::storage

@@ -1,0 +1,58 @@
+#pragma once
+
+#include "engine/common/error.hpp"
+#include "engine/storage/catalogue.hpp"
+
+#include <cstddef>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+/// Reads CSV text into tables. Fields may be in double quotes and then contain
+/// separators, line breaks and doubled quotes. An empty field without quotes is
+/// NULL. Nothing is left out silently: what does not fit is reported with its line.
+namespace quarry::storage {
+
+/// How many records decide about the types.
+inline constexpr std::size_t csv_sample = 2'048;
+inline constexpr std::size_t max_csv_columns = 4'096;
+
+struct CsvOptions {
+    std::optional<char> delimiter; // empty: found from the sample
+    std::optional<bool> header;    // empty: found from the first record
+};
+
+/// What the file looks like. It can be shown and changed before the load.
+struct CsvShape {
+    char delimiter = ',';
+    bool header = false;
+    std::vector<ColumnInfo> columns;
+    std::size_t sampled = 0; // records that were looked at, without the header
+};
+
+struct BadRow {
+    std::size_t line = 0; // where the record begins, from 1
+    std::string column;   // empty if the record itself is wrong
+    std::string expected; // the type, or the number of fields
+    std::string value;
+    std::string reason;
+
+    /// All of it as one sentence.
+    [[nodiscard]] std::string to_string() const;
+};
+
+struct CsvLoad {
+    TablePtr table; // the rows that fit
+    std::vector<BadRow> bad;
+    std::size_t lines = 0;
+    std::size_t blank = 0; // blank lines, which are no records
+};
+
+/// Looks at the first records: separator, header, names and types.
+[[nodiscard]] Result<CsvShape> inspect_csv(std::string_view text, const CsvOptions& options = {});
+
+/// Reads everything. Bad rows are not an error here; the caller has to decide.
+[[nodiscard]] Result<CsvLoad> load_csv(std::string_view text, const CsvShape& shape, std::string name);
+
+} // namespace quarry::storage

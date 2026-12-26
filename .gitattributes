@@ -3,3 +3,4 @@
 *.woff2 binary
 *.wasm binary
 *.qry binary
+tests/fuzz/corpus/csv/* -text
