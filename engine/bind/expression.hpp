@@ -13,9 +13,8 @@
 namespace quarry::bind {
 
 enum class Operation : std::uint8_t {
-    constant,  // `value`
-    column,    // number `index` of the input
-    aggregate, // number `index` of the aggregates; only while a query is bound
+    constant, // `value`
+    column,   // the column with the number `index`; when the plan runs, its position in the input
     cast,
     // Both sides have the same type, but decimals keep their own digits after the point.
     // So an error can show the values as they are in the query.
