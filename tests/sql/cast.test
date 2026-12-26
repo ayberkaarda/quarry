@@ -1,0 +1,58 @@
+# CAST
+query
+select cast(2.5 as integer), cast(-2.5 as integer), cast(2.5e0 as integer), cast(3.5e0 as integer), cast(1.005 as decimal(3,2)), cast(7 as decimal(5,2)), cast(1.25 as double), cast(true as integer), cast(0.5 as boolean)
+----
+INTEGER | INTEGER | INTEGER | INTEGER | DECIMAL(3,2) | DECIMAL(5,2) | DOUBLE | INTEGER | BOOLEAN
+3 | -3 | 2 | 4 | 1.01 | 7.00 | 1.25 | 1 | true
+
+query
+select cast('12' as integer), cast(' 1.5 ' as decimal(4,2)), cast('yes' as boolean), cast(date '2020-01-02' as varchar), cast(timestamp '2020-01-02 03:04:05.25' as varchar), cast(timestamp '1969-12-31 23:00:00' as date), cast(null as date), cast(1e20 as varchar), cast(0.5 as varchar)
+----
+INTEGER | DECIMAL(4,2) | BOOLEAN | VARCHAR | VARCHAR | DATE | DATE | VARCHAR | VARCHAR
+12 | 1.50 | true | 2020-01-02 | 2020-01-02 03:04:05.25 | 1969-12-31 | NULL | 1e+20 | 0.5
+
+query
+select cast(1e22 as decimal(38,0)), cast(-123.456e0 as decimal(38,2)), cast(cast('12345678901234567890.55' as decimal(38,2)) as decimal(38,1)), cast(99.5 as decimal(38,10))
+----
+DECIMAL(38,0) | DECIMAL(38,2) | DECIMAL(38,1) | DECIMAL(38,10)
+10000000000000000000000 | -123.46 | 12345678901234567890.6 | 99.5000000000
+
+error
+select cast(3000000000 as integer)
+----
+3000000000 does not fit in INTEGER
+
+error
+select cast(100 as decimal(3,1))
+----
+100 does not fit in DECIMAL(3,1)
+
+error
+select cast(99.95 as decimal(3,1))
+----
+99.95 does not fit in DECIMAL(3,1)
+
+error
+select cast('nan' as double) = cast(cast('nan' as double) as integer)
+----
+nan does not fit in INTEGER
+
+error
+select cast('1.5' as integer)
+----
+'1.5' cannot be read as INTEGER
+
+error
+select cast(1 as date)
+----
+INTEGER cannot be turned into DATE
+
+error
+select cast(1 as smallint)
+----
+the type smallint is not supported; use INTEGER
+
+error
+select cast(1 as nothing)
+----
+there is no type nothing

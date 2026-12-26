@@ -1,0 +1,39 @@
+# Texts are UTF-8 and compared byte by byte
+query
+select 'a' || 'b', 'a' || null, 1 || ' ' || 2.50, 'a' || date '2020-01-02', '' || ''
+----
+VARCHAR | VARCHAR | VARCHAR | VARCHAR | VARCHAR
+ab | NULL | 1 2.50 | a2020-01-02 | (empty)
+
+query
+select length('héllo'), length(''), upper('héllo'), lower('HÉLLO'), '[' || trim('  a b ') || ']'
+----
+BIGINT | BIGINT | VARCHAR | VARCHAR | VARCHAR
+5 | 0 | HéLLO | hÉllo | [a b]
+
+query
+select substring('héllo', 2, 3), substring('héllo' from 4), substr('abc', 0, 2), substring('abc', -2), substring('abc', 2, 0), substring('abc', 9), substring('abc', -5, 3), substring('hello', 3, -2)
+----
+VARCHAR | VARCHAR | VARCHAR | VARCHAR | VARCHAR | VARCHAR | VARCHAR | VARCHAR
+éll | lo | a | bc | (empty) | (empty) | a | he
+
+query
+select 'abc' like 'a%', 'abc' like '%c', 'abc' like '_b_', 'abc' like 'abc_', 'aXbXc' like 'a%b%c', 'é' like '_', '' like '%', '' like '', 'abc' like 'ABC', 'aab' like '%ab', null like 'a', 'x' not like 'y%'
+----
+BOOLEAN | BOOLEAN | BOOLEAN | BOOLEAN | BOOLEAN | BOOLEAN | BOOLEAN | BOOLEAN | BOOLEAN | BOOLEAN | BOOLEAN | BOOLEAN
+true | true | true | false | true | true | true | true | false | true | NULL | true
+
+error
+select 1 like '1'
+----
+LIKE needs VARCHAR and not INTEGER
+
+error
+select lenght('a')
+----
+there is no function lenght; did you mean length?
+
+error
+select length('a', 'b')
+----
+length cannot have these arguments; write length(text)

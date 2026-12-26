@@ -1,0 +1,119 @@
+# Groups and aggregate functions
+statement
+create table s as
+select 'a' as g, 1 as i, 1.50 as d, 0.5e0 as f, date '2020-01-01' as day union all
+select 'b', 2, 2.25, 1.5e0, date '2020-01-03' union all
+select 'a', null, null, null, null union all
+select 'a', 3, 0.25, 2.5e0, date '2019-01-01' union all
+select null, 3, 1.00, 1e0, date '2021-01-01' union all
+select 'c', null, null, null, null union all
+select null, 3, 1.00, 1e0, date '2021-01-01'
+
+query
+select count(*), count(i), sum(i), sum(d), sum(f), avg(i), avg(d), min(i), max(d), min(g), max(day), count(distinct i), sum(distinct i), avg(distinct d) from s
+----
+BIGINT | BIGINT | DECIMAL(38,0) | DECIMAL(38,2) | DOUBLE | DOUBLE | DOUBLE | INTEGER | DECIMAL(3,2) | VARCHAR | DATE | BIGINT | DECIMAL(38,0) | DOUBLE
+7 | 5 | 12 | 6.00 | 6.5 | 2.4 | 1.2 | 1 | 2.25 | a | 2021-01-01 | 3 | 6 | 1.25
+
+query
+select count(*), count(i), sum(i), sum(f), avg(i), min(g), max(i) from s where i > 100
+----
+BIGINT | BIGINT | DECIMAL(38,0) | DOUBLE | DOUBLE | VARCHAR | INTEGER
+0 | 0 | NULL | NULL | NULL | NULL | NULL
+
+query
+select g, count(*), sum(i), min(day) from s group by g order by g
+----
+VARCHAR | BIGINT | DECIMAL(38,0) | DATE
+a | 3 | 4 | 2019-01-01
+b | 1 | 2 | 2020-01-03
+c | 1 | NULL | NULL
+NULL | 2 | 6 | 2021-01-01
+
+query
+select g from s where i > 100 group by g
+----
+VARCHAR
+
+query
+select g, i % 2, count(*) as n from s where i is not null group by g, i % 2 having count(*) > 1 order by n desc, g
+----
+VARCHAR | INTEGER | BIGINT
+a | 1 | 2
+NULL | 1 | 2
+
+# By position, by the new name, and expressions over groups
+query
+select upper(g) as big, sum(i) + 1, max(i) - min(i) from s group by 1 order by big nulls first
+----
+VARCHAR | DECIMAL(38,0) | INTEGER
+NULL | 7 | 0
+A | 5 | 2
+B | 3 | 0
+C | NULL | NULL
+
+query
+select upper(g) || '!' as big from s group by big order by max(i) desc, 1
+----
+VARCHAR
+A!
+NULL
+B!
+C!
+
+query
+select max(i) from s having count(*) > 100
+----
+INTEGER
+
+query
+select sum(9000000000000000000) from s
+----
+DECIMAL(38,0)
+63000000000000000000
+
+query
+select distinct g, i from s order by i desc, g
+----
+VARCHAR | INTEGER
+a | 3
+NULL | 3
+b | 2
+a | 1
+a | NULL
+c | NULL
+
+error
+select sum(cast('99999999999999999999999999999999999999' as decimal(38,0))) from s
+----
+does not fit in DECIMAL(38,0); cast the values to DOUBLE
+
+error
+select g, i from s group by g
+----
+i has many values for each group; add i to GROUP BY
+
+error
+select g from s where count(*) > 1
+----
+count cannot be used in WHERE; conditions on groups belong into HAVING
+
+error
+select sum(max(i)) from s
+----
+max cannot be inside of another aggregate function
+
+error
+select sum(g) from s
+----
+sum needs a number and not VARCHAR
+
+error
+select g from s group by 3
+----
+GROUP BY 3 is no column of the result
+
+error
+select distinct g from s order by i
+----
+ORDER BY can only use what is in the SELECT list

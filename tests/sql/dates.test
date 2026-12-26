@@ -1,0 +1,54 @@
+# Dates, timestamps and intervals
+query
+select date '2024-01-31' + interval '1' month, date '2024-03-31' - interval '1' month, date '2024-02-29' + interval '1' year, timestamp '2024-01-01 23:30:00' + interval '45' minute, interval '2' day + date '2023-12-31'
+----
+TIMESTAMP | TIMESTAMP | TIMESTAMP | TIMESTAMP | TIMESTAMP
+2024-02-29 00:00:00 | 2024-02-29 00:00:00 | 2025-02-28 00:00:00 | 2024-01-02 00:15:00 | 2024-01-02 00:00:00
+
+query
+select date '2024-02-28' + 2, 1 + date '2024-02-28', date '2024-03-01' - 1, date '2024-03-01' - date '2024-02-01', date '1969-12-31' - 1
+----
+DATE | DATE | DATE | BIGINT | DATE
+2024-03-01 | 2024-02-29 | 2024-02-29 | 29 | 1969-12-30
+
+query
+select extract(year from date '1969-07-20'), extract(month from date '1969-07-20'), extract(day from timestamp '1969-07-20 20:17:40.5'), extract(hour from timestamp '1969-07-20 20:17:40.5'), extract(second from timestamp '1969-07-20 20:17:40.5'), year(date '2020-01-01'), extract(hour from date '2020-01-01')
+----
+BIGINT | BIGINT | BIGINT | BIGINT | BIGINT | BIGINT | BIGINT
+1969 | 7 | 20 | 20 | 40 | 2020 | 0
+
+query
+select date '2024-01-01' < '2024-01-02', '2024-01-01' <= timestamp '2024-01-01 00:00:00', date '2024-01-01' in ('2024-01-01')
+----
+BOOLEAN | BOOLEAN | BOOLEAN
+true | true | true
+
+error
+select date '2023-02-29'
+----
+'2023-02-29' cannot be read as DATE: February has 28 days in this year
+
+error
+select date '2024-01-01' < 5
+----
+DATE and INTEGER cannot be compared
+
+error
+select date '9999-12-31' + 1
+----
+the result of 9999-12-31 + 1 is not between the years 1 and 9999
+
+error
+select date '9999-12-31' + interval '1' month
+----
+the result of 9999-12-31 00:00:00 +1 MONTH is not between the years 1 and 9999
+
+error
+select interval '1' day
+----
+an interval alone is not supported
+
+error
+select timestamp '2024-01-01' - timestamp '2023-01-01'
+----
+the difference of two timestamps is not supported

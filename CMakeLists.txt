@@ -24,6 +24,8 @@ if(QUARRY_TIDY)
   set(CMAKE_CXX_CLANG_TIDY ${CLANG_TIDY} --quiet)
 endif()
 
+# Before the folders, or else their tests are not found.
+enable_testing()
 add_subdirectory(engine)
 if(EMSCRIPTEN)
   add_subdirectory(wasm)
@@ -31,8 +33,8 @@ else()
   add_subdirectory(cli)
 endif()
 
-enable_testing()
 add_subdirectory(tests/unit)
+add_subdirectory(tests/sql)
 if(QUARRY_FUZZ)
   add_subdirectory(tests/fuzz)
 endif()

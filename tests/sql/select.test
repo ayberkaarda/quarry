@@ -1,0 +1,123 @@
+# SELECT without FROM, names, WHERE, LIMIT
+query
+select 1, 'a', null, true, 1.50, 2e0, 3000000000, '' as nothing
+----
+INTEGER | VARCHAR | INTEGER | BOOLEAN | DECIMAL(3,2) | DOUBLE | BIGINT | VARCHAR
+1 | a | NULL | true | 1.50 | 2.0 | 3000000000 | (empty)
+
+query
+select 1 where false
+----
+INTEGER
+
+statement
+create table t as
+select 1 as id, 'one' as name union all
+select 2, null union all
+select 3, 'three' union all
+select null, 'none' union all
+select 5, 'five'
+
+query
+select * from t
+----
+INTEGER | VARCHAR
+1 | one
+2 | NULL
+3 | three
+NULL | none
+5 | five
+
+query
+select x.name, x.*, ID + 1 from T as x where x.id > 1
+----
+VARCHAR | INTEGER | VARCHAR | INTEGER
+NULL | 2 | NULL | 3
+three | 3 | three | 4
+five | 5 | five | 6
+
+query
+select a, b from t as u (a, b) limit 2 offset 1
+----
+INTEGER | VARCHAR
+2 | NULL
+3 | three
+
+query
+select id from t limit 0
+----
+INTEGER
+
+query
+select id from t offset 4
+----
+INTEGER
+5
+
+query
+select id from t offset 40
+----
+INTEGER
+
+# The row with id 3 is after the limit, so it cannot fail
+query
+select 6 % (3 - id) from t limit 2
+----
+INTEGER
+0
+0
+
+error
+select nme from t
+----
+there is no column nme; did you mean name?
+
+error
+select t.id from t as u
+----
+there is no table t in this query
+
+error
+select id from tt
+----
+there is no table tt; did you mean t?
+
+error
+select a from t as u (a, a)
+----
+a can mean more than one column
+
+error
+select *
+----
+SELECT * needs a FROM
+
+error
+select id from t where id
+----
+WHERE needs BOOLEAN and not INTEGER
+
+error
+select id from t limit id
+----
+LIMIT needs a whole number
+
+error
+select 1 from t, t as u
+----
+more than one table is not supported yet
+
+error
+select 1 from (select 1) as u
+----
+a subquery in FROM is not supported yet
+
+error
+select id from t where id in (select 1)
+----
+IN with a subquery is not supported
+
+error
+with u as (select 1) select 1
+----
+WITH is not supported yet
