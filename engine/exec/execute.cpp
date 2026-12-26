@@ -2,6 +2,7 @@
 
 #include "engine/exec/aggregates.hpp"
 #include "engine/exec/evaluate.hpp"
+#include "engine/exec/join.hpp"
 #include "engine/exec/row_table.hpp"
 
 #include <algorithm>
@@ -19,7 +20,8 @@ class FilterSink : public Sink {
     FilterSink(const bind::Filter& node, Sink& next) : node_(node), next_(next) {}
 
     Result<bool> push(DataChunk chunk) override {
-        QUARRY_ASSIGN(chunk.selection, select_rows(node_.condition, chunk, chunk.selection));
+        for (const bind::Expression& condition : node_.conditions)
+            QUARRY_ASSIGN(chunk.selection, select_rows(condition, chunk, chunk.selection));
         if (chunk.selection.empty())
             return true;
         return next_.push(std::move(chunk));
@@ -103,13 +105,6 @@ Result<bool> emit(const std::vector<ColumnPtr>& columns, std::size_t rows, const
     return true;
 }
 
-Result<void> check_rows(std::size_t rows) {
-    // Rows are numbered with 32 bits.
-    if (rows < UINT32_MAX)
-        return {};
-    return fail(ErrorCode::limit, "one step of the query has more than 4,294,967,294 rows");
-}
-
 class AggregateSink : public Sink {
   public:
     explicit AggregateSink(const bind::Aggregate& node) : node_(node), table_(types(node)) {
@@ -175,9 +170,11 @@ class AggregateSink : public Sink {
 
 class SortSink : public Sink {
   public:
-    SortSink(const bind::Sort& node, const std::vector<ColumnInfo>& columns) : node_(node) {
-        for (const ColumnInfo& column : columns)
-            columns_.push_back(std::make_shared<Column>(column.type));
+    SortSink(const bind::Sort& node, const std::vector<bind::PlanColumn>& columns) : node_(node) {
+        types_.reserve(columns.size());
+        for (const bind::PlanColumn& column : columns)
+            types_.push_back(column.type);
+        clear();
     }
 
     Result<bool> push(DataChunk chunk) override {
@@ -186,16 +183,18 @@ class SortSink : public Sink {
         for (std::size_t index = 0; index < columns_.size(); ++index) {
             columns_[index]->append(chunk.columns[index], chunk.selection);
         }
+        // Sorting now and then costs little for each row, and memory stays small.
+        static constexpr std::uint64_t spare = 8'192;
+        if (node_.most && rows_ / 2 > std::max(*node_.most, spare))
+            keep_best();
         return true;
     }
 
     Result<bool> finish(const ExecuteOptions& options, Sink& sink) {
-        std::vector<std::uint32_t> order(rows_);
-        std::iota(order.begin(), order.end(), 0U);
-        std::ranges::stable_sort(order, [&](std::uint32_t a, std::uint32_t b) { return before(a, b); });
-        for (std::size_t begin = 0; begin < rows_; begin += options.vector_size) {
+        const std::vector<std::uint32_t> order = sorted();
+        for (std::size_t begin = 0; begin < order.size(); begin += options.vector_size) {
             DataChunk chunk;
-            chunk.size = std::min(options.vector_size, rows_ - begin);
+            chunk.size = std::min(options.vector_size, order.size() - begin);
             chunk.selection = SelectionVector::all(chunk.size);
             const std::span<const std::uint32_t> rows = std::span(order).subspan(begin, chunk.size);
             for (const auto& column : columns_)
@@ -208,6 +207,33 @@ class SortSink : public Sink {
     }
 
   private:
+    void clear() {
+        columns_.clear();
+        for (const Type& type : types_)
+            columns_.push_back(std::make_shared<Column>(type));
+        rows_ = 0;
+    }
+
+    /// The rows in order, but not more than are needed.
+    [[nodiscard]] std::vector<std::uint32_t> sorted() const {
+        std::vector<std::uint32_t> order(rows_);
+        std::iota(order.begin(), order.end(), 0U);
+        std::ranges::stable_sort(order, [&](std::uint32_t a, std::uint32_t b) { return before(a, b); });
+        if (node_.most && *node_.most < order.size())
+            order.resize(static_cast<std::size_t>(*node_.most));
+        return order;
+    }
+
+    /// Rows that are equal stay in their order, because later rows come after these.
+    void keep_best() {
+        const std::vector<std::uint32_t> order = sorted();
+        const std::vector<std::shared_ptr<Column>> old = columns_;
+        clear();
+        rows_ = order.size();
+        for (std::size_t index = 0; index < old.size(); ++index)
+            columns_[index]->append(Column::gather(old[index], order), SelectionVector::all(order.size()));
+    }
+
     [[nodiscard]] bool before(std::uint32_t a, std::uint32_t b) const {
         for (const bind::SortKey& key : node_.keys) {
             const Column& column = *columns_[key.column];
@@ -227,6 +253,7 @@ class SortSink : public Sink {
     }
 
     const bind::Sort& node_;
+    std::vector<Type> types_;
     std::vector<std::shared_ptr<Column>> columns_;
     std::size_t rows_ = 0;
 };
@@ -243,7 +270,11 @@ struct Executor {
             return next.push(std::move(chunk));
         }
         if (const auto* scan = std::get_if<bind::Scan>(&plan.node)) {
-            return emit(scan->table->data, scan->table->rows, options, next);
+            std::vector<ColumnPtr> columns;
+            columns.reserve(scan->columns.size());
+            for (const std::size_t column : scan->columns)
+                columns.push_back(scan->table->data[column]);
+            return emit(columns, scan->table->rows, options, next);
         }
         if (const auto* filter = std::get_if<bind::Filter>(&plan.node)) {
             FilterSink step(*filter, next);
@@ -266,6 +297,14 @@ struct Executor {
             SortSink step(*sort, plan.columns);
             QUARRY_CHECK(input(step));
             return step.finish(options, next);
+        }
+        if (std::holds_alternative<bind::Join>(plan.node)) {
+            JoinTable table(plan);
+            QUARRY_CHECK(run(*plan.inputs[1], table));
+            table.finish();
+            JoinProbe step(plan, table, options, next);
+            QUARRY_TRY_CONST(more, input(step));
+            return more ? step.finish() : Result<bool>(false);
         }
         for (const bind::PlanPtr& part : plan.inputs) {
             QUARRY_TRY_CONST(more, run(*part, next));
@@ -299,6 +338,13 @@ struct Executor {
 };
 
 } // namespace
+
+Result<void> check_rows(std::size_t rows) {
+    // Rows are numbered with 32 bits.
+    if (rows < UINT32_MAX)
+        return {};
+    return fail(ErrorCode::limit, "one step of the query has more than 4,294,967,294 rows");
+}
 
 Result<bool> execute(const bind::Plan& plan, const ExecuteOptions& options, Sink& sink) {
     return Executor{options}.run(plan, sink);

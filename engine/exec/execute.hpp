@@ -24,7 +24,10 @@ struct ExecuteOptions {
     std::size_t vector_size = default_vector_size;
 };
 
-/// Runs a plan and pushes its rows into `sink`. Returns whether the sink still
+/// Fails if a step cannot keep this many rows.
+[[nodiscard]] Result<void> check_rows(std::size_t rows);
+
+/// Runs a plan after `place_columns` and pushes its rows into `sink`. Returns whether the sink still
 /// wanted more.
 [[nodiscard]] Result<bool> execute(const bind::Plan& plan, const ExecuteOptions& options, Sink& sink);
 
