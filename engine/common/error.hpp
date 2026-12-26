@@ -65,6 +65,13 @@ using Result = std::expected<T, Error>;
         return std::unexpected(std::move(name##_result.error()));                                            \
     auto name = std::move(*name##_result)
 
+/// The same for a value that never changes.
+#define QUARRY_TRY_CONST(name, ...)                                                                          \
+    auto name##_result = (__VA_ARGS__);                                                                      \
+    if (!name##_result)                                                                                      \
+        return std::unexpected(std::move(name##_result.error()));                                            \
+    const auto name = std::move(*name##_result)
+
 /// Gives the value to something that exists already, or hands the error on.
 #define QUARRY_ASSIGN(target, ...)                                                                           \
     do {                                                                                                     \
