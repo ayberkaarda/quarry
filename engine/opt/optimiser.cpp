@@ -490,6 +490,12 @@ class Optimiser {
     }
 
     Result<Optimised> run() {
+        if (!settings_.rules.join_order && !settings_.join_orders.empty()) {
+            return fail(ErrorCode::binding,
+                        std::format("the order {} was asked for, but the rule join-order is off",
+                                    settings_.join_orders.front()),
+                        "leave out one of the two");
+        }
         for (const RuleInfo& rule : all_rules())
             QUARRY_CHECK(apply(rule));
         QUARRY_CHECK(check_depth(*plan_));

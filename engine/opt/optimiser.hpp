@@ -39,7 +39,8 @@ struct Settings {
     Rules rules{};
     StatisticsUse statistics = StatisticsUse::real;
     /// Orders for the joins of the query, as the decision log writes them. Each one belongs to the
-    /// joins with exactly its tables, and the first of two to the joins that the log has first.
+    /// joins with exactly its tables, and the first of two to the joins that the log has first. An
+    /// error if the rule for the order of the joins is off.
     std::vector<std::string> join_orders{};
     /// Write down every decision.
     bool explain = false;

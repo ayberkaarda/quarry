@@ -125,7 +125,7 @@ class Connection {
     [[nodiscard]] Result<void> run(std::string_view text, const std::function<void(QueryResult)>& each);
     /// Joins in this order from now on, to compare it with the one that the optimiser takes. Each
     /// text is one that EXPLAIN (ORDERS) lists. A query fails if it has joins, but none of exactly these
-    /// tables.
+    /// tables, or if the rule for the order of the joins is off.
     void set_join_orders(std::vector<std::string> orders) { join_orders_ = std::move(orders); }
 
   private:

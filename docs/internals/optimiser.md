@@ -125,7 +125,8 @@ quarry music.qry --order "((plays tracks) stations)" -c "EXPLAIN ANALYZE SELECT 
 The text is what `EXPLAIN (ORDERS)` lists; the signs between the names can be left out. The right side of each pair is the
 one in the hash table. `.order` does the same in the shell, and `Connection::set_join_orders` in the API. An order
 belongs to the joins with exactly its tables. If two groups of a query have the same tables, the first order is for the
-one that the log has first. An order that would change the result is an error.
+one that the log has first. An order that would change the result is an error, and so is an order together with
+`--without join-order`.
 
 ## How it is tested
 

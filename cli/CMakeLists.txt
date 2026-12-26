@@ -40,6 +40,9 @@ add_test(NAME cli_order COMMAND quarry --order "(c (b a))" -c "${joins} explain 
 set_tests_properties(cli_order PROPERTIES PASS_REGULAR_EXPRESSION "\\(c ⋈ \\(b ⋈ a\\)\\) .*It was asked for")
 add_test(NAME cli_wrong_order COMMAND quarry --order "(a c)" -c "${joins} ${joined}")
 set_tests_properties(cli_wrong_order PROPERTIES PASS_REGULAR_EXPRESSION "no joins of this query have exactly the tables of")
+add_test(NAME cli_order_without_rule COMMAND quarry --order "(b a)" --without join-order -c "select 1")
+set_tests_properties(cli_order_without_rule PROPERTIES PASS_REGULAR_EXPRESSION
+                     "the order \\(b a\\) was asked for, but the rule join-order is off")
 add_test(NAME cli_plan_json COMMAND quarry --without fold-constants -c "explain (format json) select 1 + 1")
 set_tests_properties(cli_plan_json PROPERTIES PASS_REGULAR_EXPRESSION "^{\"version\":1,.*\"disabledRules\":\\[\"fold-constants\"\\]")
 add_test(NAME cli_unknown_rule COMMAND quarry --without nothing -c "select 1")
