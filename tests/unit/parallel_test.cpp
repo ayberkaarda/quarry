@@ -1,0 +1,483 @@
+#include "engine/api/database.hpp"
+#include "engine/common/text.hpp"
+#include "engine/storage/spill.hpp"
+#include "folder.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <mutex>
+#include <random>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <utility>
+#include <vector>
+
+/// The same queries with other numbers of threads, sizes of chunks and limits for the memory.
+/// Faults and a cancel at every place.
+
+using namespace quarry;
+using namespace quarry::storage;
+using quarry::test::Folder;
+
+namespace {
+
+/// Tables that every database of a test shares.
+const std::vector<TablePtr>& tables() {
+    static const std::vector<TablePtr> result = [] {
+        const Database database(Options{.threads = 1});
+        const auto made = Connection(database).run(
+            "create table digits as select 0 as n union all select 1 union all select 2 union all select 3 "
+            "union all select 4 union all select 5 union all select 6 union all select 7 union all select 8 "
+            "union all select 9;"
+            "create table numbers as select a.n + 10 * b.n + 100 * c.n + 1000 * d.n as n "
+            "from digits a, digits b, digits c, digits d where d.n < 4;"
+            // Keys with nulls, some without a partner on either side, and texts of all lengths.
+            "create table t as select n as id, case when n % 13 = 0 then null else n * 7 % 1500 end as k, "
+            "n % 37 as g, case when n % 11 = 0 then null else 'text ' || cast(n * 31 % 2000 as varchar) || "
+            "case when n % 3 = 0 then ' which is much longer than most of the others' else '' end end as s, "
+            "cast(n * 17 % 997 as decimal(9,2)) / 4 as d from numbers;"
+            "create table u as select n as id, case when n % 17 = 0 then null else n * 3 % 2100 end as k, "
+            "n % 5 as g, 'text ' || cast(n as varchar) as s from numbers where n < 2500;"
+            // One value for the key of every row.
+            "create table same as select n as id, 7 as k, 'the same' as s from numbers where n < 600;"
+            "create table none as select n as id, n as k, 'x' as s from numbers where n < 0",
+            [](const QueryResult&) {});
+        REQUIRE(made);
+        return database.catalogue().tables();
+    }();
+    return result;
+}
+
+Database with_tables(Options options) {
+    Database database(std::move(options));
+    for (const TablePtr& table : tables())
+        REQUIRE(database.create(table));
+    return database;
+}
+
+struct Case {
+    std::string_view name;
+    std::string_view sql;
+    bool keeps_rows = true; // so many that a small limit sends them to a file
+};
+
+constexpr std::array cases = {
+    Case{"inner join", "select t.id, u.id, t.s, u.s from t join u on t.k = u.k"},
+    Case{"inner join with more conditions",
+         "select t.id, u.id from t join u on t.k = u.k and t.id < u.id + 900 where t.g <> u.g"},
+    Case{"left join", "select t.id, u.id, u.s from t left join u on t.k = u.k and u.g < 3"},
+    Case{"right join", "select t.id, t.s, u.id from t right join u on t.k = u.k and t.g < 20"},
+    Case{"full join", "select t.id, t.s, u.id, u.s from t full join u on t.k = u.k and t.g + u.g < 25"},
+    Case{"full join on texts", "select t.id, u.id from t full join u on t.s = u.s"},
+    Case{"full join with an empty table", "select t.id, x.id from t full join none x on t.k = x.k", false},
+    Case{"exists", "select id, s from t where exists (select 1 from u where u.k = t.k and u.id <> t.id)"},
+    Case{"not exists", "select id, s from t where not exists (select 1 from u where u.k = t.k and u.g = 1)",
+         false},
+    Case{"not in", "select id from t where k not in (select k from u where k is not null)"},
+    Case{"not in with a null", "select id from t where k not in (select k from u)"},
+    Case{"in as a value", "select id, k in (select k from u where g < 2) from t"},
+    Case{"a query as a value", "select id, (select max(u.id) from u where u.k = t.k) from t"},
+    Case{"a query that gives two rows", "select id, (select u.id from u where u.k = t.k) from t"},
+    Case{"cross join", "select t.id, u.id from t, u where t.id < 60 and u.id < 40", false},
+    Case{"join without a key",
+         "select t.id, u.id from t join u on t.id < u.id where t.id < 90 and u.id < 300", false},
+    Case{"join with one key for all rows",
+         "select count(*), sum(a.id * b.id) from same a join same b on a.k = b.k"},
+    Case{"full join with one key for all rows",
+         "select a.id, b.id from same a full join same b on a.k = b.k and a.id = b.id * 2"},
+    Case{"no row for one key of all rows",
+         "select id from same a where not exists (select 1 from same b where a.k = b.k and a.id = b.id + 9)",
+         false},
+    Case{"group by a number", "select k, count(*), sum(d), min(s), max(s), avg(id) from t group by k"},
+    Case{"group by a text", "select s, count(*), count(k), min(k), max(d) from t group by s"},
+    Case{"group by many columns", "select g, k, s, count(*) from t group by g, k, s"},
+    Case{"few groups", "select g, count(*), sum(d), min(s) from t group by g", false},
+    Case{"one group", "select count(*), sum(d), min(s), max(k), avg(d) from t", false},
+    Case{"different values",
+         "select g, count(distinct k), sum(distinct d), count(distinct s) from t group by g"},
+    Case{"different values of all rows", "select count(distinct k), count(distinct s), count(*) from t"},
+    Case{"distinct", "select distinct k, s from t"},
+    Case{"having", "select k from t group by k having count(*) > 2"},
+    Case{"order by", "select id, k, s from t order by k desc, s, id"},
+    Case{"order by with equal rows", "select g, s from t order by g"},
+    Case{"order by texts", "select s, id from t order by s desc, d"},
+    Case{"order by numbers with a point", "select d, id from t order by d, id desc"},
+    Case{"the first of many", "select id, s from t order by d, s, id limit 20", false},
+    Case{"the first after many", "select id, s from t order by d, s, id limit 900 offset 1200"},
+    Case{"the first with equal rows", "select g, id from t order by g limit 50", false},
+    Case{"limit", "select id, s from t where g > 3 limit 700", false},
+    Case{"limit of a join", "select t.id, u.id from t join u on t.k = u.k limit 900 offset 300"},
+    Case{"limit of groups", "select k, count(*) from t group by k limit 100 offset 40"},
+    Case{"union all", "select k, s from t where g < 9 union all select k, s from u limit 2000 offset 500",
+         false},
+    Case{"everything at once",
+         "select u.g, x.n, count(*), sum(t.d), count(distinct t.s) from t join u on t.k = u.k "
+         "join (select k, count(*) as n from t group by k) x on x.k = u.k "
+         "group by u.g, x.n order by 3 desc, 1, 2"},
+};
+
+std::string text_of(Result<QueryResult> result) {
+    if (!result)
+        return "error: " + result.error().message;
+    std::string text = std::to_string(result->rows()) + " rows\n";
+    while (const auto chunk = result->next()) {
+        for (std::size_t row = 0; row < chunk->size; ++row) {
+            for (const Vector& column : chunk->columns)
+                text += to_text(column, row) + "|";
+            text += '\n';
+        }
+    }
+    return text;
+}
+
+std::uint64_t spilled_bytes(const QueryResult& result) {
+    std::uint64_t bytes = 0;
+    for (const TracedStep& step : result.steps())
+        bytes += step.trace.memory ? step.trace.memory->spilled : 0;
+    return bytes;
+}
+std::uint64_t most_memory(const QueryResult& result) {
+    std::uint64_t bytes = 0;
+    for (const TracedStep& step : result.steps())
+        bytes = std::max(bytes, step.trace.memory ? step.trace.memory->peak : 0);
+    return bytes;
+}
+
+/// Files in memory that can fail, and that count themselves.
+class TestFiles : public SpillFiles {
+  public:
+    Result<std::unique_ptr<SpillFile>> create() override {
+        if (fails())
+            return fail(ErrorCode::file, "no file for a test");
+        return std::make_unique<File>(*this);
+    }
+
+    /// The access with this number fails, and all after it.
+    void fail_at(std::int64_t number) { left_ = number; }
+    [[nodiscard]] int open() const { return open_; }
+    [[nodiscard]] std::int64_t accesses() const { return accesses_; }
+
+  private:
+    class File : public SpillFile {
+      public:
+        explicit File(TestFiles& files) : files_(files) { ++files.open_; }
+        File(const File&) = delete;
+        File(File&&) = delete;
+        File& operator=(const File&) = delete;
+        File& operator=(File&&) = delete;
+        ~File() override { --files_.open_; }
+
+      protected:
+        Result<void> write_at(std::uint64_t offset, std::string_view bytes) override {
+            if (files_.fails())
+                return fail(ErrorCode::file, "the disk is full in a test");
+            const std::scoped_lock lock(mutex_);
+            bytes_.resize(std::max(bytes_.size(), static_cast<std::size_t>(offset) + bytes.size()));
+            bytes_.replace(static_cast<std::size_t>(offset), bytes.size(), bytes);
+            return {};
+        }
+        Result<void> read_at(std::uint64_t offset, char* into, std::size_t count) const override {
+            if (files_.fails())
+                return fail(ErrorCode::file, "the disk is broken in a test");
+            const std::scoped_lock lock(mutex_);
+            bytes_.copy(into, count, static_cast<std::size_t>(offset));
+            return {};
+        }
+
+      private:
+        TestFiles& files_;
+        mutable std::mutex mutex_;
+        std::string bytes_;
+    };
+
+    bool fails() {
+        ++accesses_;
+        return left_.fetch_sub(1) <= 0;
+    }
+
+    std::atomic<std::int64_t> left_ = INT64_MAX;
+    std::atomic<std::int64_t> accesses_ = 0;
+    std::atomic<int> open_ = 0;
+};
+
+constexpr std::uint64_t kilobyte = 1'024;
+
+} // namespace
+
+#ifndef __EMSCRIPTEN__ // it has no threads and no files for this
+
+TEST_CASE("threads, chunks and the memory never change a result") {
+    struct Way {
+        std::size_t threads;
+        std::size_t vector_size;
+        std::uint64_t memory;
+    };
+    std::vector<Way> ways;
+    for (const std::size_t threads : {1U, 2U, 3U, 8U}) {
+        for (const std::uint64_t memory : {0U, 60U, 150U, 400U, 4'000U})
+            ways.push_back({threads, default_vector_size, memory * kilobyte});
+        for (const std::uint64_t memory : {0U, 150U}) {
+            ways.push_back({threads, 3, memory * kilobyte});
+            if (threads == 1 || threads == 8)
+                ways.push_back({threads, 1, memory * kilobyte});
+        }
+    }
+    const Database plain = with_tables({.threads = 1});
+    std::vector<std::string> expected;
+    for (const Case& query : cases)
+        expected.push_back(text_of(Connection(plain).query(query.sql)));
+    for (const Way& way : ways) {
+        const auto files = std::make_shared<TestFiles>();
+        const Database database = with_tables({.vector_size = way.vector_size,
+                                               .threads = way.threads,
+                                               .memory_limit = way.memory,
+                                               .spill_files = files,
+                                               .morsel_rows = 100,
+                                               .trace = true});
+        std::size_t too_small = 0;
+        for (std::size_t index = 0; index < cases.size(); ++index) {
+            const Case& query = cases[index];
+            INFO(query.name << " with " << way.threads << " threads, chunks of " << way.vector_size << " and "
+                            << way.memory / kilobyte << " KB");
+            auto result = Connection(database).query(query.sql);
+            REQUIRE(files->open() == 0);
+            if (!result && result.error().code == ErrorCode::memory) {
+                REQUIRE(way.memory != 0);
+                REQUIRE(way.memory < 150 * kilobyte);
+                REQUIRE(result.error().message.contains("60 KB"));
+                ++too_small;
+                continue;
+            }
+            if (result) {
+                if (way.memory == 0)
+                    CHECK(spilled_bytes(*result) == 0);
+                else
+                    CHECK(most_memory(*result) <= way.memory);
+                if (query.keeps_rows && way.memory == 60 * kilobyte)
+                    CHECK(spilled_bytes(*result) > 0);
+            }
+            // Not CHECK, which would print all rows.
+            const bool same = text_of(std::move(result)) == expected[index];
+            REQUIRE(same);
+        }
+        CHECK(too_small < 5);
+    }
+}
+
+TEST_CASE("without room for files a small limit is an error that says what is missing") {
+    // As in the browser.
+    class NoFiles : public SpillFiles {
+        Result<std::unique_ptr<SpillFile>> create() override {
+            return fail(ErrorCode::memory, "this system has no files for it");
+        }
+    };
+    const Database database = with_tables(
+        {.threads = 2, .memory_limit = 60 * kilobyte, .spill_files = std::make_shared<NoFiles>()});
+    for (const Case& query : cases) {
+        INFO(query.name);
+        const auto result = Connection(database).query(query.sql);
+        if (!result)
+            CHECK(
+                (result.error().code == ErrorCode::memory || result.error().code == ErrorCode::cardinality));
+        if (query.keeps_rows)
+            CHECK_FALSE(result);
+    }
+}
+
+TEST_CASE("every operator says so if the limit is too small even for files") {
+    const Database database = with_tables({.threads = 2, .memory_limit = 200});
+    const auto message = [&](std::string_view sql) {
+        const auto result = Connection(database).query(sql);
+        REQUIRE_FALSE(result);
+        CHECK(result.error().code == ErrorCode::memory);
+        CHECK(result.error().message.contains("200 bytes"));
+        CHECK_FALSE(result.error().hint.empty());
+        return result.error().message;
+    };
+    CHECK(message("select t.id from t join u on t.k = u.k").contains("JOIN"));
+    CHECK(message("select k, count(*) from t group by k").contains("GROUP BY"));
+    CHECK(message("select id from t order by s").contains("ORDER BY"));
+    CHECK(message("select id from t order by s limit 10").contains("ORDER BY"));
+    // What keeps no rows needs none.
+    CHECK(Connection(database).query("select id + 1 from t where g < 4"));
+}
+
+TEST_CASE("a file that fails at any place gives its error and leaves nothing") {
+    for (const Case& query : cases) {
+        if (!query.keeps_rows)
+            continue;
+        INFO(query.name);
+        const auto files = std::make_shared<TestFiles>();
+        const Database database = with_tables(
+            {.threads = 3, .memory_limit = 150 * kilobyte, .spill_files = files, .morsel_rows = 300});
+        const std::string expected = text_of(Connection(database).query(query.sql));
+        const std::int64_t all = files->accesses();
+        if (all == 0)
+            continue;
+        std::mt19937_64 random(11); // NOLINT(*-msc51-cpp)
+        for (int round = 0; round < 12; ++round) {
+            const std::int64_t place =
+                round < 3 ? round : static_cast<std::int64_t>(random() % static_cast<std::uint64_t>(all));
+            files->fail_at(place);
+            const std::int64_t before = files->accesses();
+            const auto result = Connection(database).query(query.sql);
+            CHECK(files->open() == 0);
+            // Threads can need fewer accesses this time.
+            if (files->accesses() - before > place) {
+                REQUIRE_FALSE(result);
+                if (result.error().code != ErrorCode::cardinality)
+                    CHECK(result.error().code == ErrorCode::file);
+            }
+        }
+        files->fail_at(INT64_MAX);
+        const bool same = text_of(Connection(database).query(query.sql)) == expected;
+        CHECK(same);
+    }
+}
+
+TEST_CASE("a query can be cancelled at every place") {
+    std::mt19937_64 random(12); // NOLINT(*-msc51-cpp)
+    for (const std::uint64_t memory : {std::uint64_t{0}, 150 * kilobyte}) {
+        for (const std::size_t threads : {1U, 4U}) {
+            const auto files = std::make_shared<TestFiles>();
+            const Database database = with_tables(
+                {.threads = threads, .memory_limit = memory, .spill_files = files, .morsel_rows = 300});
+            for (const Case& query : cases) {
+                INFO(query.name << " with " << threads << " threads and " << memory / kilobyte << " KB");
+                Connection connection(database);
+                const CancelToken cancel;
+                connection.set_cancel_token(cancel);
+                cancel.cancel_after(1'000'000'000);
+                const std::string expected = text_of(connection.query(query.sql));
+                const std::int64_t all = 1'000'000'000 - cancel.questions_left();
+                CHECK(all > 4);
+                for (int round = 0; round < 25; ++round) {
+                    const auto place = static_cast<std::int64_t>(random() % static_cast<std::uint64_t>(all));
+                    cancel.reset();
+                    cancel.cancel_after(place);
+                    const auto result = connection.query(query.sql);
+                    CHECK(files->open() == 0);
+                    // With threads there can be fewer questions this time.
+                    // And a LIMIT may have all of its rows already.
+                    if (result && query.sql.contains("limit")) {
+                        CHECK(result->rows() > 0);
+                    } else if (cancel.questions_left() < 0) {
+                        REQUIRE_FALSE(result);
+                        if (result.error().code != ErrorCode::cardinality)
+                            CHECK(result.error().code == ErrorCode::cancelled);
+                    }
+                    // Nobody goes on after the answer.
+                    CHECK(cancel.late_questions() <= threads);
+                }
+                cancel.reset();
+                const bool same = text_of(connection.query(query.sql)) == expected;
+                CHECK(same);
+            }
+        }
+    }
+}
+
+TEST_CASE("every step asks often whether it has to stop") {
+    // Counted and not measured, so that a slow machine changes nothing. Each of these steps takes a
+    // large part of its query.
+    const Database plain = with_tables({.threads = 1, .morsel_rows = 100'000});
+    const Database small = with_tables({.threads = 1,
+                                        .memory_limit = 150 * kilobyte,
+                                        .spill_files = std::make_shared<TestFiles>(),
+                                        .morsel_rows = 100'000});
+    const auto questions = [](const Database& database, std::string_view sql) {
+        Connection connection(database);
+        const CancelToken cancel;
+        connection.set_cancel_token(cancel);
+        cancel.cancel_after(1'000'000'000);
+        const auto result = connection.query(sql);
+        REQUIRE(result);
+        return 1'000'000'000 - cancel.questions_left();
+    };
+    const std::int64_t nothing = questions(plain, "select id from none");
+    // 360,000 pairs of rows from 600 and 600.
+    CHECK(questions(plain, "select count(*) from same a join same b on a.k = b.k") > nothing + 150);
+    CHECK(questions(plain, "select count(*) from same a join same b on a.k = b.k and a.id + b.id < 0") >
+          nothing + 150);
+    CHECK(questions(plain, "select count(*) from same a, same b where a.id + b.id < 0") > nothing + 150);
+    CHECK(questions(small, "select count(*) from same a full join same b on a.k = b.k and a.id + b.id < 0") >
+          nothing + 150);
+    // Files are read and written in pieces.
+    CHECK(questions(small, "select id, s from t order by s") >
+          questions(plain, "select id, s from t order by s") + 5);
+    CHECK(questions(small, "select s, count(*) from t group by s") > nothing + 60);
+}
+
+TEST_CASE("a cancel from another thread stops a long query") {
+    const Database database = with_tables({.threads = 4});
+    Connection connection(database);
+    const CancelToken cancel;
+    connection.set_cancel_token(cancel);
+    std::atomic<bool> runs = false;
+    std::thread other([&] {
+        while (!runs)
+            std::this_thread::yield();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        cancel.cancel();
+    });
+    runs = true;
+    // 64 billion pairs of rows, which would take minutes.
+    const auto result =
+        connection.query("select count(*) from numbers a, numbers b, numbers c where a.n + b.n + c.n < 0");
+    other.join();
+    REQUIRE_FALSE(result);
+    CHECK(result.error().code == ErrorCode::cancelled);
+    CHECK(text_of(connection.query("select 1")).starts_with("error"));
+    cancel.reset();
+    CHECK(text_of(connection.query("select 1")) == "1 rows\n1|\n");
+}
+
+TEST_CASE("nothing is left in the folder for files") {
+    const Folder folder("parallel");
+    {
+        const Database database =
+            with_tables({.threads = 4, .memory_limit = 150 * kilobyte, .spill_folder = folder.file("")});
+        Connection connection(database);
+        const CancelToken cancel;
+        connection.set_cancel_token(cancel);
+        const std::string_view sql = "select t.s, u.s from t full join u on t.k = u.k order by 1, 2";
+        const std::string expected = text_of(Connection(with_tables({.threads = 1})).query(sql));
+        CHECK(expected == text_of(connection.query(sql)));
+        CHECK(folder.count() == 1); // the folder of this database, without a file
+        cancel.cancel_after(120);
+        CHECK_FALSE(connection.query(sql));
+        for (const auto& entry : std::filesystem::directory_iterator(folder.file(""))) {
+            for (const auto& file : std::filesystem::directory_iterator(entry.path()))
+                CHECK(file.path().filename() == "lock");
+        }
+    }
+    CHECK(folder.count() == 0);
+}
+
+TEST_CASE("several connections run queries at the same time") {
+    const Database database = with_tables({.threads = 4, .memory_limit = 400 * kilobyte});
+    std::vector<std::string> expected;
+    for (const Case& query : cases)
+        expected.push_back(text_of(Connection(database).query(query.sql)));
+    std::atomic<int> wrong = 0;
+    std::vector<std::thread> threads;
+    for (std::size_t number = 0; number < 4; ++number) {
+        threads.emplace_back([&, number] {
+            for (std::size_t index = number; index < cases.size(); index += 2)
+                wrong += text_of(Connection(database).query(cases[index].sql)) == expected[index] ? 0 : 1;
+        });
+    }
+    for (std::thread& thread : threads)
+        thread.join();
+    CHECK(wrong == 0);
+}
+
+#endif

@@ -15,6 +15,7 @@ add_executable(unit_tests
   kernels_test.cpp
   memory_test.cpp
   optimiser_test.cpp
+  parallel_test.cpp
   parser_test.cpp
   plan_test.cpp
   random_values.cpp

@@ -247,10 +247,22 @@ TEST_CASE("many workers read the same as one, wherever the text is cut", "[csv]"
     CsvShape shape;
     shape.columns = {{"a", Type{TypeId::integer}}, {"b", Type{TypeId::varchar}}};
     // Good records, and everything that makes it hard to see where a record begins.
-    static constexpr std::array<std::string_view, 16> pieces = {
-        "1,x\n",        "22,yy\r\n",       "3,\r",       "\n",          "4,\"two\nlines\"\n", "5,\"a\r\n\r\nb\"\r\n",
-        "6,\"\"\"\n\"\n", "7,mid\"dle\n",     "\"8\",z\n",  "x,bad\n",     "9,\"t\"ail\n",        "10,a,b\n",
-        "\xef\xbb\xbf",   "\"\"\"\n,\"\"\"\n", "11,\",\"\n", "12,\"\n1,2\n"};
+    static constexpr std::array<std::string_view, 16> pieces = {"1,x\n",
+                                                                "22,yy\r\n",
+                                                                "3,\r",
+                                                                "\n",
+                                                                "4,\"two\nlines\"\n",
+                                                                "5,\"a\r\n\r\nb\"\r\n",
+                                                                "6,\"\"\"\n\"\n",
+                                                                "7,mid\"dle\n",
+                                                                "\"8\",z\n",
+                                                                "x,bad\n",
+                                                                "9,\"t\"ail\n",
+                                                                "10,a,b\n",
+                                                                "\xef\xbb\xbf",
+                                                                "\"\"\"\n,\"\"\"\n",
+                                                                "11,\",\"\n",
+                                                                "12,\"\n1,2\n"};
     std::mt19937 random(5); // NOLINT(*-msc51-cpp)
     std::size_t unclosed = 0;
     for (int round = 0; round < 400; ++round) {
@@ -265,7 +277,8 @@ TEST_CASE("many workers read the same as one, wherever the text is cut", "[csv]"
         unclosed += expected.contains("never closed") ? 1 : 0;
         for (const std::size_t part : {1U, 2U, 7U, 40U, 300U}) {
             INFO(text << "in parts of " << part);
-            REQUIRE(outcome(load_csv(text, shape, "t", {.work = {&workers, {}}, .part_bytes = part})) == expected);
+            REQUIRE(outcome(load_csv(text, shape, "t", {.work = {&workers, {}}, .part_bytes = part})) ==
+                    expected);
             REQUIRE(outcome(load_csv(text, shape, "t", {.work = {}, .part_bytes = part})) == expected);
         }
     }
