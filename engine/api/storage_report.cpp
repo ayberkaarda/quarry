@@ -1,6 +1,6 @@
 #include "engine/api/storage_report.hpp"
 
-#include "engine/api/guard.hpp"
+#include "engine/common/guard.hpp"
 
 #include "engine/storage/table_file.hpp"
 
