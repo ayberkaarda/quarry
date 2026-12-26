@@ -108,9 +108,12 @@ class Orderer {
     Result<PlanPtr> order(PlanPtr plan, Above above) {
         if (JoinGraph::begins_at(*plan)) {
             above.fixed = above.fixed || (above.limited && (above.fails || any_fails(*plan)));
+            // The inputs first: their estimates are needed, and they stay as they are from then on.
+            QUARRY_CHECK(order_relations(*plan, above));
             if (!above.fixed)
-                return order_joins(std::move(plan), above);
+                return order_joins(std::move(plan));
             QUARRY_CHECK(keep_order(*plan));
+            return plan;
         }
         if (std::holds_alternative<Sort>(plan->node) || std::holds_alternative<Aggregate>(plan->node)) {
             // Both take all rows, but a LIMIT above can still see which of them came first.
@@ -127,10 +130,7 @@ class Orderer {
         return plan;
     }
 
-    // NOLINTNEXTLINE(misc-no-recursion)
-    Result<PlanPtr> order_joins(PlanPtr plan, Above above) {
-        // The inputs first: their estimates are needed, and they stay as they are from then on.
-        QUARRY_CHECK(order_relations(*plan, above));
+    Result<PlanPtr> order_joins(PlanPtr plan) {
         const JoinGraph graph(*plan, estimator_);
         any_joins_ = true;
         OrderChoice choice;
