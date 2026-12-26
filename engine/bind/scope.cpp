@@ -200,8 +200,18 @@ Result<Expression> arithmetic(sql::BinaryOperator op, Expression left, Expressio
     if (op == sql::BinaryOperator::divide)
         return as(Operation::divide, real, real);
     const Type common = common_type(left.type, right.type).value_or(real);
-    if (op == sql::BinaryOperator::modulo)
-        return as(Operation::modulo, common, common);
+    // Decimals keep their digits after the point and only get the same size in memory.
+    const auto keep_digits = [&](Operation operation, const Type& type) -> Result<Expression> {
+        const bool small = type.width <= max_short_decimal_width;
+        const std::uint8_t room = small ? max_short_decimal_width : max_decimal_width;
+        QUARRY_ASSIGN(left, cast(std::move(left), Type::decimal(room, as_decimal(left.type).scale)));
+        QUARRY_ASSIGN(right, cast(std::move(right), Type::decimal(room, as_decimal(right.type).scale)));
+        return make(operation, type, where, std::move(left), std::move(right));
+    };
+    if (op == sql::BinaryOperator::modulo) {
+        return common.is(TypeId::decimal) ? keep_digits(Operation::modulo, common)
+                                          : as(Operation::modulo, common, common);
+    }
     const Operation operation = op == sql::BinaryOperator::add        ? Operation::add
                                 : op == sql::BinaryOperator::subtract ? Operation::subtract
                                                                       : Operation::multiply;
@@ -226,14 +236,8 @@ Result<Expression> arithmetic(sql::BinaryOperator op, Expression left, Expressio
                                 x.to_string(), y.to_string()),
                     "cast one side to a DECIMAL with fewer digits after the point, or to DOUBLE", where);
     }
-    const Type type = Type::decimal(static_cast<std::uint8_t>(width), static_cast<std::uint8_t>(scale));
-    if (!product)
-        return as(operation, type, type);
-    // Both sides keep their digits after the point and only get the same size in memory.
-    const std::uint8_t room = width <= max_short_decimal_width ? max_short_decimal_width : max_decimal_width;
-    QUARRY_ASSIGN(left, cast(std::move(left), Type::decimal(room, x.scale)));
-    QUARRY_ASSIGN(right, cast(std::move(right), Type::decimal(room, y.scale)));
-    return make(operation, type, where, std::move(left), std::move(right));
+    return keep_digits(operation,
+                       Type::decimal(static_cast<std::uint8_t>(width), static_cast<std::uint8_t>(scale)));
 }
 
 } // namespace

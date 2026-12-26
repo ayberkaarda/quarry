@@ -16,7 +16,8 @@ enum class Operation : std::uint8_t {
     column,    // number `index` of the input
     aggregate, // number `index` of the aggregates; only while a query is bound
     cast,
-    // Both sides have the same type, except that a product adds the scales.
+    // Both sides have the same type, but decimals keep their own digits after the point.
+    // So an error can show the values as they are in the query.
     add,
     subtract,
     multiply,

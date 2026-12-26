@@ -207,15 +207,44 @@ class Node {
         return result;
     }
 
+    /// Like `function`, but for sides that have fewer digits after the point than the result.
+    template <class T, class Function>
+    [[nodiscard]] auto align(Function function) const {
+        const auto factor = [&](const Vector& side) {
+            const Int128 power = power_of_ten(static_cast<std::size_t>(type().scale - side.type().scale));
+            if constexpr (std::is_same_v<T, Int128>) {
+                return power;
+            } else {
+                return static_cast<T>(static_cast<std::int64_t>(power.low()));
+            }
+        };
+        return [function, left = factor(first()), right = factor(second())](const T& a, const T& b,
+                                                                            T& value) {
+            T x{};
+            T y{};
+            const bool wrong_left = arithmetic::multiply(a, left, x);
+            const bool wrong_right = arithmetic::multiply(b, right, y);
+            return function(x, y, value) || wrong_left || wrong_right;
+        };
+    }
+    [[nodiscard]] bool is_aligned() const {
+        return first().type().scale == type().scale && second().type().scale == type().scale;
+    }
+
+    template <class T, class Function>
+    Result<Vector> sum(Function function) {
+        return is_aligned() ? exact<T>(function) : exact<T>(align<T>(function));
+    }
+
     Result<Vector> arithmetic() {
         return dispatch(type().physical(), [&]<class T>() -> Result<Vector> {
             if constexpr (is_exact<T>) {
                 switch (expression_.operation) {
                 case Operation::add:
-                    return exact<T>(
+                    return sum<T>(
                         [](const T& a, const T& b, T& value) { return arithmetic::add(a, b, value); });
                 case Operation::subtract:
-                    return exact<T>(
+                    return sum<T>(
                         [](const T& a, const T& b, T& value) { return arithmetic::subtract(a, b, value); });
                 case Operation::multiply:
                     return exact<T>(
@@ -236,9 +265,15 @@ class Node {
                 case Operation::multiply:
                     return compute([](double a, double b) { return a * b; });
                 case Operation::divide:
-                    return divide<double>([](const double& a, const double& b) { return a / b; });
+                    return divide<double>([](const double& a, const double& b, double& value) {
+                        value = a / b;
+                        return false;
+                    });
                 default:
-                    return divide<double>([](const double& a, const double& b) { return std::fmod(a, b); });
+                    return divide<double>([](const double& a, const double& b, double& value) {
+                        value = std::fmod(a, b);
+                        return false;
+                    });
                 }
             } else {
                 return fail(ErrorCode::unsupported, "this type has no arithmetic", {}, expression_.where);
@@ -252,12 +287,11 @@ class Node {
         Vector result = checked_map<T, T, T>(
             type(), chunk_, selection_, failed,
             [function](const T& a, const T& b, T& value) {
-                if (b == T{})
-                    return true;
-                value = function(a, b);
-                return false;
+                return b == T{} || function(a, b, value);
             },
             first(), second());
+        if (failed && second().at<T>(*failed) != T{})
+            return overflow(*failed);
         if (failed) {
             return fail(ErrorCode::division,
                         std::format("division by zero: {} {} 0", to_text(first(), *failed),
@@ -269,15 +303,18 @@ class Node {
 
     template <class T>
     Result<Vector> remainder() {
-        return divide<T>([](const T& a, const T& b) {
+        const auto compute = [](const T& a, const T& b, T& value) {
             if constexpr (std::is_same_v<T, Int128>) {
                 const auto division = checked_divide(a, b);
-                return division ? division->remainder : Int128();
+                value = division ? division->remainder : Int128();
+                return value.magnitude() >= power_of_ten(max_decimal_width).magnitude();
             } else {
                 // The smallest number divided by -1 does not fit, but the remainder is 0.
-                return b == -1 ? T{0} : static_cast<T>(a % b);
+                value = b == -1 || b == 0 ? T{0} : static_cast<T>(a % b);
+                return false;
             }
-        });
+        };
+        return is_aligned() ? divide<T>(compute) : divide<T>(align<T>(compute));
     }
 
     Result<Vector> change_sign() {
