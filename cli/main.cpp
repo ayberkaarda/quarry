@@ -131,6 +131,18 @@ int run(int argc, char** argv) {
         ->capture_default_str();
     app.add_option("--vector-size", options.vector_size, "Rows that are computed at once, for tests")
         ->check(CLI::Range(std::size_t{1}, default_vector_size));
+    const std::map<std::string, bool opt::Rules::*> rules = {
+        {"move-conditions", &opt::Rules::move_conditions},
+        {"common-conditions", &opt::Rules::common_conditions},
+        {"prune-columns", &opt::Rules::prune_columns},
+        {"top-rows", &opt::Rules::top_rows},
+    };
+    std::vector<std::string> without;
+    app.add_option("--without", without,
+                   "Plan without a rule, for tests: move-conditions, common-conditions, prune-columns, "
+                   "top-rows")
+        ->check(CLI::IsMember(&rules).description(""))
+        ->allow_extra_args(false);
 
     LoadArguments arguments;
     CLI::App* const command = app.add_subcommand(
@@ -150,6 +162,8 @@ int run(int argc, char** argv) {
         ->allow_extra_args(false);
     command->add_flag("--skip-bad", arguments.skip_bad, "Load the other rows if some do not fit");
     CLI11_PARSE(app, argc, argv);
+    for (const std::string& rule : without)
+        options.rules.*rules.at(rule) = false;
 
     Database database(options);
     if (command->parsed()) {
