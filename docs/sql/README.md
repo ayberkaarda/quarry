@@ -30,6 +30,7 @@ the results with DuckDB: the 22 queries that are derived from TPC-H, and random 
 - `USING (k)` gives one column `k`, which is the one of the left side, for a `RIGHT JOIN` of the right side, and
   for a `FULL JOIN` the one that is not null. `a.k` and `b.k` still work.
 - `ON` sees the two sides of its join, and not the tables before a comma.
+- `NATURAL` joins and `LATERAL` do not work.
 
 ## Subqueries
 
@@ -39,10 +40,13 @@ the results with DuckDB: the 22 queries that are derived from TPC-H, and random 
   is 0, also in a correlated subquery.
 - What cannot become a join is answered with "not supported" and the place of the column. This is a column of the
   query around
-  - in a comparison other than `=` below an aggregate function, or in the aggregate function itself,
+  - in a comparison other than `=` below an aggregate function, `GROUP BY` or `DISTINCT`, or in the aggregate
+    function itself; `EXISTS` does not need its `DISTINCT` or `GROUP BY`, so there it works,
   - below `LIMIT`, inside of `UNION ALL`, or in the `ON` of an outer join,
   - in an `EXISTS`, an `IN` or a value inside of the subquery, which would be a query two levels further out,
   - on both sides at once in a subquery in the `ON` of an outer join.
+- `= ANY (SELECT ...)`, `SOME` and `ALL` do not work. `IN`, `EXISTS` or a comparison with `min` or `max` can say the
+  same, but look at nulls. Rows of several values, as in `(a, b) IN (SELECT ...)`, do not work either.
 
 ## Limits
 
@@ -80,7 +84,7 @@ digits, `DOUBLE`, `DATE`, `TIMESTAMP` with microseconds, `VARCHAR` in UTF-8. Yea
 | Here | DuckDB | Why |
 |---|---|---|
 | `sum` of whole numbers and constants above 64 bits are `DECIMAL` | `HUGEINT` | There is no whole number above 64 bits. |
-| Division by zero is an error, also for `DOUBLE` | infinity or `NaN` | A mistake should not hide in a result. `nullif(x, 0)` gives `NULL`. |
+| Division by zero is an error, also for `DOUBLE` | infinity or `NaN` for `/`, and for `%` an error or, with a `DOUBLE`, `NaN` | A mistake should not hide in a result. `nullif(x, 0)` gives `NULL`. |
 | `CAST('1.5' AS INTEGER)` is an error | 2 | The text is no whole number. |
 | `CAST('1e3' AS INTEGER)` and `CAST('1e3' AS DECIMAL)` are errors | 1000 | Only a `DOUBLE` is read with an exponent. |
 | `CAST('1e400' AS DOUBLE)` is an error | infinity | The number does not fit. `'inf'` is read. |

@@ -667,7 +667,26 @@ v has many values for each group
 error
 select id, (select count(*) from i where i.k < o.k) from o
 ----
-this subquery uses a column of the query around it in a condition below an aggregate function that is not a single =
+this subquery uses a column of the query around it in a condition below GROUP BY, DISTINCT or an aggregate function that is not a single =
+
+error
+select id, (select distinct n from i where i.k < o.k) from o
+----
+in a condition below GROUP BY, DISTINCT or an aggregate function that is not a single =
+
+error
+select id from o where v in (select n from i where i.k < o.k group by n)
+----
+in a condition below GROUP BY, DISTINCT or an aggregate function that is not a single =
+
+# EXISTS does not need DISTINCT
+query
+select id from o where exists (select distinct n from i where i.k < o.k) order by id
+----
+INTEGER
+2
+4
+5
 
 error
 select id, (select sum(n + o.v) from i where i.k = o.k) from o

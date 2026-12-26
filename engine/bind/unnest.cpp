@@ -16,8 +16,8 @@ constexpr Type boolean{TypeId::boolean};
 std::unexpected<Error> refuse(std::string_view reason, SourceRange where) {
     return fail(ErrorCode::unsupported,
                 std::format("this subquery uses a column of the query around it {}", reason),
-                "only conditions of WHERE can use such columns there, and below an aggregate function only "
-                "comparisons with =",
+                "only conditions of WHERE can use such columns there, and below GROUP BY, "
+                "DISTINCT or an aggregate function only comparisons with =",
                 where);
 }
 
@@ -215,7 +215,9 @@ class Unnester {
             const bool right =
                 equal && !outer(condition.arguments[1]) && !has_inner(condition.arguments[0], first_);
             if (!left && !right)
-                return refuse("in a condition below an aggregate function that is not a single =", *place);
+                return refuse("in a condition below GROUP BY, DISTINCT or an aggregate function "
+                              "that is not a single =",
+                              *place);
             Expression& side = condition.arguments[left ? 0 : 1];
             const auto known = std::ranges::find_if(
                 aggregate.groups, [&](const Expression& group) { return group.same(side); });
