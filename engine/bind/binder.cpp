@@ -88,8 +88,8 @@ class ExpressionIndex {
     /// The first place in the list.
     [[nodiscard]] std::optional<std::size_t> find(const Expression& expression, std::uint64_t hash) const {
         const auto [begin, end] = places_.equal_range(hash);
-        const auto found = std::find_if(
-            begin, end, [&](const auto& place) { return expression.same(list_[place.second]); });
+        const auto found =
+            std::find_if(begin, end, [&](const auto& place) { return expression.same(list_[place.second]); });
         return found == end ? std::nullopt : std::optional(found->second);
     }
     /// Has to be called after an expression was added to the list.

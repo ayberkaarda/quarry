@@ -218,14 +218,14 @@ class Node {
                 return static_cast<T>(static_cast<std::int64_t>(power.low()));
             }
         };
-        return [function, left = factor(first()), right = factor(second())](const T& a, const T& b,
-                                                                            T& value) {
-            T x{};
-            T y{};
-            const bool wrong_left = arithmetic::multiply(a, left, x);
-            const bool wrong_right = arithmetic::multiply(b, right, y);
-            return function(x, y, value) || wrong_left || wrong_right;
-        };
+        return
+            [function, left = factor(first()), right = factor(second())](const T& a, const T& b, T& value) {
+                T x{};
+                T y{};
+                const bool wrong_left = arithmetic::multiply(a, left, x);
+                const bool wrong_right = arithmetic::multiply(b, right, y);
+                return function(x, y, value) || wrong_left || wrong_right;
+            };
     }
     [[nodiscard]] bool is_aligned() const {
         return first().type().scale == type().scale && second().type().scale == type().scale;
@@ -286,9 +286,7 @@ class Node {
         std::optional<std::size_t> failed;
         Vector result = checked_map<T, T, T>(
             type(), chunk_, selection_, failed,
-            [function](const T& a, const T& b, T& value) {
-                return b == T{} || function(a, b, value);
-            },
+            [function](const T& a, const T& b, T& value) { return b == T{} || function(a, b, value); },
             first(), second());
         if (failed && second().at<T>(*failed) != T{})
             return overflow(*failed);

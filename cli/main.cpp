@@ -36,7 +36,8 @@ Result<void> change_type(storage::CsvShape& shape, const std::string& change) {
     const std::size_t split = std::min(change.rfind('='), change.size());
     const std::string name = change.substr(0, split);
     const auto read = [&]() -> Result<Type> {
-        QUARRY_TRY_CONST(type, sql::parse_type(std::string_view(change).substr(std::min(split + 1, change.size()))));
+        QUARRY_TRY_CONST(
+            type, sql::parse_type(std::string_view(change).substr(std::min(split + 1, change.size()))));
         return Type::from_name(type.name, type.parameters);
     };
     const auto type = read();

@@ -618,8 +618,8 @@ Result<Expression> ExpressionBinder::aggregate(AggregateFunction function, const
     std::size_t index = 0;
     for (; index < aggregates->size(); ++index) {
         const AggregateCall& other = (*aggregates)[index];
-        if (other.hash == result.hash && other.function == result.function && other.distinct == result.distinct &&
-            other.argument.has_value() == result.argument.has_value() &&
+        if (other.hash == result.hash && other.function == result.function &&
+            other.distinct == result.distinct && other.argument.has_value() == result.argument.has_value() &&
             (!other.argument || other.argument->same(*result.argument))) {
             break;
         }

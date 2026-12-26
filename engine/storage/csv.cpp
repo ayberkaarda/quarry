@@ -312,23 +312,28 @@ class Loader {
             const std::string column = record.fields.size() <= shape_.columns.size()
                                            ? shape_.columns[record.fields.size() - 1].name
                                            : "";
-            return BadRow{record.line, column, "", excerpt(record.fields.back().text),
-                          std::string(record.problem), ""};
+            return BadRow{
+                record.line, column, "", excerpt(record.fields.back().text), std::string(record.problem), ""};
         }
         if (record.fields.size() != shape_.columns.size()) {
-            return BadRow{record.line, "", field_count(shape_.columns.size()), "",
-                          field_count(record.fields.size()) + " found", ""};
+            return BadRow{record.line,
+                          "",
+                          field_count(shape_.columns.size()),
+                          "",
+                          field_count(record.fields.size()) + " found",
+                          ""};
         }
         for (std::size_t index = 0; index < record.fields.size(); ++index) {
             const std::string_view reason = check(record.fields[index], index);
             if (reason.empty())
                 continue;
             const ColumnInfo& column = shape_.columns[index];
-            return BadRow{record.line, column.name, column.type.to_string(),
-                          excerpt(record.fields[index].text), std::string(reason),
-                          is_guessed(index) && !column.type.is(TypeId::varchar)
-                              ? way_out(column.name)
-                              : ""};
+            return BadRow{record.line,
+                          column.name,
+                          column.type.to_string(),
+                          excerpt(record.fields[index].text),
+                          std::string(reason),
+                          is_guessed(index) && !column.type.is(TypeId::varchar) ? way_out(column.name) : ""};
         }
         for (std::size_t index = 0; index < columns_.size(); ++index)
             commit(index);

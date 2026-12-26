@@ -164,7 +164,8 @@ TEST_CASE("SQL that is not available is called that", "[parser]") {
 }
 
 TEST_CASE("a query has to be UTF-8", "[parser]") {
-    for (const std::string text : {"select 'a\xff'", "select 1 as \"a\xc3\"", "select 1 -- \xe2\x82", "select \xf0"}) {
+    for (const std::string text :
+         {"select 'a\xff'", "select 1 as \"a\xc3\"", "select 1 -- \xe2\x82", "select \xf0"}) {
         const auto wrong = error(text);
         CHECK(wrong.code == ErrorCode::syntax);
         CHECK(wrong.message == "the query is not UTF-8 here");
