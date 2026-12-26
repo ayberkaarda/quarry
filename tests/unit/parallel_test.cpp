@@ -213,8 +213,6 @@ constexpr std::uint64_t kilobyte = 1'024;
 
 } // namespace
 
-#ifndef __EMSCRIPTEN__ // it has no threads and no files for this
-
 TEST_CASE("threads, chunks and the memory never change a result") {
     struct Way {
         std::size_t threads;
@@ -294,7 +292,8 @@ TEST_CASE("without room for files a small limit is an error that says what is mi
 }
 
 TEST_CASE("every operator says so if the limit is too small even for files") {
-    const Database database = with_tables({.threads = 2, .memory_limit = 200});
+    const Database database =
+        with_tables({.threads = 2, .memory_limit = 200, .spill_files = std::make_shared<TestFiles>()});
     const auto message = [&](std::string_view sql) {
         const auto result = Connection(database).query(sql);
         REQUIRE_FALSE(result);
@@ -457,6 +456,8 @@ TEST_CASE("the first error is the one of the query") {
         REQUIRE(result.error().message.contains("first"));
     }
 }
+
+#ifndef __EMSCRIPTEN__ // it has no threads and no folder for these
 
 TEST_CASE("a cancel from another thread stops a long query") {
     const Database database = with_tables({.threads = 4});
