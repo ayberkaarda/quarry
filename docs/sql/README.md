@@ -20,6 +20,45 @@ the results with DuckDB: the 22 queries that are derived from TPC-H, and random 
 | `DROP TABLE [IF EXISTS] name` | |
 | `COPY table FROM 'file.csv' (HEADER, DELIMITER ',')` | all rows or none |
 | `EXPLAIN SELECT ...` | the plan as text, without running it |
+| `EXPLAIN ANALYZE SELECT ...` | runs the query and shows what each step has done instead of the rows, see below |
+
+## Files
+
+`quarry music.qry` opens the tables of a file, or begins a new one. `quarry music.qry load plays.csv` adds a table from a
+CSV file, and `quarry music.qry -c "SELECT ..."` runs a query. The shell also knows
+
+| | |
+|---|---|
+| `.save` | writes the changes again, if that has failed before |
+| `.save FILE` | writes all tables to a new file and goes on with it; never over a file that exists |
+| `.check` | reads everything and looks for damage |
+| `.columns TABLE` | how each column is stored, and why |
+
+- Changes are written after each input: a `-c`, or what was typed until a semicolon at the end of a line. What worked
+  before an error is written too. Nothing is written if nothing has changed.
+- Every time the whole file is written under another name and then replaces the old one. If that fails, the old file is as
+  it was, and the changes are still in memory.
+- `COPY` into a table that is in the file reads all of its rows into memory first.
+- Damage is an error of the queries that need the damaged part, and of no others. A file with a damaged part is not
+  written again before the table is dropped.
+
+[internals/file-format.md](../internals/file-format.md) describes the format.
+
+## `EXPLAIN ANALYZE`
+
+One row for each step of the plan, the inputs below it:
+
+| Column | |
+|---|---|
+| `rows`, `chunks` | what the step has given to the next one |
+| `milliseconds` | time in this step, without the others |
+| `groups_read`, `groups_skipped` | row groups of 122,880 rows. One is skipped if its zone maps show that no row can fit |
+| `segments_read`, `segments_skipped` | columns of row groups that the query uses. One is also skipped if no row was left for which it was needed |
+| `bytes_read` | size of these segments in the file |
+
+The last five are `NULL` for all steps other than the scan of a table in a file. If a `LIMIT` is full, the rest is
+neither read nor skipped. For a query on such a table, conditions right above the scan are computed together with it;
+where the segment has a dictionary or runs, once for each different value.
 
 ## Joins
 
@@ -120,6 +159,9 @@ An expression is computed for the rows that the query as it is written would loo
 moves in front of others or below a join only if it can never fail. The division in
 `WHERE a.k = b.k AND 10 / a.x > 1` only sees rows that have a partner. So a rule of the planner never adds an
 error, but it can take away the rows that would have caused one.
+
+Reading from a file changes nothing about this. A row group is only skipped because of a condition if none of the
+conditions in front of it can fail, so a query has the same errors as over tables in memory.
 
 Subqueries are the exception. A subquery, a table in `FROM` and a table of `WITH` are computed once and completely:
 
