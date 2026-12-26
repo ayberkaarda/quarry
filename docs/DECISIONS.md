@@ -59,3 +59,5 @@ Small decisions that are cheap to change. Larger ones are in [adr](adr).
 | 2026-12-26 | With a very small limit for the memory fewer workers take part, one for each 4 KB of the promise. | Many would only take the room away from each other, and the query would fail although one worker could finish it. |
 | 2026-12-26 | Writing a `.qry` file cannot be cancelled. | Half a file is worth nothing, and the old one is only replaced at the end. |
 | 2026-12-26 | Joins with rows in files sort their result if somebody sees its order. | Merging the parts in the order of the left rows would need all of them open at once. |
+| 2026-12-26 | Files for rows take room on the disk in large steps, and a thread of its own closes the ones above 1 MB. | On Windows a file that grows with every write now and then stopped all writes for up to two seconds, and closing waits for the disk. Neither may delay a cancel. |
+| 2026-12-26 | A worker lets its table of groups grow up to a million entries if most rows open a new group. | Query 17 takes half the time. A table that stays small finds few equal keys in rows without an order. |

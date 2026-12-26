@@ -11,3 +11,5 @@ Ideas outside the scope of version 1, one line each.
 - An outer join whose empty rows a later condition drops is an inner join, and a semi join with unique keys is one too.
 - The hash table of a semi, anti or left join from the left side, if that is much smaller.
 - Statistics for pairs of columns that depend on each other.
+- Keeping blocks of memory for the next step of a query instead of giving them back to the system.
+- Stopping `.save` with Ctrl+C.
