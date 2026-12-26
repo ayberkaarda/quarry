@@ -30,7 +30,7 @@ INTEGER | VARCHAR
 4 | y
 
 query
-select id, t from l join r on l.k = r.k limit 2 offset 1
+select id, t from l join r on l.k = r.k order by id, t limit 2 offset 1
 ----
 INTEGER | VARCHAR
 2 | x
@@ -728,14 +728,10 @@ BIGINT | DECIMAL(38,0)
 7 | 18
 
 query
-select id from (select id from (select id from l limit 1) as q full join (select k from r) as r on id = k limit 4) as p union all select 7
+select count(*) from (select id from (select id from (select id from l limit 1) as q full join (select k from r) as r on id = k limit 4) as p union all select 7) as all_rows
 ----
-INTEGER
-1
-NULL
-NULL
-NULL
-7
+BIGINT
+5
 
 # HAVING, DISTINCT and UNION ALL over joins
 query

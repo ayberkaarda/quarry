@@ -67,8 +67,10 @@ int complain(const Error& error, std::string_view query = {}) {
     return 1;
 }
 
-int run_queries(Database& database, const std::string& text, Format format) {
+int run_queries(Database& database, const std::string& text, Format format,
+                const std::vector<std::string>& orders) {
     Connection connection(database);
+    connection.set_join_orders(orders);
     const auto done = connection.run(text, [&](QueryResult result) { write_out(render(result, format)); });
     const int code = done ? 0 : complain(done.error(), text);
     // Also after an error, because the statements before it have worked.
@@ -139,17 +141,24 @@ int run(int argc, char** argv) {
         ->capture_default_str();
     app.add_option("--vector-size", options.vector_size, "Rows that are computed at once, for tests")
         ->check(CLI::Range(std::size_t{1}, default_vector_size));
-    const std::map<std::string, bool opt::Rules::*> rules = {
-        {"move-conditions", &opt::Rules::move_conditions},
-        {"common-conditions", &opt::Rules::common_conditions},
-        {"prune-columns", &opt::Rules::prune_columns},
-        {"top-rows", &opt::Rules::top_rows},
-    };
+    std::map<std::string, bool opt::Rules::*> rules;
+    std::string rule_names;
+    for (const opt::RuleInfo& rule : opt::all_rules()) {
+        rules.emplace(rule.name, rule.enabled);
+        rule_names += (rule_names.empty() ? "" : ", ") + std::string(rule.name);
+    }
     std::vector<std::string> without;
-    app.add_option("--without", without,
-                   "Plan without a rule, for tests: move-conditions, common-conditions, prune-columns, "
-                   "top-rows")
+    app.add_option("--without", without, "Plan without a rule, for tests: " + rule_names)
         ->check(CLI::IsMember(&rules).description(""))
+        ->allow_extra_args(false);
+    const std::map<std::string, opt::StatisticsUse> uses = {{"real", opt::StatisticsUse::real},
+                                                            {"none", opt::StatisticsUse::none},
+                                                            {"wrong", opt::StatisticsUse::wrong}};
+    app.add_option("--statistics", options.statistics,
+                   "What the planner knows about the tables, for tests: real, none or wrong")
+        ->transform(CLI::CheckedTransformer(uses).description(""));
+    std::vector<std::string> orders;
+    app.add_option("--order", orders, "Join in this order, as EXPLAIN (ORDERS) writes it: \"((a b) c)\"")
         ->allow_extra_args(false);
 
     LoadArguments arguments;
@@ -181,11 +190,11 @@ int run(int argc, char** argv) {
         const bool more = !query.empty();
         if (const auto loaded = load(database, arguments, more); !loaded)
             return complain(loaded.error());
-        return more ? run_queries(database, query, format) : 0;
+        return more ? run_queries(database, query, format, orders) : 0;
     }
     if (app.count("-c") > 0)
-        return run_queries(database, query, format);
-    return run_shell(database, format);
+        return run_queries(database, query, format, orders);
+    return run_shell(database, format, orders);
 }
 
 } // namespace

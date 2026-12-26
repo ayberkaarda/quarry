@@ -176,6 +176,8 @@ std::string render(QueryResult& result, Format format) {
     }
     if (format == Format::csv)
         return render_csv(result);
+    if (const auto& document = result.document())
+        return *document + "\n";
     return format == Format::json ? render_json(result) : render_table(result);
 }
 

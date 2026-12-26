@@ -33,6 +33,18 @@ set_tests_properties(cli_open_quote PROPERTIES PASS_REGULAR_EXPRESSION
 add_test(NAME cli_open_quote_code COMMAND quarry load ${PROJECT_SOURCE_DIR}/tests/cli/open.csv --skip-bad)
 set_tests_properties(cli_open_quote_code PROPERTIES WILL_FAIL ON)
 
+# The order of the joins and what the optimiser says about it.
+set(joins "create table a as select 1 as x$<SEMICOLON> create table b as select 1 as x$<SEMICOLON> create table c as select 1 as x$<SEMICOLON>")
+set(joined "select count(*) from a, b, c where a.x = b.x and b.x = c.x")
+add_test(NAME cli_order COMMAND quarry --order "(c (b a))" -c "${joins} explain (orders) ${joined}")
+set_tests_properties(cli_order PROPERTIES PASS_REGULAR_EXPRESSION "\\(c ⋈ \\(b ⋈ a\\)\\) .*It was asked for")
+add_test(NAME cli_wrong_order COMMAND quarry --order "(a c)" -c "${joins} ${joined}")
+set_tests_properties(cli_wrong_order PROPERTIES PASS_REGULAR_EXPRESSION "no joins of this query have exactly the tables of")
+add_test(NAME cli_plan_json COMMAND quarry --without fold-constants -c "explain (format json) select 1 + 1")
+set_tests_properties(cli_plan_json PROPERTIES PASS_REGULAR_EXPRESSION "^{\"version\":1,.*\"disabledRules\":\\[\"fold-constants\"\\]")
+add_test(NAME cli_unknown_rule COMMAND quarry --without nothing -c "select 1")
+set_tests_properties(cli_unknown_rule PROPERTIES WILL_FAIL ON)
+
 # The shell reads these files from its standard input.
 set(shell -DQUARRY=$<TARGET_FILE:quarry>)
 set(files ${PROJECT_SOURCE_DIR}/tests/cli)
@@ -41,6 +53,9 @@ add_test(NAME cli_shell_bytes
                  -P ${files}/shell.cmake)
 add_test(NAME cli_shell_not_utf8
          COMMAND ${CMAKE_COMMAND} ${shell} -DINPUT=${files}/invalid.sql -DOUTPUT=invalid.out "-DPROBLEM=line 1: SELECT 'open \\xff"
+                 -P ${files}/shell.cmake)
+add_test(NAME cli_shell_order
+         COMMAND ${CMAKE_COMMAND} ${shell} -DINPUT=${files}/order.sql -DOUTPUT=order.out -DEXPECTED=${files}/order.csv
                  -P ${files}/shell.cmake)
 
 add_test(NAME cli_file COMMAND ${CMAKE_COMMAND} ${shell} -DPLAYS=${plays} -P ${files}/file.cmake)

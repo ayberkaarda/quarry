@@ -64,27 +64,36 @@ void add_common(Expression condition, std::vector<Expression>& result) {
         result.push_back(combine(std::move(rest), Operation::logical_or));
 }
 
-std::vector<Expression> split_all(std::vector<Expression> conditions, bool common) {
+std::vector<Expression> split_all(std::vector<Expression> conditions) {
     std::vector<Expression> parts;
     for (Expression& condition : conditions)
         split(std::move(condition), Operation::logical_and, parts);
-    if (!common)
-        return parts;
-    std::vector<Expression> result;
-    for (Expression& part : parts)
-        add_common(std::move(part), result);
-    parts.clear();
-    for (Expression& part : result)
-        split(std::move(part), Operation::logical_and, parts);
     return parts;
 }
 
-std::set<std::size_t> ids_of(const Plan& plan) {
+// NOLINTNEXTLINE(misc-no-recursion)
+void split_common(Plan& plan) {
+    const auto change = [](std::vector<Expression>& conditions) {
+        std::vector<Expression> result;
+        for (Expression& part : split_all(std::move(conditions)))
+            add_common(std::move(part), result);
+        conditions = split_all(std::move(result));
+    };
+    if (auto* filter = std::get_if<Filter>(&plan.node))
+        change(filter->conditions);
+    if (auto* join = std::get_if<Join>(&plan.node))
+        change(join->conditions);
+    for (const PlanPtr& input : plan.inputs)
+        split_common(*input);
+}
+
+std::set<std::size_t> ids_of(const std::vector<PlanColumn>& columns) {
     std::set<std::size_t> ids;
-    for (const PlanColumn& column : plan.columns)
+    for (const PlanColumn& column : columns)
         ids.insert(column.id);
     return ids;
 }
+std::set<std::size_t> ids_of(const Plan& plan) { return ids_of(plan.columns); }
 
 /// Which sides of a join an expression uses.
 struct Sides {
@@ -108,8 +117,6 @@ bool is_small(const Expression& expression, std::size_t& left) {
 
 class Mover {
   public:
-    explicit Mover(bool common) : common_(common) {}
-
     /// Puts conditions on the rows of `plan` as far down in it as possible. None of them can fail.
     // NOLINTNEXTLINE(misc-no-recursion)
     Result<PlanPtr> move(PlanPtr plan, std::vector<Expression> conditions) {
@@ -137,7 +144,7 @@ class Mover {
     Result<PlanPtr> move_filter(PlanPtr input, std::vector<Expression> own, std::vector<Expression> movable) {
         std::vector<Expression> stay;
         std::vector<Expression> all;
-        for (Expression& condition : split_all(std::move(own), common_))
+        for (Expression& condition : split_all(std::move(own)))
             (can_fail(condition) ? stay : all).push_back(std::move(condition));
         std::ranges::move(movable, std::back_inserter(all));
         QUARRY_TRY(plan, move(std::move(input), std::move(all)));
@@ -235,7 +242,7 @@ class Mover {
         // Conditions of the join itself. Those that cannot fail go first.
         std::vector<Expression> last;
         bool first = true;
-        for (Expression& condition : split_all(std::move(join.conditions), common_)) {
+        for (Expression& condition : split_all(std::move(join.conditions))) {
             const Sides sides = sides_of(condition, right_ids);
             // The first one is computed for all pairs, so it may fail as a key too.
             const bool safe = !can_fail(condition);
@@ -278,8 +285,6 @@ class Mover {
                              std::move(condition.arguments[straight ? 1 : 0])});
         return true;
     }
-
-    bool common_;
 };
 
 class Pruner {
@@ -378,7 +383,7 @@ class Pruner {
 
 /// `most` is how many rows the step above looks at.
 // NOLINTNEXTLINE(misc-no-recursion)
-void limit_sorts(Plan& plan, std::optional<std::uint64_t> most) {
+void limit_sort(Plan& plan, std::optional<std::uint64_t> most) {
     if (const auto* limit = std::get_if<Limit>(&plan.node)) {
         const std::uint64_t all = std::numeric_limits<std::uint64_t>::max();
         most.reset();
@@ -391,20 +396,19 @@ void limit_sorts(Plan& plan, std::optional<std::uint64_t> most) {
         most.reset();
     }
     for (const PlanPtr& input : plan.inputs)
-        limit_sorts(*input, most);
+        limit_sort(*input, most);
 }
 
 } // namespace
 
-Result<PlanPtr> rewrite(PlanPtr plan, const Rules& rules) {
-    if (rules.move_conditions)
-        QUARRY_ASSIGN(plan, Mover(rules.common_conditions).move(std::move(plan), {}));
-    if (rules.prune_columns)
-        Pruner().prune(*plan, ids_of(*plan));
-    if (rules.top_rows)
-        limit_sorts(*plan, std::nullopt);
-    QUARRY_CHECK(check_depth(*plan));
-    return plan;
+void split_common_conditions(Plan& plan) { split_common(plan); }
+
+Result<PlanPtr> move_conditions(PlanPtr plan) { return Mover().move(std::move(plan), {}); }
+
+void prune_columns(Plan& plan, const std::vector<PlanColumn>& needed) {
+    Pruner().prune(plan, ids_of(needed));
 }
+
+void limit_sorts(Plan& plan) { limit_sort(plan, std::nullopt); }
 
 } // namespace quarry::opt

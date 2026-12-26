@@ -1,0 +1,12 @@
+table a created with 1 rows
+table b created with 1 rows
+plan,estimated_rows
+project 1,1
+  inner join on b.x = x,1
+    scan b: b.x,1
+    scan a: x,1
+plan,estimated_rows
+project 1,1
+  inner join on x = b.x,1
+    scan a: x,1
+    scan b: b.x,1

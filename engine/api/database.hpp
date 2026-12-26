@@ -4,7 +4,7 @@
 #include "engine/common/error.hpp"
 #include "engine/common/types.hpp"
 #include "engine/exec/trace.hpp"
-#include "engine/opt/rewrite.hpp"
+#include "engine/opt/optimiser.hpp"
 #include "engine/storage/catalogue.hpp"
 #include "engine/storage/csv.hpp"
 
@@ -28,6 +28,8 @@ struct Options {
     std::size_t max_result_rows = 1'000'000;
     /// What may be changed in a plan to make it faster. It never changes a result.
     opt::Rules rules{};
+    /// What the optimiser may know about the tables. For tests: it never changes a result.
+    opt::StatisticsUse statistics = opt::StatisticsUse::real;
     /// Measure the steps of every query, for QueryResult::steps().
     bool trace = false;
 };
@@ -36,6 +38,7 @@ struct Options {
 struct TracedStep {
     std::string text;      // as in EXPLAIN, without the indent
     std::size_t depth = 0; // the inputs of a step follow it and are one deeper
+    double estimated_rows = 1;
     exec::StepTrace trace;
 };
 
@@ -54,6 +57,10 @@ class QueryResult {
     [[nodiscard]] const std::string& message() const { return message_; }
     [[nodiscard]] const std::vector<ColumnInfo>& columns() const { return columns_; }
     [[nodiscard]] std::size_t rows() const { return rows_; }
+    /// The plan as JSON, for EXPLAIN (FORMAT JSON). It is also the only value of the only row.
+    /// schema/plan.schema.json describes it.
+    [[nodiscard]] const std::optional<std::string>& document() const { return document_; }
+    void set_document(std::string document) { document_ = std::move(document); }
     /// The steps of the query, if Options::trace is set, and of EXPLAIN ANALYZE.
     [[nodiscard]] const std::vector<TracedStep>& steps() const { return steps_; }
     void set_steps(std::vector<TracedStep> steps) { steps_ = std::move(steps); }
@@ -70,6 +77,7 @@ class QueryResult {
     std::size_t chunk_size_ = default_vector_size;
     std::size_t given_ = 0;
     std::vector<TracedStep> steps_;
+    std::optional<std::string> document_;
 };
 
 /// Tables in memory, or in a file that `save` writes. Copies are the same database, and
@@ -115,9 +123,14 @@ class Connection {
     /// Runs statements separated by semicolons until one fails. Nothing runs if
     /// the text cannot be read as SQL.
     [[nodiscard]] Result<void> run(std::string_view text, const std::function<void(QueryResult)>& each);
+    /// Joins in this order from now on, to compare it with the one that the optimiser takes. Each
+    /// text is one that EXPLAIN (ORDERS) lists. A query fails if it has joins, but none of exactly these
+    /// tables.
+    void set_join_orders(std::vector<std::string> orders) { join_orders_ = std::move(orders); }
 
   private:
     Database database_;
+    std::vector<std::string> join_orders_;
 };
 
 } // namespace quarry
