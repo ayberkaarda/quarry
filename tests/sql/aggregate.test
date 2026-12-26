@@ -117,3 +117,32 @@ error
 select distinct g from s order by i
 ----
 ORDER BY can only use what is in the SELECT list
+
+# Whether a sum is too large depends on the sum and not on the order of the numbers
+statement
+create table large as
+select 1 as i, cast('90000000000000000000000000000000000000' as decimal(38,0)) as d, 1e308 as f union all
+select 2, cast('90000000000000000000000000000000000000' as decimal(38,0)), 1e308 union all
+select 3, cast('-90000000000000000000000000000000000000' as decimal(38,0)), -1e308
+
+query
+select sum(d), avg(d), sum(f), avg(f) from large
+----
+DECIMAL(38,0) | DOUBLE | DOUBLE | DOUBLE
+90000000000000000000000000000000000000 | 2.9999999999999997e+37 | 1e+308 | 3.333333333333333e+307
+
+query
+select avg(d), sum(f), avg(f) from large where i < 3
+----
+DOUBLE | DOUBLE | DOUBLE
+9e+37 | inf | 1e+308
+
+error
+select sum(d) from large where i < 3
+----
+sum: about 1.8e+38 does not fit in DECIMAL(38,0)
+
+error
+select sum(a.d) from large as a, large as b, large as c where a.i < 3
+----
+sum: about 1.62e+39 does not fit in DECIMAL(38,0)

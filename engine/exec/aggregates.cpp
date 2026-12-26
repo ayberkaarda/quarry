@@ -3,6 +3,7 @@
 #include "engine/common/text.hpp"
 #include "engine/common/values.hpp"
 #include "engine/exec/row_table.hpp"
+#include "engine/exec/sums.hpp"
 
 #include <format>
 #include <optional>
@@ -58,7 +59,7 @@ class CountAggregator : public Aggregator {
     std::vector<std::int64_t> counts_;
 };
 
-/// SUM and AVG of T. Exact numbers are added with 128 bits.
+/// SUM and AVG of T. Whether they fail only depends on the final sum, never on the order of the rows.
 template <class T>
 class SumAggregator : public Aggregator {
   public:
@@ -69,23 +70,11 @@ class SumAggregator : public Aggregator {
     void resize(std::size_t groups) override { states_.resize(groups); }
     Result<void> update(std::span<const std::uint32_t> groups, const Vector& input,
                         const SelectionVector& selection) override {
-        std::optional<std::string> problem;
         each_valid(groups, input, selection, [&](std::size_t row, std::size_t group) {
             State& state = states_[group];
             ++state.count;
-            if constexpr (std::is_same_v<T, double>) {
-                state.sum += input.at<T>(row);
-            } else {
-                const auto sum = checked_add(state.sum, input.at<T>(row));
-                if (sum) {
-                    state.sum = *sum;
-                } else if (!problem) {
-                    problem = std::format("{} + {}", text(state.sum), to_text(input, row));
-                }
-            }
+            state.sum.add(input.at<T>(row));
         });
-        if (problem)
-            return too_large(*problem);
         return {};
     }
     Result<std::shared_ptr<const Column>> finish() override {
@@ -94,37 +83,36 @@ class SumAggregator : public Aggregator {
             if (state.count == 0) {
                 result->append_null();
             } else if constexpr (std::is_same_v<T, double>) {
-                result->append_value(average_ ? state.sum / static_cast<double>(state.count) : state.sum);
+                result->append_value(average_ ? state.sum.average(state.count) : state.sum.total());
             } else if (average_) {
                 result->append_value(state.sum.to_double() / (static_cast<double>(state.count) *
                                                               power_of_ten(input_.scale).to_double()));
             } else {
-                if (state.sum.magnitude() >= power_of_ten(type_.width).magnitude())
-                    return too_large(text(state.sum));
-                result->append_value(state.sum);
+                const std::optional<Int128> sum = state.sum.value();
+                if (!sum || sum->magnitude() >= power_of_ten(type_.width).magnitude())
+                    return too_large(state.sum);
+                result->append_value(*sum);
             }
         }
         return result;
     }
 
   private:
-    using Sum = std::conditional_t<std::is_same_v<T, double>, double, Int128>;
+    using Sum = std::conditional_t<std::is_same_v<T, double>, RealSum, ExactSum>;
     struct State {
         Sum sum{};
         std::int64_t count = 0;
     };
 
-    [[nodiscard]] std::string text(const Int128& sum) const {
-        std::string result;
-        write_value<Int128>(result, Type::decimal(max_decimal_width, input_.scale), sum);
-        return result;
-    }
-    [[nodiscard]] std::unexpected<Error> too_large(const std::string& what) const {
-        const Type type = average_ ? Type::decimal(max_decimal_width, input_.scale) : type_;
-        return fail(
-            ErrorCode::overflow,
-            std::format("{}: {} does not fit in {}", average_ ? "avg" : "sum", what, type.to_string()),
-            "cast the values to DOUBLE", where_);
+    [[nodiscard]] std::unexpected<Error> too_large(const ExactSum& sum) const {
+        std::string text;
+        if (const std::optional<Int128> value = sum.value()) {
+            write_value<Int128>(text, Type::decimal(max_decimal_width, input_.scale), *value);
+        } else {
+            text = std::format("about {:.3g}", sum.to_double() / power_of_ten(input_.scale).to_double());
+        }
+        return fail(ErrorCode::overflow, std::format("sum: {} does not fit in {}", text, type_.to_string()),
+                    "cast the values to DOUBLE", where_);
     }
 
     bool average_;

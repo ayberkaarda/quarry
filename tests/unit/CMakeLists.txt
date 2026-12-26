@@ -17,6 +17,7 @@ add_executable(unit_tests
   plan_test.cpp
   random_values.cpp
   statistics_test.cpp
+  sums_test.cpp
   table_file_test.cpp
   values_test.cpp
 )

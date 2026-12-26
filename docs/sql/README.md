@@ -76,7 +76,12 @@ describes it. `version` only changes if an older reader could not use the docume
   `.order` in the shell and `Connection::set_join_orders` ask for one of them.
 - So a query without `ORDER BY` gives its rows in an order that can change with the data. `LIMIT` without `ORDER BY`, and
   `ORDER BY` with equal rows at the limit, may give other rows than the query as written would. The same query over
-  the same tables always gives the same ones. A sum of `DOUBLE` can have other last digits.
+  the same tables always gives the same ones.
+- Another order of the joins also adds the numbers of a `sum` or `avg` in another order. For whole numbers and
+  decimals this changes nothing: the sum is exact, and it is an error only if the result itself is too large. A sum of
+  `DOUBLE` is rounded after each row, so it can have other last digits, and much larger differences if large numbers
+  cancel each other: `1e16 + 1 - 1e16` is 0, and `1e16 - 1e16 + 1` is 1. It never becomes infinite on the way, only if the
+  total is above the largest `DOUBLE`.
 - Comparisons with `=` between the two sides, in `ON` or in `WHERE`, are looked up in a hash table. Without one,
   every row meets every row.
 - `USING (k)` gives one column `k`, which is the one of the left side, for a `RIGHT JOIN` of the right side, and
@@ -137,6 +142,7 @@ digits, `DOUBLE`, `DATE`, `TIMESTAMP` with microseconds, `VARCHAR` in UTF-8. Yea
 
 | Here | DuckDB | Why |
 |---|---|---|
+| `sum` and `avg` can go above the range on the way to a result that fits | an error for decimals and infinity for `DOUBLE`, depending on the order of the rows | The order is chosen by the engine, so it must not decide between a result and an error. |
 | `sum` of whole numbers and constants above 64 bits are `DECIMAL` | `HUGEINT` | There is no whole number above 64 bits. |
 | Division by zero is an error, also for `DOUBLE` | infinity or `NaN` for `/`, and for `%` an error or, with a `DOUBLE`, `NaN` | A mistake should not hide in a result. `nullif(x, 0)` gives `NULL`. |
 | `CAST('1.5' AS INTEGER)` is an error | 2 | The text is no whole number. |
