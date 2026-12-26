@@ -70,8 +70,7 @@ class CountAggregator : public StateAggregator<std::int64_t> {
         for (std::size_t index = 0; index < into.size(); ++index)
             state(into[index]) += state(from[index]);
     }
-    std::expected<Vector, GroupError> finish(std::span<const std::byte* const> groups,
-                                             const Vector::Owner& /*owner*/) const override {
+    std::expected<Vector, GroupError> finish(std::span<const std::byte* const> groups) const override {
         Vector result = Vector::create(Type{TypeId::bigint}, groups.size());
         for (std::size_t index = 0; index < groups.size(); ++index)
             result.mutable_values<std::int64_t>()[index] = state(groups[index]);
@@ -117,8 +116,7 @@ class SumAggregator
             state.count += other.count;
         }
     }
-    std::expected<Vector, GroupError> finish(std::span<const std::byte* const> groups,
-                                             const Vector::Owner& /*owner*/) const override {
+    std::expected<Vector, GroupError> finish(std::span<const std::byte* const> groups) const override {
         Vector result = Vector::create(type_, groups.size());
         for (std::size_t index = 0; index < groups.size(); ++index) {
             const auto& state = this->state(groups[index]);
@@ -217,8 +215,7 @@ class ExtremeAggregator
             }
         }
     }
-    std::expected<Vector, Aggregator::GroupError> finish(std::span<const std::byte* const> groups,
-                                                         const Vector::Owner& owner) const override {
+    std::expected<Vector, Aggregator::GroupError> finish(std::span<const std::byte* const> groups) const override {
         Vector result = Vector::create(type_, groups.size());
         for (std::size_t index = 0; index < groups.size(); ++index) {
             const auto& state = this->state(groups[index]);
@@ -228,8 +225,6 @@ class ExtremeAggregator
                 result.mutable_values<T>()[index] = state.best;
             }
         }
-        if constexpr (is_text)
-            result.keep(owner);
         return result;
     }
 

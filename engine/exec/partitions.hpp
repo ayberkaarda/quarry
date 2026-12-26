@@ -7,6 +7,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -39,6 +40,8 @@ class Partitions {
         std::vector<Rows> rows;             // in memory
         std::vector<Rows::Spilled> spilled; // in the file
         bool on_disk = false;
+        bool is_compacted_now = false;
+        std::uint64_t enough = 0; // bytes, before it is worth to compact it again
 
         [[nodiscard]] std::uint64_t bytes() const;        // in memory
         [[nodiscard]] std::uint64_t spilled_cost() const; // what the others need to come back
@@ -55,6 +58,14 @@ class Partitions {
     [[nodiscard]] PartitionBits bits() const { return bits_; }
     [[nodiscard]] std::size_t writers() const { return writers_; }
 
+    /// Before the first row: what makes the rows of a partition fewer when there are many. It may
+    /// leave them as they are. Several workers call it at once.
+    using Compact = std::function<Result<void>(std::vector<Rows>&)>;
+    void set_compact(Compact compact, std::uint64_t from) {
+        compact_ = std::move(compact);
+        compact_from_ = from;
+    }
+
     /// Adds rows of one partition. If it is on disk, they are written now.
     [[nodiscard]] Result<void> add(std::size_t partition, Rows rows);
     /// Writes the largest partition in memory to a file. False if none is in memory.
@@ -70,7 +81,9 @@ class Partitions {
     [[nodiscard]] std::uint64_t spilled_partitions() const;
 
   private:
-    [[nodiscard]] Result<storage::SpillFile*> file(); // needs the lock
+    [[nodiscard]] Result<void> compact(std::unique_lock<std::mutex>& lock, Partition& partition);
+    /// A file into which nobody writes now. This needs the lock.
+    [[nodiscard]] Result<storage::SpillFile*> take_file();
     [[nodiscard]] Result<void> write(std::unique_lock<std::mutex>& lock, std::size_t partition,
                                      std::vector<Rows> rows);
 
@@ -79,11 +92,16 @@ class Partitions {
     const RowLayout& layout_;
     PartitionBits bits_;
     std::size_t writers_;
+    Compact compact_;
+    std::uint64_t compact_from_ = 0; // bytes
     mutable std::mutex mutex_; // for everything below
     std::condition_variable written_;
+    bool spilling_ = false;   // somebody writes a partition to make room
     std::size_t writing_ = 0; // workers that write to the file now
     std::vector<Partition> partitions_;
-    std::unique_ptr<storage::SpillFile> file_;
+    // Writes to one file wait for each other in the system, so every worker that writes has its own.
+    std::vector<std::unique_ptr<storage::SpillFile>> files_;
+    std::vector<storage::SpillFile*> free_files_;
 };
 
 /// The rows that one worker adds to partitions. It keeps some for each of them, and

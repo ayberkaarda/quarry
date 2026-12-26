@@ -217,6 +217,13 @@ class RowDirectory {
                          static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(row));
         ++count_;
     }
+    template <class Function>
+    void for_each(Function&& function) const {
+        for (const std::uint64_t entry : entries_) {
+            if (entry != 0)
+                function(pointer(entry));
+        }
+    }
     /// Another row with the same hash in the place of the one that `walk` has found.
     void replace(std::size_t slot, std::uint64_t hash, std::byte* row) {
         put(slot, hash, row);
@@ -240,10 +247,9 @@ class RowDirectory {
     MemoryClaim claim_;
 };
 
-/// The values of rows as a vector. A row can be missing: that gives a null. `owner` keeps
-/// the texts alive.
-[[nodiscard]] Vector gather(const RowLayout::Field& field, std::span<const std::byte* const> rows,
-                            const Vector::Owner& owner);
+/// The values of rows as a vector. A row can be missing: that gives a null. The texts stay
+/// where they are.
+[[nodiscard]] Vector gather(const RowLayout::Field& field, std::span<const std::byte* const> rows);
 
 /// Adds the bytes of the texts in the selected rows to `sizes`, one number for each of them.
 void add_text_sizes(const Vector& vector, const SelectionVector& selection, std::span<std::size_t> sizes);

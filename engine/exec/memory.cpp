@@ -72,14 +72,17 @@ Workspace::Workspace(OperatorMemory& whole, std::uint64_t bytes) : whole_(whole)
     part_.emplace(*budget_, whole.name());
 }
 
-Workspace::Plan Workspace::plan(const OperatorMemory& whole, std::uint64_t largest,
-                                std::size_t most_workers) {
-    if (!whole.is_limited())
-        return {most_workers, 0};
+std::vector<std::unique_ptr<Workspace>> Workspace::for_workers(OperatorMemory& whole, std::uint64_t largest,
+                                                               std::size_t most_workers) {
     const std::uint64_t all = whole.available();
+    largest = std::max<std::uint64_t>(largest, 1);
     const std::uint64_t workers =
-        std::clamp<std::uint64_t>(all / std::max<std::uint64_t>(largest, 1), 1, most_workers);
-    return {static_cast<std::size_t>(workers), all / workers};
+        whole.is_limited() ? std::clamp<std::uint64_t>(all / largest, 1, most_workers) : most_workers;
+    std::vector<std::unique_ptr<Workspace>> spaces;
+    spaces.reserve(static_cast<std::size_t>(workers));
+    for (std::uint64_t index = 0; index < workers; ++index)
+        spaces.push_back(std::make_unique<Workspace>(whole, std::min(largest, all)));
+    return spaces;
 }
 
 std::string size_text(std::uint64_t bytes) {

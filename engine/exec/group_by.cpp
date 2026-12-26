@@ -81,7 +81,90 @@ GroupBy::GroupBy(Execution& execution, std::string_view name, const std::vector<
     : execution_(execution), keys_(keys.size()), aggregators_(std::move(aggregators)),
       layout_(layout_of(keys, aggregators_)), memory_(execution.budget(), name),
       partitions_(execution, memory_, layout_, {0, keys.empty() ? 0 : PartitionBits::usual(memory_)},
-                  execution.threads()) {}
+                  execution.threads()) {
+    if (keys.empty())
+        return;
+    // Later more of the groups are in the cache at the same time, but more memory is in use until then.
+    static constexpr std::uint64_t usual = std::uint64_t{2} * 1'024 * 1'024;
+    partitions_.set_compact([this](std::vector<Rows>& rows) { return compact(rows); },
+                            memory_.is_limited()
+                                ? std::min(memory_.promise() / (2 * partitions_.bits().partitions()), usual)
+                                : usual);
+}
+
+/// Finds the rows that belong to the same group. For each row, `into` gets the first one of its group.
+Result<std::size_t> GroupBy::match(const std::vector<Rows>& rows, RowDirectory& directory,
+                                   std::vector<std::byte*>& all, std::vector<std::byte*>& into) const {
+    std::size_t groups = 0;
+    for (const Rows& part : rows) {
+        if (execution_.options().cancel.should_stop())
+            return cancelled();
+        part.for_each([&](std::byte* row) {
+            const std::uint64_t hash = hash_of(row);
+            auto slot = static_cast<std::size_t>(hash);
+            std::byte* found = directory.walk(hash, slot);
+            while (found != nullptr && !(hash_of(found) == hash && layout_.same(found, row, keys_))) {
+                ++slot;
+                found = directory.walk(hash, slot);
+            }
+            if (found == nullptr) {
+                directory.put(slot, hash, row);
+                found = row;
+                ++groups;
+            }
+            all.push_back(row);
+            into.push_back(found);
+        });
+    }
+    return groups;
+}
+
+/// Puts the groups together that several workers have, or one worker several times.
+Result<void> GroupBy::compact(std::vector<Rows>& rows) {
+    std::size_t count = 0;
+    for (const Rows& part : rows)
+        count += part.count();
+    RowDirectory directory(memory_);
+    MemoryClaim claim(memory_);
+    if (rows.size() < 2 || !claim.grow(std::uint64_t{count} * 2 * sizeof(std::byte*)) || !directory.reset(count))
+        return {};
+    std::vector<std::byte*> all;
+    std::vector<std::byte*> into;
+    all.reserve(count);
+    into.reserve(count);
+    QUARRY_TRY_CONST(groups, match(rows, directory, all, into));
+    if (groups > count / 2)
+        return {};
+    // Nothing has changed until here, and nothing changes without room for the result. A group can get
+    // the text of MIN or MAX from each of its rows.
+    std::size_t text_bytes = 0;
+    if (!layout_.texts().empty()) {
+        const bool from_all = std::ranges::any_of(
+            aggregators_, [](const auto& aggregator) { return aggregator->keeps_text(); });
+        for (std::size_t index = 0; index < count; ++index)
+            text_bytes += from_all || all[index] == into[index] ? layout_.text_bytes(all[index]) : 0;
+    }
+    std::vector<Rows> result;
+    if (!result.emplace_back(layout_, memory_).reserve(groups, text_bytes))
+        return {};
+    std::size_t kept = 0;
+    std::vector<const std::byte*> from;
+    for (std::size_t index = 0; index < count; ++index) {
+        if (all[index] == into[index])
+            continue;
+        from.push_back(all[index]);
+        into[kept++] = into[index];
+    }
+    into.resize(kept);
+    for (const auto& aggregator : aggregators_)
+        aggregator->combine(into, from, nullptr);
+    if (execution_.options().cancel.should_stop())
+        return cancelled();
+    directory.for_each([&](const std::byte* row) { result[0].add_copy(row); });
+    result[0].settle();
+    rows = std::move(result);
+    return {};
+}
 
 MemoryTrace GroupBy::trace() const {
     return {.peak = memory_.peak(),
@@ -295,12 +378,12 @@ class GroupBy::GroupSource : public Source {
                 break;
             look();
         }
-        plan_ = Workspace::plan(groups_.memory_, largest, groups_.execution_.workers_for(rows));
+        spaces_ = Workspace::for_workers(groups_.memory_, largest, groups_.execution_.workers_for(rows));
         return {};
     }
 
     [[nodiscard]] std::uint64_t morsels() const override { return groups_.partitions_.all().size(); }
-    [[nodiscard]] std::size_t most_workers() const override { return plan_.workers; }
+    [[nodiscard]] std::size_t most_workers() const override { return spaces_.size(); }
     [[nodiscard]] Result<std::unique_ptr<MorselWork>> open(Worker& worker, Sink& next,
                                                            const Stage& stage) override;
 
@@ -309,27 +392,28 @@ class GroupBy::GroupSource : public Source {
 
     [[nodiscard]] std::uint64_t cost_of(const Partitions::Partition& partition) const {
         const std::size_t rows = partition.count();
-        return partition.spilled_cost() + RowDirectory::cost_of(rows) +
-               (ordered_ ? std::uint64_t{rows} * sizeof(const std::byte*) : 0);
+        return rows == 0 ? 0
+                         : partition.spilled_cost() + RowDirectory::cost_of(rows) +
+                               std::uint64_t{rows} * sizeof(const std::byte*);
     }
 
     GroupBy& groups_;
     bool ordered_;
-    Workspace::Plan plan_;
+    std::vector<std::unique_ptr<Workspace>> spaces_; // by the number of the worker
 };
 
 class GroupBy::GroupSource::Work : public MorselWork {
   public:
     Work(GroupSource& source, Worker& worker, Sink& next, const Stage& stage)
         : source_(source), groups_(source.groups_), worker_(worker), next_(next), stage_(stage),
-          space_(groups_.memory_, source.plan_.bytes) {}
+          space_(*source.spaces_[worker.number()]) {}
 
     Result<void> run(std::uint64_t morsel) override {
         return merge(groups_.partitions_.all()[static_cast<std::size_t>(morsel)], groups_.partitions_.bits());
     }
 
   private:
-    /// The rows of a partition, which the texts of the result point to.
+    /// The rows of a partition, and one for each group.
     struct Merged {
         explicit Merged(OperatorMemory& memory) : claim(memory) {}
         std::vector<Rows> rows;
@@ -342,32 +426,32 @@ class GroupBy::GroupSource::Work : public MorselWork {
         if (partition.empty())
             return {};
         const std::size_t count = partition.count();
-        const auto merged = std::make_shared<Merged>(space_.memory());
+        Merged merged(space_.memory());
         RowDirectory directory(space_.memory());
         // One part comes from one table, so its keys are different.
         const bool different = partition.rows.size() + partition.spilled.size() == 1;
         const bool fits = space_.memory().available() >= source_.cost_of(partition) &&
-                          merged->claim.grow(std::uint64_t{count} * sizeof(const std::byte*)) &&
+                          merged.claim.grow(std::uint64_t{count} * sizeof(const std::byte*)) &&
                           (different || directory.reset(count));
         if (!fits)
             return split(partition, bits);
-        merged->rows = std::exchange(partition.rows, {});
+        merged.rows = std::exchange(partition.rows, {});
         for (const Rows::Spilled& part : partition.spilled) {
             QUARRY_CHECK(worker_.check());
-            Rows& rows = merged->rows.emplace_back(groups_.layout_, space_.memory());
+            Rows& rows = merged.rows.emplace_back(groups_.layout_, space_.memory());
             if (!rows.reserve_for(part))
                 return space_.memory().too_small(Rows::cost_of(part));
             QUARRY_CHECK(rows.read(part));
         }
-        merged->groups.reserve(different ? count : 0);
-        QUARRY_CHECK(combine(*merged, directory, different));
+        merged.groups.reserve(different ? count : 0);
+        QUARRY_CHECK(combine(merged, directory, different));
         if (source_.ordered_) {
             const auto before = [&](const std::byte* a, const std::byte* b) {
                 if (hash_of(a) != hash_of(b))
                     return hash_of(a) < hash_of(b);
                 return groups_.layout_.order(a, b, groups_.keys_) < 0;
             };
-            QUARRY_CHECK(sort_checked(merged->groups, before, [&] { return worker_.check(); }));
+            QUARRY_CHECK(sort_checked(merged.groups, before, [&] { return worker_.check(); }));
         }
         return push(merged);
     }
@@ -453,13 +537,13 @@ class GroupBy::GroupSource::Work : public MorselWork {
         return {};
     }
 
-    Result<void> push(const std::shared_ptr<Merged>& merged) {
-        const std::span<const std::byte* const> groups = merged->groups;
+    Result<void> push(const Merged& merged) {
+        const std::span<const std::byte* const> groups = merged.groups;
         const std::size_t vector_size = groups_.execution_.options().vector_size;
         for (std::size_t begin = 0; begin < groups.size() && stage_.wants_more(); begin += vector_size) {
             QUARRY_CHECK(worker_.check());
             const auto part = groups.subspan(begin, std::min(vector_size, groups.size() - begin));
-            QUARRY_TRY(chunk, groups_.chunk_of(part, merged));
+            QUARRY_TRY(chunk, groups_.chunk_of(part, source_.ordered_));
             QUARRY_CHECK(next_.push(std::move(chunk)));
         }
         return {};
@@ -470,7 +554,7 @@ class GroupBy::GroupSource::Work : public MorselWork {
     Worker& worker_;
     Sink& next_;
     const Stage& stage_;
-    Workspace space_;
+    Workspace& space_;
     std::vector<std::byte*> into_;
     std::vector<const std::byte*> from_;
 };
@@ -481,18 +565,18 @@ Result<std::unique_ptr<MorselWork>> GroupBy::GroupSource::open(Worker& worker, S
 }
 
 Result<DataChunk> GroupBy::chunk_of(std::span<const std::byte* const> groups,
-                                    const Vector::Owner& owner) const {
+                                    bool copies_texts) const {
     DataChunk chunk;
     chunk.size = groups.size();
     chunk.selection = SelectionVector::all(chunk.size);
     chunk.columns.reserve(keys_ + aggregators_.size());
     for (std::size_t key = 0; key < keys_; ++key)
-        chunk.columns.push_back(gather(layout_.field(key), groups, owner));
+        chunk.columns.push_back(gather(layout_.field(key), groups));
     // The error of the first group, and not of the first aggregator, so that the size of a
     // chunk does not decide which one it is.
     std::optional<Aggregator::GroupError> problem;
     for (const auto& aggregator : aggregators_) {
-        auto values = aggregator->finish(groups, owner);
+        auto values = aggregator->finish(groups);
         if (values) {
             chunk.columns.push_back(std::move(*values));
         } else if (!problem || values.error().group < problem->group) {
@@ -501,6 +585,10 @@ Result<DataChunk> GroupBy::chunk_of(std::span<const std::byte* const> groups,
     }
     if (problem)
         return std::unexpected(std::move(problem->error));
+    for (Vector& column : chunk.columns) {
+        if (copies_texts)
+            column.copy_texts();
+    }
     return chunk;
 }
 

@@ -419,7 +419,7 @@ class HashJoin::Prober {
             for (std::size_t index = 0; index < shape_.output.size(); ++index) {
                 const JoinShape::Place& place = shape_.output[index];
                 chunk.columns.push_back(place.right
-                                            ? gather(shape_.right_rows.field(place.index), part, nullptr)
+                                            ? gather(shape_.right_rows.field(place.index), part)
                                             : Vector::null(shape_.output_types[index]));
             }
             if (join_.sort_) {
@@ -527,7 +527,7 @@ class HashJoin::Prober {
     [[nodiscard]] Vector column_at(const DataChunk& chunk, const Pairs& pairs,
                                    const JoinShape::Place& place) const {
         // The right rows stay until the end of the pipeline, or whoever gets the chunk copies them.
-        return place.right ? gather(shape_.right_rows.field(place.index), pairs.right, nullptr)
+        return place.right ? gather(shape_.right_rows.field(place.index), pairs.right)
                            : chunk.columns[place.index].gather(pairs.left);
     }
     [[nodiscard]] static Vector right_places(std::span<const std::byte* const> rows) {
@@ -905,11 +905,11 @@ class HashJoin::SpilledSource : public Source {
             largest =
                 std::max(largest, right.spilled_cost() + join.table_cost(right.count()) + largest_part(left));
         }
-        plan_ = Workspace::plan(join.memory_, largest, join.execution_.workers_for(rows));
+        spaces_ = Workspace::for_workers(join.memory_, largest, join.execution_.workers_for(rows));
     }
 
     [[nodiscard]] std::uint64_t morsels() const override { return partitions_.size(); }
-    [[nodiscard]] std::size_t most_workers() const override { return plan_.workers; }
+    [[nodiscard]] std::size_t most_workers() const override { return spaces_.size(); }
     [[nodiscard]] Result<std::unique_ptr<MorselWork>> open(Worker& worker, Sink& next,
                                                            const Stage& stage) override;
 
@@ -927,14 +927,14 @@ class HashJoin::SpilledSource : public Source {
 
     HashJoin& join_;
     std::vector<std::size_t> partitions_;
-    Workspace::Plan plan_;
+    std::vector<std::unique_ptr<Workspace>> spaces_; // by the number of the worker
 };
 
 class HashJoin::SpilledSource::Work : public MorselWork {
   public:
     Work(const SpilledSource& source, const Worker& worker, Sink& next, const Stage& stage)
         : join_(source.join_), source_(source), worker_(worker), prober_(join_, worker, next, stage),
-          space_(join_.memory_, source.plan_.bytes) {}
+          space_(*source.spaces_[worker.number()]) {}
 
     Result<void> run(std::uint64_t morsel) override {
         const std::size_t index = source_.partitions_[static_cast<std::size_t>(morsel)];
@@ -1086,7 +1086,7 @@ class HashJoin::SpilledSource::Work : public MorselWork {
                 chunk.columns.resize(shape.left_width);
                 for (std::size_t field = 0; field < shape.left_columns.size(); ++field)
                     chunk.columns[shape.left_columns[field]] =
-                        gather(shape.left_rows.field(field), some, nullptr);
+                        gather(shape.left_rows.field(field), some);
                 std::vector<std::uint64_t> hashes(some.size());
                 std::vector<std::uint64_t> places(join_.sort_ ? some.size() : 0);
                 for (std::size_t index = 0; index < some.size(); ++index) {
@@ -1114,7 +1114,7 @@ class HashJoin::SpilledSource::Work : public MorselWork {
     const SpilledSource& source_;
     const Worker& worker_;
     Prober prober_;
-    Workspace space_;
+    Workspace& space_;
 };
 
 Result<std::unique_ptr<MorselWork>> HashJoin::SpilledSource::open(Worker& worker, Sink& next,

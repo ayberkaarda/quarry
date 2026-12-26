@@ -101,8 +101,7 @@ class SortStage : public Stage {
     template <class Each, class Flush>
     [[nodiscard]] Result<void> merge(std::span<const Run> runs, OperatorMemory& memory, Each each,
                                      Flush flush);
-    [[nodiscard]] DataChunk chunk_of(std::span<const std::byte* const> rows,
-                                     const Vector::Owner& owner) const;
+    [[nodiscard]] DataChunk chunk_of(std::span<const std::byte* const> rows) const;
 
     Execution& execution_;
     SortOrder order_;

@@ -43,9 +43,8 @@ class Aggregator {
         std::size_t group; // the first one with an error
         Error error;
     };
-    /// One value for each group. `owner` keeps the texts of the groups alive.
-    [[nodiscard]] virtual std::expected<Vector, GroupError> finish(std::span<const std::byte* const> groups,
-                                                                   const Vector::Owner& owner) const = 0;
+    /// One value for each group. Texts stay where they are.
+    [[nodiscard]] virtual std::expected<Vector, GroupError> finish(std::span<const std::byte* const> groups) const = 0;
 };
 
 /// `input` is the type of the argument. DISTINCT is the business of the caller.

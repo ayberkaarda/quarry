@@ -98,8 +98,8 @@ TEST_CASE("rows keep values and nulls, in memory and in a file") {
         std::vector<const std::byte*> all;
         now.for_each([&](const std::byte* row) { all.push_back(row); });
         REQUIRE(all.size() == chosen.size());
-        const Vector back = gather(layout.field(0), all, nullptr);
-        const Vector number = gather(layout.field(1), all, nullptr);
+        const Vector back = gather(layout.field(0), all);
+        const Vector number = gather(layout.field(1), all);
         for (std::size_t index = 0; index < all.size(); ++index) {
             const std::string& word = words[chosen[index]];
             REQUIRE(number.at<std::int32_t>(index) == static_cast<std::int32_t>(chosen[index]));
@@ -127,7 +127,7 @@ TEST_CASE("a missing row gives a null") {
     set<std::int32_t>(row, layout.field(0).offset, 7);
     set<std::uint8_t>(row, layout.field(0).valid, 1);
     const std::vector<const std::byte*> rows = {nullptr, row};
-    const Vector values = gather(layout.field(0), rows, nullptr);
+    const Vector values = gather(layout.field(0), rows);
     CHECK_FALSE(values.is_valid(0));
     CHECK(values.is_valid(1));
     CHECK(values.at<std::int32_t>(1) == 7);

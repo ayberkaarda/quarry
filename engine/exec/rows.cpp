@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <bit>
 #include <functional>
+#include <string>
 #include <type_traits>
 #include <utility>
 
@@ -225,20 +226,38 @@ Result<Rows::Spilled> Rows::write(storage::SpillFile& file) && {
             }
         });
     }
+    // Small blocks are written together, because every write costs as much as thousands of bytes.
+    std::string waiting;
+    const auto write_waiting = [&](std::vector<storage::SpillFile::Block>& places) -> Result<void> {
+        if (waiting.empty())
+            return {};
+        QUARRY_TRY_CONST(place, file.write(waiting));
+        places.push_back(place);
+        waiting.clear();
+        return {};
+    };
+    const auto write = [&](std::string_view bytes,
+                           std::vector<storage::SpillFile::Block>& places) -> Result<void> {
+        static constexpr std::size_t enough = std::size_t{64} * 1'024;
+        if (waiting.size() + bytes.size() > enough)
+            QUARRY_CHECK(write_waiting(places));
+        if (bytes.size() < enough) {
+            waiting += bytes;
+            return {};
+        }
+        QUARRY_TRY_CONST(place, file.write(bytes));
+        places.push_back(place);
+        return {};
+    };
     for (Block& block : blocks_) {
-        if (block.count == 0)
-            continue;
-        QUARRY_TRY_CONST(place, file.write({reinterpret_cast<const char*>(block.bytes()),
-                                            block.count * layout_->width()}));
-        result.rows.push_back(place);
+        QUARRY_CHECK(write({reinterpret_cast<const char*>(block.bytes()), block.count * layout_->width()},
+                           result.rows));
         block.memory.reset();
     }
-    for (const TextArena::Block& block : texts) {
-        if (block.used == 0)
-            continue;
-        QUARRY_TRY_CONST(place, file.write({block.bytes.get(), block.used}));
-        result.texts.push_back(place);
-    }
+    QUARRY_CHECK(write_waiting(result.rows));
+    for (const TextArena::Block& block : texts)
+        QUARRY_CHECK(write({block.bytes.get(), block.used}, result.texts));
+    QUARRY_CHECK(write_waiting(result.texts));
     blocks_.clear();
     texts_ = TextArena();
     claim_.clear();
@@ -285,8 +304,7 @@ Result<void> Rows::read(const Spilled& spilled) {
 
 // ---- values
 
-Vector gather(const RowLayout::Field& field, std::span<const std::byte* const> rows,
-              const Vector::Owner& owner) {
+Vector gather(const RowLayout::Field& field, std::span<const std::byte* const> rows) {
     Vector result = Vector::create(field.type, rows.size());
     bool any_null = false;
     dispatch(field.type.physical(), [&]<class T>() {
@@ -304,8 +322,6 @@ Vector gather(const RowLayout::Field& field, std::span<const std::byte* const> r
         for (std::size_t index = 0; index < rows.size(); ++index)
             validity[index] = rows[index] == nullptr ? 0 : get<std::uint8_t>(rows[index], field.valid);
     }
-    if (field.type.physical() == PhysicalType::text)
-        result.keep(owner);
     return result;
 }
 

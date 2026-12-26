@@ -45,15 +45,21 @@ Partitions::Partitions(const Execution& execution, OperatorMemory& memory, const
     : execution_(execution), memory_(memory), layout_(layout), bits_(bits), writers_(writers),
       partitions_(bits.partitions()) {}
 
-Result<storage::SpillFile*> Partitions::file() {
-    if (file_ == nullptr)
-        QUARRY_ASSIGN(file_, execution_.create_spill_file());
-    return file_.get();
+Result<storage::SpillFile*> Partitions::take_file() {
+    if (free_files_.empty()) {
+        free_files_.reserve(files_.size() + 1); // so that it can be given back in any case
+        QUARRY_TRY(file, execution_.create_spill_file());
+        files_.push_back(std::move(file));
+        return files_.back().get();
+    }
+    storage::SpillFile* const file = free_files_.back();
+    free_files_.pop_back();
+    return file;
 }
 
 Result<void> Partitions::write(std::unique_lock<std::mutex>& lock, std::size_t partition,
                                std::vector<Rows> rows) {
-    QUARRY_TRY_CONST(to, file());
+    QUARRY_TRY_CONST(to, take_file());
     ++writing_;
     lock.unlock();
     std::vector<Rows::Spilled> done;
@@ -71,6 +77,7 @@ Result<void> Partitions::write(std::unique_lock<std::mutex>& lock, std::size_t p
     rows.clear();
     lock.lock();
     --writing_;
+    free_files_.push_back(to);
     written_.notify_all();
     QUARRY_CHECK(std::move(problem));
     std::vector<Rows::Spilled>& all = partitions_[partition].spilled;
@@ -86,30 +93,67 @@ Result<void> Partitions::add(std::size_t partition, Rows rows) {
     std::vector<Rows> one;
     std::vector<Rows>& list = into.on_disk ? one : into.rows;
     list.push_back(std::move(rows));
-    return into.on_disk ? write(lock, partition, std::move(one)) : Result<void>();
+    if (into.on_disk)
+        return write(lock, partition, std::move(one));
+    return compact_ ? compact(lock, into) : Result<void>();
+}
+
+/// Only one worker does it for the same partition, and the others go on adding rows.
+Result<void> Partitions::compact(std::unique_lock<std::mutex>& lock, Partition& partition) {
+    if (partition.is_compacted_now)
+        return {};
+    const std::uint64_t before = partition.bytes();
+    if (before < std::max(partition.enough, compact_from_))
+        return {};
+    partition.is_compacted_now = true;
+    std::vector<Rows> rows = std::exchange(partition.rows, {});
+    lock.unlock();
+    Result<void> done = guarded([&] { return compact_(rows); });
+    lock.lock();
+    partition.is_compacted_now = false;
+    QUARRY_CHECK(std::move(done));
+    // Next time when there are twice as many, so that the work for a row stays small.
+    partition.enough = 2 * bytes_of(rows);
+    if (partition.on_disk)
+        return write(lock, static_cast<std::size_t>(&partition - partitions_.data()), std::move(rows));
+    partition.rows.insert(partition.rows.end(), std::make_move_iterator(rows.begin()),
+                          std::make_move_iterator(rows.end()));
+    return {};
 }
 
 Result<bool> Partitions::spill_one() {
     std::unique_lock lock(mutex_);
-    while (true) {
-        const auto largest = std::ranges::max_element(partitions_, {}, &Partition::bytes);
-        if (!largest->rows.empty()) {
-            largest->on_disk = true;
-            QUARRY_CHECK(write(lock, static_cast<std::size_t>(largest - partitions_.begin()),
-                               std::exchange(largest->rows, {})));
-            return true;
-        }
+    if (spilling_) {
+        // Somebody makes room now, which is perhaps enough for everybody.
+        written_.wait(lock, [this] { return !spilling_; });
+        return true;
+    }
+    const auto largest = std::ranges::max_element(partitions_, {}, &Partition::bytes);
+    if (largest->rows.empty()) {
         if (writing_ == 0)
             return false;
-        // Somebody else makes room now.
+        // The rows that others write now give their memory back.
         written_.wait(lock);
         return true;
     }
+    largest->on_disk = true;
+    spilling_ = true;
+    const auto done = guarded([&] {
+        return write(lock, static_cast<std::size_t>(largest - partitions_.begin()),
+                     std::exchange(largest->rows, {}));
+    });
+    spilling_ = false;
+    written_.notify_all();
+    QUARRY_CHECK(done);
+    return true;
 }
 
 std::uint64_t Partitions::spilled_bytes() const {
     const std::scoped_lock lock(mutex_);
-    return file_ == nullptr ? 0 : file_->size();
+    std::uint64_t bytes = 0;
+    for (const auto& file : files_)
+        bytes += file->size();
+    return bytes;
 }
 std::uint64_t Partitions::spilled_partitions() const {
     const std::scoped_lock lock(mutex_);

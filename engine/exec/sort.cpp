@@ -447,7 +447,7 @@ class SortStage::MemorySource : public Source {
                     merger.sink(top.at == top.end);
                 }
                 // The rows stay until the end of the pipeline.
-                QUARRY_CHECK(next_.push(sort.chunk_of(rows, nullptr)));
+                QUARRY_CHECK(next_.push(sort.chunk_of(rows)));
             }
             return {};
         }
@@ -575,23 +575,23 @@ class SortStage::FileSource : public Source {
                 QUARRY_CHECK(worker_.check());
                 if (rows.empty())
                     return {};
-                QUARRY_CHECK(next_.push(sort.chunk_of(rows, nullptr)));
+                QUARRY_CHECK(next_.push(sort.chunk_of(rows)));
                 rows.clear();
                 return {};
             };
-            QUARRY_CHECK(sort.merge(
+            if (left == 0)
+                return {};
+            // The rows go on before `merge` is at its end, because their blocks end with it.
+            return sort.merge(
                 sort.runs_, source_.space_.memory(),
                 [&](const std::byte* row) -> Result<bool> {
-                    if (left == 0)
-                        return false;
-                    --left;
                     rows.push_back(row);
-                    if (rows.size() == sort.execution_.options().vector_size)
+                    --left;
+                    if (left == 0 || rows.size() == sort.execution_.options().vector_size)
                         QUARRY_CHECK(flush());
-                    return stage_.wants_more();
+                    return left > 0 && stage_.wants_more();
                 },
-                flush));
-            return stage_.wants_more() ? flush() : Result<void>();
+                flush);
         }
 
       private:
@@ -738,14 +738,14 @@ Result<void> SortStage::merge_files() {
     }
 }
 
-DataChunk SortStage::chunk_of(std::span<const std::byte* const> rows, const Vector::Owner& owner) const {
+DataChunk SortStage::chunk_of(std::span<const std::byte* const> rows) const {
     DataChunk chunk;
     chunk.size = rows.size();
     chunk.selection = SelectionVector::all(chunk.size);
     const std::size_t columns = order_.layout().fields().size() - hidden_;
     chunk.columns.reserve(columns);
     for (std::size_t column = 0; column < columns; ++column)
-        chunk.columns.push_back(gather(order_.layout().field(column), rows, owner));
+        chunk.columns.push_back(gather(order_.layout().field(column), rows));
     return chunk;
 }
 

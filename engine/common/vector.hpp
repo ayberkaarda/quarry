@@ -126,6 +126,8 @@ class Vector {
     /// Keeps the memory alive that texts of this vector point to.
     void keep(Owner owner) { owners_.push_back(std::move(owner)); }
     void keep_texts_of(const Vector& other);
+    /// Texts get memory of their own. Not for a vector that is a view.
+    void copy_texts();
     /// The same values under another type with the same physical type.
     [[nodiscard]] Vector as(Type type) const;
     /// The same values with nulls, one byte for each value. Not for a constant.

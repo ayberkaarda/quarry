@@ -4,11 +4,13 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 /// The memory that joins, aggregates and sorts keep. They ask before they take it, so a
 /// limit is never passed. docs/internals/execution.md says what is not counted.
@@ -129,13 +131,10 @@ class Workspace {
     /// Gives it back, when nothing of it is in use any more.
     void release() { claim_.clear(); }
 
-    /// How many workers can have as much as the largest partition needs, and how much each gets.
-    struct Plan {
-        std::size_t workers = 1;
-        std::uint64_t bytes = 0;
-    };
-    [[nodiscard]] static Plan plan(const OperatorMemory& whole, std::uint64_t largest,
-                                   std::size_t most_workers);
+    /// One for each worker, as many as can have what the largest partition needs. If there is not even
+    /// enough for one, that one gets all that is left.
+    [[nodiscard]] static std::vector<std::unique_ptr<Workspace>>
+    for_workers(OperatorMemory& whole, std::uint64_t largest, std::size_t most_workers);
 
   private:
     OperatorMemory& whole_;

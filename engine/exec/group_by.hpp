@@ -36,9 +36,13 @@ class GroupBy {
     [[nodiscard]] OperatorMemory& memory() { return memory_; }
 
   private:
-    /// The keys and then the aggregates. `owner` keeps the groups alive.
+    [[nodiscard]] Result<void> compact(std::vector<Rows>& rows);
+    [[nodiscard]] Result<std::size_t> match(const std::vector<Rows>& rows, RowDirectory& directory,
+                                            std::vector<std::byte*>& all, std::vector<std::byte*>& into) const;
+    /// The keys and then the aggregates. If somebody sees the order of the groups, a LIMIT may
+    /// keep the chunk until the rows of the partition are gone. Then it needs its own texts.
     [[nodiscard]] Result<DataChunk> chunk_of(std::span<const std::byte* const> groups,
-                                             const Vector::Owner& owner) const;
+                                             bool copies_texts) const;
 
     Execution& execution_;
     std::size_t keys_;

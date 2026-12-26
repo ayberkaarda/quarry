@@ -57,6 +57,15 @@ void Vector::keep_texts_of(const Vector& other) {
         std::ranges::copy(other.owners_, std::back_inserter(owners_));
 }
 
+void Vector::copy_texts() {
+    if (type_.physical() != PhysicalType::text)
+        return;
+    auto arena = std::make_shared<TextArena>();
+    for (std::string_view& text : std::span(mutable_values<std::string_view>(), size_))
+        text = arena->add(text);
+    keep(std::move(arena));
+}
+
 Vector Vector::as(Type type) const {
     Vector result = *this;
     result.type_ = type;
