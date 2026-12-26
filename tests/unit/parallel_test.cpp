@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <random>
@@ -420,8 +421,8 @@ TEST_CASE("a large step asks for every part of its work") {
     // The numbers are between what the engine asks and what it would ask if a loop forgot it: matching
     // pairs, putting groups together, merging, and writing and reading each piece of a partition.
     const auto questions = [](std::uint64_t memory, std::string_view sql) {
-        const Database database = with_tables(
-            {.threads = 1, .memory_limit = memory, .spill_files = std::make_shared<TestFiles>()});
+        const Database database =
+            with_tables({.threads = 1, .memory_limit = memory, .spill_files = std::make_shared<TestFiles>()});
         Connection connection(database);
         const std::string query = "with many as (select a.n + 4000 * b.n + 40000 * c.n as n, 7 as k from "
                                   "numbers a, digits b, digits c) " +
@@ -479,6 +480,98 @@ TEST_CASE("a cancel from another thread stops a long query") {
     CHECK(text_of(connection.query("select 1")).starts_with("error"));
     cancel.reset();
     CHECK(text_of(connection.query("select 1")) == "1 rows\n1|\n");
+}
+
+// It depends on the machine and on what else runs there, so it is only run by name:
+// unit_tests "[clock]"
+TEST_CASE("how long a cancel takes", "[.clock]") {
+    const Folder folder("clock");
+    const Database database(Options{.threads = 8, .spill_folder = folder.file("")});
+    Database small(Options{.threads = 8, .memory_limit = 64'000'000, .spill_folder = folder.file("")});
+    const auto made = Connection(database).run(
+        "create table d as select 0 as n union all select 1 union all select 2 union all select 3 union all "
+        "select 4 union all select 5 union all select 6 union all select 7 union all select 8 union all "
+        "select 9; create table big as select x.n + 1000 * y.n as n, x.n % 7 as g, 7 as k, "
+        "'text number ' || cast((x.n + 1000 * y.n) * cast(7919 as bigint) % 6000011 as varchar) as s from "
+        "(select a.n + 10 * b.n + 100 * c.n as n from d a, d b, d c) x, "
+        "(select a.n + 10 * b.n + 100 * c.n + 1000 * e.n as n from d a, d b, d c, d e where e.n < 6) y",
+        [](const QueryResult&) {});
+    INFO((made ? "" : made.error().message));
+    REQUIRE(made);
+    for (const TablePtr& table : database.catalogue().tables())
+        REQUIRE(small.create(table));
+    std::string csv = "n,s\n";
+    for (int row = 0; row < 6'000'000; ++row)
+        csv += std::to_string(row) + ",\"text, " + std::to_string(row % 1000) + "\"\n";
+    std::ofstream(folder.file("big.csv"), std::ios::binary) << csv;
+    std::string joins = "select count(*) from ";
+    std::string keys = " where ";
+    for (int table = 0; table < 12; ++table) {
+        joins += (table == 0 ? "d t" : ", d t") + std::to_string(table);
+        for (int other = 0; other < table; ++other)
+            keys += (table == 1 ? "t" : " and t") + std::to_string(table) + ".n = t" + std::to_string(other) +
+                    ".n";
+    }
+    const std::vector<std::pair<std::string, std::string>> steps = {
+        {"filter", "select count(*) from big where s like '%99%7%1%'"},
+        {"join", "select count(*) from big a join big b on a.n = b.n"},
+        {"join with one key", "select count(*) from big a join big b on a.k = b.k"},
+        {"join without a key", "select count(*) from big a, big b where a.n + b.n < 0"},
+        {"full join", "select count(*) from big a full join big b on a.n = b.n + 3000000"},
+        {"group by", "select count(*) from (select s, count(*) as c, min(n) as m from big group by s) x"},
+        {"distinct", "select g, count(distinct s) from big group by g"},
+        {"order by", "select count(*) from (select n, s from big order by s, n limit 5999999) x"},
+        {"order by with a limit", "select n, s from big order by s, n limit 100"},
+        {"copy", "copy loaded from '" + folder.file("big.csv") + "' (header, delimiter ',')"},
+        {"create table", "create table other as select n, s from big"},
+        {"order of joins", joins + keys},
+    };
+    std::mt19937_64 random(13); // NOLINT(*-msc51-cpp)
+    using Clock = std::chrono::steady_clock;
+    using Milliseconds = std::chrono::duration<double, std::milli>;
+    for (const Database* const where : {&database, &std::as_const(small)}) {
+        for (const auto& [name, sql] : steps) {
+            double worst = 0;
+            int stopped = 0;
+            double usual = 0;
+            for (int round = 0; round < 21; ++round) {
+                Connection connection(*where);
+                const auto ignore = [](const QueryResult&) {};
+                REQUIRE(connection.run("drop table if exists other; drop table if exists loaded; "
+                                       "create table loaded (n integer, s varchar)",
+                                       ignore));
+                const CancelToken cancel;
+                connection.set_cancel_token(cancel);
+                // The first round finds out how long it takes, but not more than two seconds.
+                const double wait =
+                    round == 0 ? 2'000 : usual * static_cast<double>(random() % 1'000) / 1'000;
+                std::atomic<bool> over = false;
+                Clock::time_point pressed;
+                std::thread other([&] {
+                    const auto until = Clock::now() + Milliseconds(wait);
+                    while (Clock::now() < until && !over)
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    pressed = Clock::now();
+                    cancel.cancel();
+                });
+                const auto begin = Clock::now();
+                const auto done = connection.run(sql, ignore);
+                const auto end = Clock::now();
+                over = true;
+                other.join();
+                if (round == 0) {
+                    usual = std::min(Milliseconds(end - begin).count(), 2'000.0);
+                } else if (!done) {
+                    ++stopped;
+                    worst = std::max(worst, Milliseconds(end - pressed).count());
+                }
+            }
+            WARN((where == &small ? "with 64 MB, " : "")
+                 << name << ": " << usual << " ms, stopped " << stopped << " times, at most after " << worst
+                 << " ms");
+            CHECK(worst <= 100);
+        }
+    }
 }
 
 TEST_CASE("nothing is left in the folder for files") {
