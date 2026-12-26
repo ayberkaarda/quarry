@@ -27,6 +27,7 @@ add_library(quarry_engine STATIC
   opt/estimate.cpp
   opt/failure.cpp
   opt/join_graph.cpp
+  opt/join_order.cpp
   opt/rewrite.cpp
   sql/lexer.cpp
   sql/parser.cpp
