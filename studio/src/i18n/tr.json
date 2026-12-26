@@ -1,0 +1,6 @@
+{
+  "engine.loading": "Motor yükleniyor",
+  "engine.ready": "Motor {version} bu tarayıcıda çalışıyor. Hiçbir yere veri gönderilmez.",
+  "engine.failed": "Motor yüklenemedi. Yeniden denemek için sayfayı yenileyin.",
+  "language": "Dil"
+}

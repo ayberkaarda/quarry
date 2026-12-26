@@ -1,0 +1,8 @@
+BasedOnStyle: LLVM
+ColumnLimit: 110
+IndentWidth: 4
+AccessModifierOffset: -2
+PointerAlignment: Left
+AllowShortFunctionsOnASingleLine: All
+AlwaysBreakTemplateDeclarations: Yes
+IncludeBlocks: Preserve

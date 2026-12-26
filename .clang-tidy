@@ -1,0 +1,19 @@
+# Checks that find mistakes. Style is the job of clang-format.
+Checks: >
+  -*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  cert-err34-c,
+  clang-analyzer-*,
+  concurrency-*,
+  misc-const-correctness,
+  misc-unused-parameters,
+  modernize-use-nullptr,
+  modernize-use-override,
+  performance-*,
+  readability-container-size-empty,
+  readability-else-after-return
+WarningsAsErrors: "*"
+HeaderFilterRegex: "(engine|cli|wasm|tests)/"
+CheckOptions:
+  misc-const-correctness.WarnPointersAsPointers: false
