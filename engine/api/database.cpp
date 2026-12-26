@@ -37,7 +37,7 @@ struct Runner {
     [[nodiscard]] WorkOptions work() const { return {&database.workers(), cancel}; }
 
     [[nodiscard]] opt::Settings settings(bool explain) const {
-        return {database.options().rules, database.options().statistics, join_orders, explain};
+        return {database.options().rules, database.options().statistics, join_orders, explain, cancel};
     }
 
     [[nodiscard]] Result<opt::Optimised> plan_of(const sql::Query& query, bool explain) const {
@@ -78,7 +78,7 @@ struct Runner {
         exec::CollectStage stage(exec::types_of(plan->columns), most);
         exec::QueryTrace trace;
         QUARRY_CHECK(run_plan(*plan, stage, steps == nullptr ? nullptr : &trace));
-        QUARRY_CHECK(stage.finish(&database.workers()));
+        QUARRY_CHECK(stage.finish(work()));
         if (steps != nullptr)
             *steps = steps_of(optimised, trace.steps);
         return storage::Table{"", std::move(columns), stage.columns(), stage.rows(), nullptr, nullptr};

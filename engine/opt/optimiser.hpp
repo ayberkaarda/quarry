@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/common/cancel.hpp"
 #include "engine/opt/estimate.hpp"
 #include "engine/opt/join_order.hpp"
 
@@ -44,6 +45,7 @@ struct Settings {
     std::vector<std::string> join_orders{};
     /// Write down every decision.
     bool explain = false;
+    CancelToken cancel{};
 };
 
 /// Orders of the joins that the decision log lists for each group of joins.

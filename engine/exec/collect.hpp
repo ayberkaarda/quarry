@@ -21,7 +21,7 @@ class CollectStage : public Stage {
 
     [[nodiscard]] Result<SinkPtr> open(Worker& worker) override;
     /// After the last pipeline: puts the rows of all workers together.
-    [[nodiscard]] Result<void> finish(Workers* workers);
+    [[nodiscard]] Result<void> finish(const WorkOptions& work);
 
     [[nodiscard]] std::size_t rows() const { return rows_.load(std::memory_order_relaxed); }
     [[nodiscard]] const std::vector<std::shared_ptr<const Column>>& columns() const { return columns_; }

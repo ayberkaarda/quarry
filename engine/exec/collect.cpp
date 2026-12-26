@@ -47,18 +47,20 @@ class CollectStage::CollectSink : public Sink {
 
 Result<SinkPtr> CollectStage::open(Worker& worker) { return std::make_unique<CollectSink>(*this, worker); }
 
-Result<void> CollectStage::finish(Workers* workers) {
+Result<void> CollectStage::finish(const WorkOptions& work) {
     std::ranges::sort(parts_, {}, &Part::morsel);
     columns_.resize(types_.size());
-    return run_tasks(workers, types_.size(), [this](std::size_t index) -> Result<void> {
+    return run_tasks(work.workers, types_.size(), [&](std::size_t index) -> Result<void> {
         if (parts_.size() == 1) {
             columns_[index] = std::make_shared<Column>(std::move(parts_[0].columns[index]));
             return {};
         }
         const auto column = std::make_shared<Column>(types_[index]);
         column->reserve(rows());
-        for (Part& part : parts_)
+        for (Part& part : parts_) {
+            QUARRY_CHECK(work.check());
             column->append(std::move(part.columns[index]));
+        }
         columns_[index] = column;
         return {};
     });
