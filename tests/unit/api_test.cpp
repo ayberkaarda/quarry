@@ -150,6 +150,7 @@ TEST_CASE("the deepest plans run", "[api]") {
     while (connection.query("select * from " + nested(deepest + 1, before, after) + " as x"))
         ++deepest;
     CHECK(deepest >= 40);
+    CHECK(connection.query("explain analyze select * from " + nested(deepest, before, after) + " as x"));
     CHECK(connection.query("select * from " + nested(deepest + 1, before, after) + " as x").error().code ==
           ErrorCode::limit);
 

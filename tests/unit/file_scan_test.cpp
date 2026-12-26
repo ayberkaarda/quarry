@@ -282,3 +282,23 @@ TEST_CASE("a damaged segment stops only the queries that need it") {
           "error: the checksum is wrong: table t, column id, row group 1 of music.qry");
     CHECK(answer(database, "SELECT count(a) FROM t").ends_with("|\n"));
 }
+
+TEST_CASE("the deepest conditions run over a file") {
+    Random random(3);
+    const Database file = with(stored(*random_table(random, 50)));
+    const auto repeat = [](std::string_view text, int count) {
+        std::string result;
+        for (int index = 0; index < count; ++index)
+            result += text;
+        return result;
+    };
+    const std::string query = "EXPLAIN ANALYZE SELECT id FROM t WHERE ";
+    for (const std::string& conditions :
+         {"id = 1" + repeat(" OR id = 1", 490), "id = 1" + repeat(" AND id = 1", 490),
+          "id = 1" + repeat(" OR (id = 1 AND a = 1)", 200), "f" + repeat(" IS NULL", 490),
+          repeat("NOT ", 90) + "f", "id + 1" + repeat(" + 1", 480) + " > 3"}) {
+        const auto result = Connection(file).query(query + conditions);
+        INFO((result ? "" : result.error().message));
+        CHECK(result);
+    }
+}
