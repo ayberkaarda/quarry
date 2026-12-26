@@ -15,6 +15,7 @@ enum class ErrorCode : std::uint8_t {
     overflow,    // a number does not fit its type
     conversion,  // a text is no number, date or boolean
     division,    // division by zero
+    cardinality, // a subquery that is used as a value gave more than one row
     limit,       // a fixed limit of the engine was reached
     memory,      // the memory budget is used up and spilling cannot help
     cancelled,

@@ -3,6 +3,7 @@
 #include "engine/common/column.hpp"
 #include "engine/common/error.hpp"
 #include "engine/common/types.hpp"
+#include "engine/opt/rewrite.hpp"
 #include "engine/storage/catalogue.hpp"
 #include "engine/storage/csv.hpp"
 
@@ -22,6 +23,8 @@ struct Options {
     std::size_t vector_size = default_vector_size;
     /// A query with more rows is stopped with an error.
     std::size_t max_result_rows = 1'000'000;
+    /// What may be changed in a plan to make it faster. It never changes a result.
+    opt::Rules rules{};
 };
 
 /// The rows of a query, handed out in chunks.

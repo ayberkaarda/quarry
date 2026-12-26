@@ -3,12 +3,16 @@
 #include "engine/common/values.hpp"
 #include "engine/common/vector.hpp"
 
+#include <cstdint>
 #include <memory>
 #include <span>
 #include <variant>
 #include <vector>
 
 namespace quarry {
+
+/// In a list of rows: none, which gives a null.
+inline constexpr std::uint32_t no_row = UINT32_MAX;
 
 /// A column that grows. It owns its texts.
 class Column {
@@ -46,6 +50,9 @@ class Column {
     /// The rows in the given order. Texts stay where they are.
     [[nodiscard]] static Vector gather(const std::shared_ptr<const Column>& column,
                                        std::span<const std::uint32_t> rows);
+    /// The same for a list that can have `no_row` in it.
+    [[nodiscard]] static Vector gather_or_null(const std::shared_ptr<const Column>& column,
+                                               std::span<const std::uint32_t> rows);
 
   private:
     using Values =
@@ -57,6 +64,24 @@ class Column {
     Values values_;
     std::vector<std::uint8_t> validity_; // empty while there is no null
     std::shared_ptr<TextArena> texts_ = std::make_shared<TextArena>();
+};
+
+/// Rows that a step keeps. Columns and the number of rows only grow together, so
+/// the number holds for every column. There can be rows without any column.
+class RowStore {
+  public:
+    explicit RowStore(const std::vector<Type>& types);
+
+    /// Adds the selected rows. The chunk has one vector for each type.
+    void append(const DataChunk& chunk);
+
+    [[nodiscard]] std::size_t rows() const { return rows_; }
+    [[nodiscard]] const std::vector<std::shared_ptr<const Column>>& columns() const { return shared_; }
+
+  private:
+    std::vector<std::shared_ptr<Column>> columns_;
+    std::vector<std::shared_ptr<const Column>> shared_; // the same, for readers
+    std::size_t rows_ = 0;
 };
 
 } // namespace quarry

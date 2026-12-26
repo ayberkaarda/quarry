@@ -689,16 +689,17 @@ Result<Vector> choose(const Expression& expression, const DataChunk& chunk,
         QUARRY_ASSIGN(operand, evaluate(expression.arguments[next++], chunk, selection));
     }
     for (; next + 1 < expression.arguments.size() && !rest.empty(); next += 2) {
-        QUARRY_TRY(condition, evaluate(expression.arguments[next], chunk, rest));
-        const SelectionVector chosen = rest.where([&](std::size_t row) {
-            if (!condition.is_valid(row))
-                return false;
-            if (!operand)
-                return condition.at<std::uint8_t>(row) != 0;
-            return operand->is_valid(row) && dispatch(operand->type().physical(), [&]<class T>() {
-                       return equal<T>(operand->at<T>(row), condition.at<T>(row));
-                   });
-        });
+        SelectionVector chosen = rest;
+        if (operand) {
+            QUARRY_TRY_CONST(value, evaluate(expression.arguments[next], chunk, rest));
+            chosen = rest.where([&](std::size_t row) {
+                return value.is_valid(row) && operand->is_valid(row) &&
+                       dispatch(operand->type().physical(),
+                                [&]<class T>() { return equal<T>(operand->at<T>(row), value.at<T>(row)); });
+            });
+        } else {
+            QUARRY_ASSIGN(chosen, select_rows(expression.arguments[next], chunk, rest));
+        }
         if (chosen.empty())
             continue;
         QUARRY_TRY_CONST(value, evaluate(expression.arguments[next + 1], chunk, chosen));

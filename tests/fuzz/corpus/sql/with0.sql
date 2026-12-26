@@ -1,0 +1,16 @@
+with w as (select a from t where a > 1) select * from w;
+with w (n, m) as (select a, s from t) select m, n from w order by m;
+with w (n) as (select a, s from t) select s, n from w order by s;
+with w as (select a from t), v as (select a + 1 as b from w) select a, b from w, v where a = b;
+with w as (select a from t) select x.a, y.a from w as x left join w as y on x.a = y.a + 1 order by 1;
+with w as (select a from t) select (select max(a) from w), count(*) from w;
+with t as (select a + 10 as a from t) select a from t order by a;
+with w as (select 1 as a) select * from (with w as (select 2 as a) select a from w) as d, w;
+with w as (select 1 as a) select a from w union all select a + 1 from w;
+select a from t where a in (with w as (select 2 as b) select b from w);
+with a as (select 1 as x), b as (select x + 1 as x from a), c as (select x + 1 as x from b) select a.x, b.x, c.x from a, b, c;
+with w as (select 1 as a), W as (select 2 as a) select 1;
+with v as (select * from w), w as (select 1 as a) select * from v;
+with w as (select * from w) select * from w;
+with w (x, y) as (select a from t) select 1 from w;
+with a as (select 1 as x), b as (select l.x from a as l, a as r), c as (select l.x from b as l, b as r), d as (select l.x from c as l, c as r), e as (select l.x from d as l, d as r), f as (select l.x from e as l, e as r), g as (select l.x from f as l, f as r), h as (select l.x from g as l, g as r) select count(*) from h;

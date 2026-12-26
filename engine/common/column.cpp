@@ -77,4 +77,35 @@ Vector Column::gather(const std::shared_ptr<const Column>& column, std::span<con
     return result;
 }
 
+Vector Column::gather_or_null(const std::shared_ptr<const Column>& column,
+                              std::span<const std::uint32_t> rows) {
+    Vector result = Vector::create(column->type_, rows.size());
+    std::uint8_t* const validity = result.mutable_validity();
+    dispatch(column->type_.physical(), [&]<class T>() {
+        T* const to = result.mutable_values<T>();
+        for (std::size_t index = 0; index < rows.size(); ++index) {
+            if (rows[index] == no_row || !column->is_valid(rows[index])) {
+                validity[index] = 0;
+            } else {
+                to[index] = column->values<T>()[rows[index]];
+            }
+        }
+    });
+    result.keep(column);
+    return result;
+}
+
+RowStore::RowStore(const std::vector<Type>& types) {
+    columns_.reserve(types.size());
+    for (const Type& type : types)
+        columns_.push_back(std::make_shared<Column>(type));
+    shared_.assign(columns_.begin(), columns_.end());
+}
+
+void RowStore::append(const DataChunk& chunk) {
+    for (std::size_t index = 0; index < columns_.size(); ++index)
+        columns_[index]->append(chunk.columns[index], chunk.selection);
+    rows_ += chunk.selection.count();
+}
+
 } // namespace quarry

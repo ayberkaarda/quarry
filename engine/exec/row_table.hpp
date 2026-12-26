@@ -22,7 +22,14 @@ class RowTable {
     void find_or_add(const std::vector<Vector>& keys, const SelectionVector& selection,
                      std::vector<std::uint32_t>& numbers, std::vector<std::uint32_t>* added = nullptr);
 
+    /// The same without adding: a row that is not there gets `no_row`.
+    void find(const std::vector<Vector>& keys, const SelectionVector& selection,
+              std::vector<std::uint32_t>& numbers) const;
+
   private:
+    /// The place of a row, or the free one where it belongs.
+    [[nodiscard]] std::size_t slot_of(std::uint64_t hash, const std::vector<Vector>& keys,
+                                      std::size_t row) const;
     [[nodiscard]] bool same(std::size_t number, const std::vector<Vector>& keys, std::size_t row) const;
     void grow();
 

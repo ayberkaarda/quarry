@@ -5,7 +5,10 @@
 
 namespace quarry::exec {
 
-/// Takes the chunks of the step before it.
+/// Takes the chunks of the step before it. Every sink says for itself whether it
+/// still wants rows. That a step gives no more rows never says why: its input may
+/// be at an end, or a LIMIT inside of it may be full. So whoever has rows left, for
+/// example at the end of a full join, asks the sink that would get them.
 class Sink {
   public:
     Sink() = default;
@@ -15,8 +18,11 @@ class Sink {
     Sink& operator=(Sink&&) = delete;
     virtual ~Sink() = default;
 
-    /// Returns whether more chunks are wanted. The chunk may have no rows left.
-    [[nodiscard]] virtual Result<bool> push(DataChunk chunk) = 0;
+    /// The chunk may have no rows left.
+    [[nodiscard]] virtual Result<void> push(DataChunk chunk) = 0;
+    /// False if no further row can change the result, here and in all steps after this.
+    /// A step that only passes rows on asks the next one.
+    [[nodiscard]] virtual bool wants_more() const = 0;
 };
 
 struct ExecuteOptions {
@@ -24,8 +30,13 @@ struct ExecuteOptions {
     std::size_t vector_size = default_vector_size;
 };
 
-/// Runs a plan and pushes its rows into `sink`. Returns whether the sink still
-/// wanted more.
-[[nodiscard]] Result<bool> execute(const bind::Plan& plan, const ExecuteOptions& options, Sink& sink);
+[[nodiscard]] std::vector<Type> types_of(const std::vector<bind::PlanColumn>& columns);
+
+/// Fails if a step cannot keep this many rows.
+[[nodiscard]] Result<void> check_rows(std::size_t rows);
+
+/// Runs a plan after `place_columns` and pushes its rows into `sink`, until
+/// it wants no more.
+[[nodiscard]] Result<void> execute(const bind::Plan& plan, const ExecuteOptions& options, Sink& sink);
 
 } // namespace quarry::exec

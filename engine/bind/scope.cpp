@@ -1,4 +1,4 @@
-#include "engine/bind/scope.hpp"
+#include "engine/bind/query_binder.hpp"
 
 #include "engine/common/text.hpp"
 #include "engine/sql/parser.hpp"
@@ -20,25 +20,6 @@ struct Overloaded : Functions... {
     using Functions::operator()...;
 };
 
-Expression make(Operation operation, Type type, SourceRange where, std::vector<Expression> arguments) {
-    Expression result;
-    result.operation = operation;
-    result.type = type;
-    result.where = where;
-    result.arguments = std::move(arguments);
-    return result;
-}
-Expression make(Operation operation, Type type, SourceRange where, Expression argument) {
-    Expression result = make(operation, type, where, std::vector<Expression>());
-    result.arguments.push_back(std::move(argument));
-    return result;
-}
-Expression make(Operation operation, Type type, SourceRange where, Expression left, Expression right) {
-    Expression result = make(operation, type, where, std::move(left));
-    result.arguments.push_back(std::move(right));
-    return result;
-}
-
 constexpr Type boolean{TypeId::boolean};
 constexpr Type integer{TypeId::integer};
 constexpr Type bigint{TypeId::bigint};
@@ -47,33 +28,6 @@ constexpr Type varchar{TypeId::varchar};
 
 bool is_text_constant(const Expression& expression) {
     return expression.operation == Operation::constant && expression.type.is(TypeId::varchar);
-}
-
-/// Gives the expressions their common type. A constant text becomes whatever the
-/// others are, so that a date can be compared with '2026-12-31'.
-Result<Type> unify(std::span<Expression> expressions, std::string_view purpose) {
-    Type type;
-    bool any_text = false;
-    for (const Expression& expression : expressions) {
-        if (is_text_constant(expression)) {
-            any_text = true;
-            continue;
-        }
-        const auto common = common_type(type, expression.type);
-        if (!common) {
-            return fail(ErrorCode::binding,
-                        std::format("{} and {} {}", type.to_string(), expression.type.to_string(), purpose),
-                        "use CAST to give both the same type", expression.where);
-        }
-        type = *common;
-    }
-    if (any_text && type.is(TypeId::null))
-        type = varchar;
-    for (Expression& expression : expressions) {
-        const SourceRange where = expression.where;
-        QUARRY_ASSIGN(expression, cast(std::move(expression), type, where));
-    }
-    return type;
 }
 
 Result<Expression> expect(Expression expression, TypeId id, std::string_view what) {
@@ -226,8 +180,8 @@ Result<Expression> arithmetic(sql::BinaryOperator op, Expression left, Expressio
     const bool product = operation == Operation::multiply;
     const int scale = product ? x.scale + y.scale : std::max(x.scale, y.scale);
     int width = product ? x.width + y.width : std::max(x.width - x.scale, y.width - y.scale) + scale + 1;
-    // Stays in 64 bits if both sides do. Every result is checked against its width.
-    if (width > max_short_decimal_width && widest <= max_short_decimal_width &&
+    // A product stays in 64 bits if both sides do. Every result is checked against its width.
+    if (product && width > max_short_decimal_width && widest <= max_short_decimal_width &&
         scale < max_short_decimal_width) {
         width = max_short_decimal_width;
     }
@@ -244,30 +198,86 @@ Result<Expression> arithmetic(sql::BinaryOperator op, Expression left, Expressio
 
 } // namespace
 
-Result<Expression> Scope::find(const sql::ColumnName& name, SourceRange where) const {
-    const auto here = [&](const Entry& entry) {
-        return !name.table || same_name(entry.table, name.table->text);
-    };
+Expression make(Operation operation, Type type, SourceRange where, std::vector<Expression> arguments) {
+    Expression result;
+    result.operation = operation;
+    result.type = type;
+    result.where = where;
+    result.arguments = std::move(arguments);
+    return result;
+}
+Expression make(Operation operation, Type type, SourceRange where, Expression argument) {
+    Expression result = make(operation, type, where, std::vector<Expression>());
+    result.arguments.push_back(std::move(argument));
+    return result;
+}
+Expression make(Operation operation, Type type, SourceRange where, Expression left, Expression right) {
+    Expression result = make(operation, type, where, std::move(left));
+    result.arguments.push_back(std::move(right));
+    return result;
+}
+
+Result<Type> unify(std::span<Expression> expressions, std::string_view purpose) {
+    Type type;
+    bool any_text = false;
+    for (const Expression& expression : expressions) {
+        if (is_text_constant(expression)) {
+            any_text = true;
+            continue;
+        }
+        const auto common = common_type(type, expression.type);
+        if (!common) {
+            return fail(ErrorCode::binding,
+                        std::format("{} and {} {}", type.to_string(), expression.type.to_string(), purpose),
+                        "use CAST to give both the same type", expression.where);
+        }
+        type = *common;
+    }
+    if (any_text && type.is(TypeId::null))
+        type = varchar;
+    for (Expression& expression : expressions) {
+        const SourceRange where = expression.where;
+        QUARRY_ASSIGN(expression, cast(std::move(expression), type, where));
+    }
+    return type;
+}
+
+Result<std::optional<Expression>> Scope::find(const sql::ColumnName& name, SourceRange where) const {
     std::optional<std::size_t> found;
     for (std::size_t index = 0; index < columns.size(); ++index) {
-        if (!here(columns[index]) || !same_name(columns[index].name, name.column.text))
+        const Entry& entry = columns[index];
+        if (name.table ? !same_name(entry.table, name.table->text) : entry.only_qualified)
+            continue;
+        if (!same_name(entry.name, name.column.text))
             continue;
         if (found) {
+            const std::string& first = columns[*found].table;
             return fail(ErrorCode::binding, std::format("{} can mean more than one column", name.column.text),
-                        "give the columns different names", where);
+                        first.empty() || same_name(first, entry.table)
+                            ? "give the columns different names"
+                            : std::format("write {}.{} or {}.{}", first, name.column.text, entry.table,
+                                          name.column.text),
+                        where);
         }
         found = index;
     }
-    if (found)
-        return make_column(*found, columns[*found].type, where);
+    if (!found)
+        return std::nullopt;
+    return make_column(columns[*found].id, columns[*found].type, where);
+}
 
+bool Scope::has_table(std::string_view name) const {
+    return std::ranges::any_of(columns, [&](const Entry& entry) { return same_name(entry.table, name); });
+}
+
+std::unexpected<Error> Scope::missing(const sql::ColumnName& name, SourceRange where) const {
     if (columns.empty()) {
         return fail(ErrorCode::binding,
                     std::format("there is no column {}, because there is no FROM", name.column.text),
                     "texts are written in single quotes", where);
     }
     std::vector<std::string_view> candidates;
-    if (name.table && std::ranges::none_of(columns, here)) {
+    if (name.table && !has_table(name.table->text)) {
         for (const Entry& entry : columns)
             candidates.push_back(entry.table);
         const std::string_view close = closest_name(name.table->text, candidates);
@@ -294,10 +304,9 @@ Result<Expression> Scope::find(const sql::ColumnName& name, SourceRange where) c
 }
 
 Result<Expression> ExpressionBinder::bind(const sql::Expression& expression) {
-    ++above;
-    auto result = bind_node(expression);
-    --above;
-    return result;
+    const QueryBinder::Level level(queries, 1);
+    QUARRY_CHECK(queries.check_level(expression.where));
+    return bind_node(expression);
 }
 
 Result<Expression> ExpressionBinder::bind_node(const sql::Expression& expression) {
@@ -351,9 +360,9 @@ Result<Expression> ExpressionBinder::bind_node(const sql::Expression& expression
                     return result;
                 return make(Operation::logical_not, boolean, where, std::move(result));
             },
-            [&](const sql::InQuery&) -> Result<Expression> { return unsupported("IN with a subquery is"); },
-            [&](const sql::Exists&) -> Result<Expression> { return unsupported("EXISTS is"); },
-            [&](const sql::ScalarQuery&) -> Result<Expression> { return unsupported("a subquery is"); },
+            [&](const sql::InQuery& /*node*/) -> Result<Expression> { return subquery(expression); },
+            [&](const sql::Exists& /*node*/) -> Result<Expression> { return subquery(expression); },
+            [&](const sql::ScalarQuery& /*node*/) -> Result<Expression> { return subquery(expression); },
             [&](const sql::Like& node) -> Result<Expression> {
                 QUARRY_TRY(operand, bind(*node.operand));
                 QUARRY_TRY(pattern, bind(*node.pattern));
@@ -389,29 +398,52 @@ Result<Expression> ExpressionBinder::bind_node(const sql::Expression& expression
         expression.node);
 }
 
-Result<Expression> ExpressionBinder::bind_condition(const sql::Expression& expression) {
+Result<Expression> ExpressionBinder::bind_condition(const sql::Expression& expression,
+                                                    std::string_view what) {
     QUARRY_TRY(result, bind(expression));
-    return expect(std::move(result), TypeId::boolean, clause);
+    return expect(std::move(result), TypeId::boolean, what);
+}
+
+Result<Expression> ExpressionBinder::subquery(const sql::Expression& expression) {
+    const std::pair key(&expression, inside_aggregate);
+    if (known_subqueries != nullptr) {
+        if (const auto found = known_subqueries->find(key); found != known_subqueries->end()) {
+            ++*found->second.uses;
+            return found->second.value;
+        }
+    }
+    QUARRY_TRY(value, queries.subquery(expression, *this));
+    // What is computed after the join becomes a part of the expression around the subquery.
+    QUARRY_CHECK(queries.check_level(expression.where, depth_of(value, sql::max_depth)));
+    if (known_subqueries != nullptr && !subqueries.empty())
+        known_subqueries->emplace(key, KnownSubquery{value, subqueries.back().uses});
+    return value;
 }
 
 Result<Expression> ExpressionBinder::column(const sql::ColumnName& node, SourceRange where) {
-    auto found = scope.find(node, where);
-    if (found || node.table || aliases == nullptr)
-        return found;
-    for (const sql::SelectItem& item : *aliases) {
-        if (!item.alias || !same_name(item.alias->text, node.column.text))
-            continue;
-        // The expression behind the name cannot use such names itself.
-        if (above + item.expression->depth > sql::max_depth) {
-            return fail(ErrorCode::limit,
-                        std::format("with the expression behind {}, there are more than {} levels",
-                                    node.column.text, sql::max_depth),
-                        {}, where);
+    QUARRY_TRY(found, scope.find(node, where));
+    if (found)
+        return std::move(*found);
+    if (!node.table && aliases != nullptr) {
+        for (const sql::SelectItem& item : *aliases) {
+            if (!item.alias || !same_name(item.alias->text, node.column.text))
+                continue;
+            // The expression behind the name cannot use such names itself.
+            ExpressionBinder inner = *this;
+            inner.aliases = nullptr;
+            return inner.bind(*item.expression);
         }
-        ExpressionBinder inner{scope, clause, aggregates, nullptr, inside_aggregate, above};
-        return inner.bind(*item.expression);
     }
-    return found;
+    // A table hides the one with the same name in the query around.
+    const bool hidden = node.table && scope.has_table(node.table->text);
+    for (const Scope* outer = scope.outer; outer != nullptr && !hidden; outer = outer->outer) {
+        QUARRY_ASSIGN(found, outer->find(node, where));
+        if (found)
+            return std::move(*found);
+        if (node.table && outer->has_table(node.table->text))
+            return outer->missing(node, where);
+    }
+    return scope.missing(node, where);
 }
 
 Result<Expression> ExpressionBinder::unary(const sql::Unary& node, SourceRange where) {
@@ -597,12 +629,15 @@ Result<Expression> ExpressionBinder::aggregate(AggregateFunction function, const
         return fail(ErrorCode::binding, std::format("{} cannot be used in {}", name, clause),
                     clause == "WHERE" ? "conditions on groups belong into HAVING" : "", where);
     }
-    AggregateCall result{function, std::nullopt, node.distinct, bigint, where, 0};
+    AggregateCall result{function, std::nullopt, node.distinct, bigint, where, 0, 0};
     if (node.star) {
         result.function = AggregateFunction::count_rows;
     } else {
-        ExpressionBinder inner{scope, clause, aggregates, aliases, true, above};
-        QUARRY_TRY(argument, inner.bind(*node.arguments[0]));
+        ExpressionBinder arguments{
+            queries,    scope,   clause,  argument_subqueries == nullptr ? subqueries : *argument_subqueries,
+            aggregates, nullptr, aliases, known_subqueries,
+            true};
+        QUARRY_TRY(argument, arguments.bind(*node.arguments[0]));
         if (argument.type.is(TypeId::null))
             QUARRY_ASSIGN(argument, cast(std::move(argument), integer));
         if (function == AggregateFunction::sum || function == AggregateFunction::average) {
@@ -627,11 +662,11 @@ Result<Expression> ExpressionBinder::aggregate(AggregateFunction function, const
         }
     }
     const Type type = result.type;
-    if (index == aggregates->size())
+    if (index == aggregates->size()) {
+        result.id = queries.ids().take();
         aggregates->push_back(std::move(result));
-    Expression reference = make_column(index, type, where);
-    reference.operation = Operation::aggregate;
-    return reference;
+    }
+    return make_column((*aggregates)[index].id, type, where);
 }
 
 Result<Expression> ExpressionBinder::call(const sql::Call& node, SourceRange where) {

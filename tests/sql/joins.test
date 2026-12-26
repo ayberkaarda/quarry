@@ -1,0 +1,776 @@
+# All kinds of joins, with nulls and duplicates in the keys and with empty sides
+statement
+create table l as select 1 as id, 10 as k, 'a' as s union all select 2, 20, 'b' union all select 3, null, 'c' union all select 4, 20, null union all select 5, 40, 'e'
+
+statement
+create table r as select 20 as k, 'x' as t union all select 20, 'y' union all select null, 'z' union all select 10, null union all select 30, 'w'
+
+statement
+create table empty_r as select k, t from r where false
+
+query
+select id, l.k, t from l join r on l.k = r.k order by id, t
+----
+INTEGER | INTEGER | VARCHAR
+1 | 10 | NULL
+2 | 20 | x
+2 | 20 | y
+4 | 20 | x
+4 | 20 | y
+
+# the order of the left side and then of the right side stays, whatever the size of a chunk
+query
+select id, t from l join r on l.k = r.k
+----
+INTEGER | VARCHAR
+1 | NULL
+2 | x
+2 | y
+4 | x
+4 | y
+
+query
+select id, t from l join r on l.k = r.k limit 2 offset 1
+----
+INTEGER | VARCHAR
+2 | x
+2 | y
+
+query
+select id, l.k, r.k, t from l left join r on l.k = r.k order by id, t
+----
+INTEGER | INTEGER | INTEGER | VARCHAR
+1 | 10 | 10 | NULL
+2 | 20 | 20 | x
+2 | 20 | 20 | y
+3 | NULL | NULL | NULL
+4 | 20 | 20 | x
+4 | 20 | 20 | y
+5 | 40 | NULL | NULL
+
+query
+select id, l.k, r.k, t from l right join r on l.k = r.k order by id, r.k, t
+----
+INTEGER | INTEGER | INTEGER | VARCHAR
+1 | 10 | 10 | NULL
+2 | 20 | 20 | x
+2 | 20 | 20 | y
+4 | 20 | 20 | x
+4 | 20 | 20 | y
+NULL | NULL | 30 | w
+NULL | NULL | NULL | z
+
+query
+select id, l.k, r.k, t from l full join r on l.k = r.k order by id, r.k, t
+----
+INTEGER | INTEGER | INTEGER | VARCHAR
+1 | 10 | 10 | NULL
+2 | 20 | 20 | x
+2 | 20 | 20 | y
+3 | NULL | NULL | NULL
+4 | 20 | 20 | x
+4 | 20 | 20 | y
+5 | 40 | NULL | NULL
+NULL | NULL | 30 | w
+NULL | NULL | NULL | z
+
+query
+select count(*), count(id), count(t) from l cross join r
+----
+BIGINT | BIGINT | BIGINT
+25 | 25 | 20
+
+query
+select count(*) from l, r
+----
+BIGINT
+25
+
+query
+select count(*) from l, r, r as r2 where l.k = r.k and r2.k = r.k
+----
+BIGINT
+9
+
+# conditions of the join itself decide about partners, those of WHERE about rows
+query
+select id, t from l left join r on l.k = r.k and t = 'y' order by id
+----
+INTEGER | VARCHAR
+1 | NULL
+2 | y
+3 | NULL
+4 | y
+5 | NULL
+
+query
+select id, t from l left join r on l.k = r.k where t = 'y' order by id
+----
+INTEGER | VARCHAR
+2 | y
+4 | y
+
+query
+select id, t from l left join r on l.k = r.k and id > 2 order by id, t
+----
+INTEGER | VARCHAR
+1 | NULL
+2 | NULL
+3 | NULL
+4 | x
+4 | y
+5 | NULL
+
+query
+select id, t from l left join r on l.k = r.k where t is null order by id
+----
+INTEGER | VARCHAR
+1 | NULL
+3 | NULL
+5 | NULL
+
+query
+select id, t from l full join r on l.k = r.k and id = 2 order by id, t
+----
+INTEGER | VARCHAR
+1 | NULL
+2 | x
+2 | y
+3 | NULL
+4 | NULL
+5 | NULL
+NULL | w
+NULL | z
+NULL | NULL
+
+query
+select id, t from l full join r on false order by id, t
+----
+INTEGER | VARCHAR
+1 | NULL
+2 | NULL
+3 | NULL
+4 | NULL
+5 | NULL
+NULL | w
+NULL | x
+NULL | y
+NULL | z
+NULL | NULL
+
+query
+select id, t from l left join r on true where id = 1 order by t
+----
+INTEGER | VARCHAR
+1 | w
+1 | x
+1 | y
+1 | z
+1 | NULL
+
+query
+select id, r.k from l join r on l.k > r.k order by id, r.k
+----
+INTEGER | INTEGER
+2 | 10
+4 | 10
+5 | 10
+5 | 20
+5 | 20
+5 | 30
+
+query
+select id, r.k from l left join r on l.k > r.k or t = 'z' order by id, r.k
+----
+INTEGER | INTEGER
+1 | NULL
+2 | 10
+2 | NULL
+3 | NULL
+4 | 10
+4 | NULL
+5 | 10
+5 | 20
+5 | 20
+5 | 30
+5 | NULL
+
+query
+select id, r.k from l left join r on l.k + 10 = r.k + r.k - 10 order by id, r.k
+----
+INTEGER | INTEGER
+1 | NULL
+2 | 20
+2 | 20
+3 | NULL
+4 | 20
+4 | 20
+5 | 30
+
+# two keys, and a key of another type
+query
+select a.id, b.id from l as a join l as b on a.k = b.k and a.s = b.s order by a.id
+----
+INTEGER | INTEGER
+1 | 1
+2 | 2
+5 | 5
+
+query
+select a.id, b.x from l as a join (select 20.00 as x union all select 1.5) as b on a.k = b.x order by a.id
+----
+INTEGER | DECIMAL(4,2)
+2 | 20.00
+4 | 20.00
+
+query
+select a.id from l as a join (select cast(20 as double) as x) as b on a.k = b.x order by a.id
+----
+INTEGER
+2
+4
+
+# empty sides
+query
+select count(*) from l join empty_r on l.k = empty_r.k
+----
+BIGINT
+0
+
+query
+select id, t from l left join empty_r on l.k = empty_r.k order by id limit 2
+----
+INTEGER | VARCHAR
+1 | NULL
+2 | NULL
+
+query
+select id, l.k from empty_r left join l on l.k = empty_r.k
+----
+INTEGER | INTEGER
+
+query
+select id, empty_r.k from l right join empty_r on l.k = empty_r.k
+----
+INTEGER | INTEGER
+
+query
+select id, empty_r.k from empty_r full join l on l.k = empty_r.k order by id
+----
+INTEGER | INTEGER
+1 | NULL
+2 | NULL
+3 | NULL
+4 | NULL
+5 | NULL
+
+query
+select count(*) from l, empty_r
+----
+BIGINT
+0
+
+# USING gives one column for both sides
+query
+select * from l join r using (k) order by id, t
+----
+INTEGER | INTEGER | VARCHAR | VARCHAR
+1 | 10 | a | NULL
+2 | 20 | b | x
+2 | 20 | b | y
+4 | 20 | NULL | x
+4 | 20 | NULL | y
+
+query
+select * from l left join r using (k) order by id, t
+----
+INTEGER | INTEGER | VARCHAR | VARCHAR
+1 | 10 | a | NULL
+2 | 20 | b | x
+2 | 20 | b | y
+3 | NULL | c | NULL
+4 | 20 | NULL | x
+4 | 20 | NULL | y
+5 | 40 | e | NULL
+
+query
+select * from l right join r using (k) order by k, id, t
+----
+INTEGER | INTEGER | VARCHAR | VARCHAR
+1 | 10 | a | NULL
+2 | 20 | b | x
+2 | 20 | b | y
+4 | 20 | NULL | x
+4 | 20 | NULL | y
+NULL | 30 | NULL | w
+NULL | NULL | NULL | z
+
+query
+select * from l full join r using (k) order by k, id, t
+----
+INTEGER | INTEGER | VARCHAR | VARCHAR
+1 | 10 | a | NULL
+2 | 20 | b | x
+2 | 20 | b | y
+4 | 20 | NULL | x
+4 | 20 | NULL | y
+NULL | 30 | NULL | w
+5 | 40 | e | NULL
+3 | NULL | c | NULL
+NULL | NULL | NULL | z
+
+query
+select k, l.k, r.k from l full join r using (k) order by id, r.k, t
+----
+INTEGER | INTEGER | INTEGER
+10 | 10 | 10
+20 | 20 | 20
+20 | 20 | 20
+NULL | NULL | NULL
+20 | 20 | 20
+20 | 20 | 20
+40 | 40 | NULL
+30 | NULL | 30
+NULL | NULL | NULL
+
+query
+select r.*, k from l left join r using (k) order by id, t
+----
+INTEGER | VARCHAR | INTEGER
+10 | NULL | 10
+20 | x | 20
+20 | y | 20
+NULL | NULL | NULL
+20 | x | 20
+20 | y | 20
+NULL | NULL | 40
+
+query
+select k, count(*) from l join r using (k) group by k order by k
+----
+INTEGER | BIGINT
+10 | 1
+20 | 4
+
+query
+select * from l as a join l as b using (k, s) order by 3
+----
+INTEGER | INTEGER | VARCHAR | INTEGER
+1 | 10 | a | 1
+2 | 20 | b | 2
+5 | 40 | e | 5
+
+query
+select count(*) from l join r using (k) join r as r2 using (k)
+----
+BIGINT
+9
+
+query
+select k, id from l full join r using (k) full join (select 99 as k) as c using (k) order by k, id
+----
+INTEGER | INTEGER
+10 | 1
+20 | 2
+20 | 2
+20 | 4
+20 | 4
+30 | NULL
+40 | 5
+99 | NULL
+NULL | 3
+NULL | NULL
+
+error
+select k from l join r on l.k = r.k
+----
+k can mean more than one column; write l.k or r.k
+
+error
+select * from l join r using (id)
+----
+there is no column id
+
+error
+select * from (l as a join l as b on true) join r using (k)
+----
+k can mean more than one column
+
+error
+select 1 from l, l
+----
+there are two tables l in FROM; give one of them another name with AS
+
+error
+select 1 from l, r as L
+----
+there are two tables l in FROM
+
+error
+select l.id from l as a
+----
+there is no table l in this query
+
+error
+select 1 from l join r on l.k = missing
+----
+there is no column missing
+
+error
+select 1 from l join r on l.k
+----
+ON needs BOOLEAN
+
+error
+select 1 from l join r on count(*) = 1
+----
+ON
+
+# a join sees its own two sides, and not what is in front of a comma
+error
+select 1 from l as a, l as b join r on a.k = r.k
+----
+there is no table a in this query
+
+# joins inside of joins
+query
+select a.id, b.id, t from l as a left join (l as b join r on b.k = r.k) on a.id = b.id order by a.id, t
+----
+INTEGER | INTEGER | VARCHAR
+1 | 1 | NULL
+2 | 2 | x
+2 | 2 | y
+3 | NULL | NULL
+4 | 4 | x
+4 | 4 | y
+5 | NULL | NULL
+
+query
+select a.id, r.k, c.id from l as a left join r on a.k = r.k left join l as c on c.k = r.k and c.id > a.id order by 1, 2, 3
+----
+INTEGER | INTEGER | INTEGER
+1 | 10 | NULL
+2 | 20 | 4
+2 | 20 | 4
+3 | NULL | NULL
+4 | 20 | NULL
+4 | 20 | NULL
+5 | NULL | NULL
+
+# tables from a query, with names for their columns
+query
+select x, y from (select id, k from l) as d (x, y) where y = 20 order by x
+----
+INTEGER | INTEGER
+2 | 20
+4 | 20
+
+query
+select a.*, b.n from l as a, (select k, count(*) as n from r group by k) as b where a.k = b.k order by id
+----
+INTEGER | INTEGER | VARCHAR | BIGINT
+1 | 10 | a | 1
+2 | 20 | b | 2
+4 | 20 | NULL | 2
+
+query
+select x, k from (select id, k from l) as d (x) where x < 3 order by x
+----
+INTEGER | INTEGER
+1 | 10
+2 | 20
+
+query
+select * from l as d (x) where x = 1
+----
+INTEGER | INTEGER | VARCHAR
+1 | 10 | a
+
+error
+select 1 from (select id from l) as d (x, y)
+----
+d has only 1 columns
+
+error
+select id from (select id as x from l) as d
+----
+there is no column id
+
+error
+select 1 from (select * from l join r on l.k = r.k) as d where k = 1
+----
+k can mean more than one column; give the columns different names
+
+query
+select count(*) from (select * from l join r on l.k = r.k) as d
+----
+BIGINT
+5
+
+# rows that WHERE takes away cause no error, also if the condition becomes a key
+query
+select id from l, r where l.k = r.k and t = 'x' and id > 0 and 100 / (id - 5) < 0 order by id
+----
+INTEGER
+2
+4
+
+query
+select id from l join r on l.k = r.k and 100 / (id - 3) < 200 where t = 'x' order by id
+----
+INTEGER
+2
+4
+
+error
+select id from l join r on 100 / (id - 1) = r.k
+----
+division by zero
+
+query
+select id from l join empty_r on 100 / (id - 1) = empty_r.k
+----
+INTEGER
+
+query
+select id from l join r on t = 'y' and l.k = r.k and cast(coalesce(t, 'no') || '1' as varchar) = 'y1' order by id
+----
+INTEGER
+2
+4
+
+query
+select id from l join r on l.k = r.k and 100 / (id - 3) = r.k * -5 order by id
+----
+INTEGER
+1
+2
+2
+
+# the same condition in all parts of an OR
+query
+select id, t from l, r where (l.k = r.k and t = 'x' and id = 2) or (l.k = r.k and t = 'y' and id = 4) order by id
+----
+INTEGER | VARCHAR
+2 | x
+4 | y
+
+query
+select id, t from l, r where (l.k = r.k and t = 'x') or l.k = r.k order by id, t
+----
+INTEGER | VARCHAR
+1 | NULL
+2 | x
+2 | y
+4 | x
+4 | y
+
+# a key that fails, and no row on the other side that would need it
+statement
+create table zero_to_three as select 0 as x union all select 1 union all select 2 union all select 3
+
+query
+select k, x from empty_r full join zero_to_three on 10 / x = k order by x
+----
+INTEGER | INTEGER
+NULL | 0
+NULL | 1
+NULL | 2
+NULL | 3
+
+query
+select k, x from empty_r right join zero_to_three on 10 / x = k order by x
+----
+INTEGER | INTEGER
+NULL | 0
+NULL | 1
+NULL | 2
+NULL | 3
+
+query
+select k, x from zero_to_three full join empty_r on 10 / x = k order by x
+----
+INTEGER | INTEGER
+NULL | 0
+NULL | 1
+NULL | 2
+NULL | 3
+
+query
+select k, x from zero_to_three left join empty_r on 10 / x = k order by x
+----
+INTEGER | INTEGER
+NULL | 0
+NULL | 1
+NULL | 2
+NULL | 3
+
+query
+select k, x from empty_r left join zero_to_three on 10 / x = k
+----
+INTEGER | INTEGER
+
+query
+select k from empty_r where exists (select 1 from zero_to_three where 10 / x = k)
+----
+INTEGER
+
+query
+select k from empty_r where k not in (select x from zero_to_three where 10 / x = k)
+----
+INTEGER
+
+error
+select id, x from l full join zero_to_three on 10 / x = l.k
+----
+division by zero
+
+# one column under two names
+query
+select b from (select a, b from (select id as a, id as b from l) as q) as p order by b
+----
+INTEGER
+1
+2
+3
+4
+5
+
+query
+select p.a, p.b, r.t from (select a, b from (select k as a, k as b from l) as q order by a, b limit 2) as p left join r on p.b = r.k order by 1, 3
+----
+INTEGER | INTEGER | VARCHAR
+10 | 10 | NULL
+20 | 20 | x
+20 | 20 | y
+
+# a LIMIT that is full ends only what is below it
+query
+select id, k from (select id from l order by id limit 1) as q full join (select k from r) as r on id = k order by id, k
+----
+INTEGER | INTEGER
+1 | NULL
+NULL | 10
+NULL | 20
+NULL | 20
+NULL | 30
+NULL | NULL
+
+query
+select id, k from (select id from l limit 1) as q full join (select k from r) as r on id = k order by id, k
+----
+INTEGER | INTEGER
+1 | NULL
+NULL | 10
+NULL | 20
+NULL | 20
+NULL | 30
+NULL | NULL
+
+query
+select id, k from (select id from l limit 0) as q full join (select k from r) as r on id = k order by id, k
+----
+INTEGER | INTEGER
+NULL | 10
+NULL | 20
+NULL | 20
+NULL | 30
+NULL | NULL
+
+query
+select id, k from (select k from r) as r full join (select id from l limit 1) as q on id = k order by id, k
+----
+INTEGER | INTEGER
+1 | NULL
+NULL | 10
+NULL | 20
+NULL | 20
+NULL | 30
+NULL | NULL
+
+query
+select id from (select id from l limit 1) as q union all select k from r
+----
+INTEGER
+1
+20
+20
+NULL
+10
+30
+
+query
+select id from (select id from l limit 2) as q union all select id from (select id from l limit 1 offset 3) as p union all select k from r
+----
+INTEGER
+1
+2
+4
+20
+20
+NULL
+10
+30
+
+query
+select * from (select id from (select id from l limit 1) as q union all select k from r limit 3) as p union all select 7
+----
+INTEGER
+1
+20
+20
+7
+
+query
+select count(*), sum(id) from (select id from (select id from l limit 2) as q union all select id from l) as p
+----
+BIGINT | DECIMAL(38,0)
+7 | 18
+
+query
+select id from (select id from (select id from l limit 1) as q full join (select k from r) as r on id = k limit 4) as p union all select 7
+----
+INTEGER
+1
+NULL
+NULL
+NULL
+7
+
+# HAVING, DISTINCT and UNION ALL over joins
+query
+select l.k, count(t) from l left join r on l.k = r.k group by l.k having count(*) > 1 order by 1
+----
+INTEGER | BIGINT
+20 | 4
+
+query
+select distinct l.k from l join r on l.k = r.k order by 1
+----
+INTEGER
+10
+20
+
+query
+select id from l join r on l.k = r.k union all select k from r order by 1
+----
+INTEGER
+1
+2
+2
+4
+4
+10
+20
+20
+30
+NULL
+
+statement
+create table joined as select l.id, r.t from l join r on l.k = r.k
+
+query
+select count(*) from joined
+----
+BIGINT
+5

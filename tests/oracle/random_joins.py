@@ -1,0 +1,347 @@
+"""Random joins and subqueries in the engine and in DuckDB.
+
+`uv run random_joins.py SEED SECONDS` runs until the time is over and prints what
+differs. The tests run a fixed number of queries with a fixed seed.
+"""
+
+import random
+import sys
+import time
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from itertools import count
+
+import duckdb
+
+from engine import compare, run
+
+RULES = ["move-conditions", "common-conditions", "prune-columns", "top-rows"]
+COLUMNS = {"a": "integer", "b": "bigint", "d": "decimal(6,1)", "s": "varchar"}
+NUMBERS = ["a", "b", "d"]
+TABLES = ["t1", "t2", "t3", "nothing"]
+VALUES = {
+    "a": ["0", "1", "2", "3"],
+    "b": ["0", "1", "2", "3"],
+    "d": ["0", "1", "2", "1.5"],
+    "s": ["''", "'a'", "'b'", "'ab'"],
+}
+
+
+class Generator:
+    def __init__(self, source: random.Random):
+        self.source = source
+        self.names = (f"x{number}" for number in count(1))
+
+    def chance(self, probability: float) -> bool:
+        return self.source.random() < probability
+
+    def table(self, name: str) -> str:
+        """Few rows with nulls and duplicates, sometimes none."""
+
+        def value(column):
+            text = "null" if self.chance(0.2) else self.source.choice(VALUES[column])
+            return f"cast({text} as {COLUMNS[column]}) as {column}"
+
+        size = self.source.choice([0, 1, 2, 4, 7, 12])
+        rows = [f"select {', '.join(map(value, COLUMNS))}" for _ in range(max(size, 1))]
+        only = "" if size else " where false"
+        return f"create table {name} as {' union all '.join(rows)}{only}"
+
+    # Every list of tables is a list of pairs: an alias and its columns.
+
+    def column(self, tables, kinds=NUMBERS) -> str:
+        choices = [f"{alias}.{name}" for alias, names in tables for name in names if name in kinds]
+        return self.source.choice(choices) if choices else self.source.choice(VALUES[kinds[0]])
+
+    def number(self, tables, outer=(), depth=1) -> str:
+        roll = self.source.random()
+        if depth and roll < 0.12:
+            return f"({self.scalar(tables, depth - 1)})"
+        if depth and roll < 0.25:
+            left, right = (self.number(tables, outer, depth - 1) for _ in range(2))
+            return f"({left} {self.source.choice('+-*')} {right})"
+        if depth and roll < 0.27:
+            return f"(12 / {self.number(tables, outer, depth - 1)})"
+        if depth and roll < 0.32:
+            return f"coalesce({self.number(tables, outer, depth - 1)}, {self.source.randint(0, 3)})"
+        if roll < 0.36:
+            return str(self.source.randint(0, 3))
+        if outer and self.chance(0.3):
+            return self.column(outer)
+        return self.column(tables)
+
+    def comparison(self, tables, outer=()) -> str:
+        sign = self.source.choice(["=", "=", "=", "=", "<>", "<", ">="])
+        if self.chance(0.04):
+            return f"12 / {self.column(tables)} {sign} {self.number(outer or tables, (), 0)}"
+        if self.chance(0.2):
+            left = self.column(tables, ["s"])
+            right = self.column(outer or tables, ["s"]) if self.chance(0.7) else "'a'"
+            return f"{left} {sign} {right}"
+        if outer and self.chance(0.7):
+            sides = [self.column(tables), self.column(outer)]
+            self.source.shuffle(sides)
+            return f"{sides[0]} {sign} {sides[1]}"
+        return f"{self.number(tables, outer, 0)} {sign} {self.number(tables, outer, 0)}"
+
+    def condition(self, tables, outer=(), depth=1, queries=True) -> str:
+        roll = self.source.random()
+        if depth and roll < 0.2:
+            parts = [self.condition(tables, outer, depth - 1, queries) for _ in range(2)]
+            return f"({parts[0]} {self.source.choice(['or', 'and'])} {parts[1]})"
+        if depth and roll < 0.27:
+            return f"not ({self.condition(tables, outer, depth - 1, queries)})"
+        if roll < 0.33:
+            return f"{self.column(tables)} is {self.source.choice(['', 'not '])}null"
+        if queries and depth and roll < 0.7:
+            return self.subquery(tables, depth - 1)
+        return self.comparison(tables, outer)
+
+    def conditions(self, tables, outer=(), depth=1, queries=True) -> str:
+        number = self.source.choice([1, 1, 2, 3])
+        return " and ".join(self.condition(tables, outer, depth, queries) for _ in range(number))
+
+    def subquery(self, tables, depth) -> str:
+        roll = self.source.random()
+        word = self.source.choice(["", "not "])
+        if roll < 0.4:
+            return f"{word}exists ({self.inner('1', tables, depth)})"
+        if roll < 0.85:
+            return f"{self.number(tables, (), 0)} {word}in ({self.inner(None, tables, depth)})"
+        sign = self.source.choice(["=", "<", ">"])
+        return f"{self.number(tables, (), 0)} {sign} ({self.scalar(tables, depth)})"
+
+    def inner(self, item, outer, depth) -> str:
+        """A query with one column that can use the columns around it."""
+        tables, text = self.source_of_rows(depth)
+        around = outer if self.chance(0.7) else ()
+        value = item or self.number(tables, (), 0)
+        if item is None and around and self.chance(0.1):
+            value = self.number(tables, around, 1 if depth else 0)
+        query = f"select {value} from {text}"
+        if around or self.chance(0.6):
+            query += f" where {self.conditions(tables, around, depth)}"
+        if self.chance(0.12):
+            group = self.column(tables)
+            value = self.source.choice([group, "count(*)", f"max({self.column(tables)})"])
+            query = f"select {item or value}{query[query.index(' from ') :]} group by {group}"
+            if self.chance(0.5):
+                query += f" having count(*) {self.source.choice(['>', '='])} 1"
+        return query
+
+    def scalar(self, outer, depth) -> str:
+        """At most one row, or an error in both engines."""
+        tables, text = self.source_of_rows(depth)
+        around = outer if self.chance(0.7) else ()
+        value = self.number(tables, (), 0)
+        call = self.source.choice(["count(*)", f"count({value})", f"sum({value})", f"min({value})", value])
+        if call == value and self.chance(0.8):
+            call = f"max({value})"
+        elif call != value and self.chance(0.2):
+            call = f"{call} + {self.column(outer) if self.chance(0.3) else 1}"
+        query = f"select {call} from {text}"
+        if around or self.chance(0.5):
+            query += f" where {self.conditions(tables, around, depth)}"
+        if call != value and self.chance(0.1):
+            query += f" having count(*) > {self.source.randint(0, 2)}"
+        return query
+
+    def one_table(self, depth):
+        alias = next(self.names)
+        roll = self.source.random()
+        if depth and roll < 0.2:
+            tables, text = self.source_of_rows(depth - 1)
+            column = self.column(tables)
+            if self.chance(0.4):
+                query = f"select {column} as a, count(*) as b from {text} group by {column}"
+            else:
+                query = f"select {column} as a, {self.number(tables, (), 0)} as b from {text}"
+                if self.chance(0.5):
+                    query += f" where {self.conditions(tables, (), depth - 1)}"
+                if self.chance(0.2):
+                    query += f" union all select a, b from {self.source.choice(['t1', 't2'])}"
+            if self.chance(0.4):
+                # Nobody may see from above that the LIMIT was reached.
+                query = f"select a, b from ({query}) as q order by a, b limit {self.source.randint(0, 3)}"
+                if self.chance(0.5):
+                    query = f"({query}) as l union all select b, a from {self.source.choice(TABLES)}"
+                    query = f"select a, b from {query}"
+            return [(alias, ["a", "b"])], f"({query}) as {alias}"
+        if roll < 0.3:
+            return [(alias, ["a", "b"])], f"w as {alias}"
+        return [(alias, list(COLUMNS))], f"{self.source.choice(TABLES)} as {alias}"
+
+    def source_of_rows(self, depth):
+        """The tables of a FROM and its text."""
+        tables, text = self.one_table(depth)
+        commas = joined = False
+        for _ in range(self.source.choice([0, 0, 1, 1, 2]) if depth else self.chance(0.2)):
+            others, other = self.one_table(depth - 1 if depth else 0)
+            kind = self.source.choice(
+                ["join", "join", "left join", "right join", "full join", "cross join", ","]
+            )
+            # DuckDB lets the ON of a join see the tables before a comma, other than the standard.
+            commas = commas or (kind == "," and not joined)
+            if commas:
+                text, tables = f"{text}, {other}", tables + others
+                continue
+            joined = True
+            kind = "cross join" if kind == "," else kind
+            text = f"{text} {kind} {other}"
+            both = tables + others
+            if kind != "cross join":
+                # DuckDB has no FULL JOIN with every condition, so it gets simple ones.
+                if kind == "full join":
+                    sides = [self.column(tables), self.column(others)]
+                    if self.chance(0.3):
+                        side = self.source.randrange(2)
+                        sides[side] = f"12 / {sides[side]}"
+                    condition = " = ".join(sides)
+                else:
+                    condition = self.conditions(both, (), 1, queries=False)
+                    if self.chance(0.7):
+                        condition = f"{self.column(tables)} = {self.column(others)} and {condition}"
+                text += f" on {condition}"
+            tables = both
+        return tables, text
+
+    def query(self) -> str:
+        tables, text = self.source_of_rows(2)
+        roll = self.source.random()
+        if roll < 0.12 and len(tables) == 1:
+            # USING with all kinds of joins.
+            alias = tables[0][0]
+            kind = self.source.choice(["join", "left join", "right join", "full join"])
+            other = self.source.choice(["t1", "t2", "t3"])
+            names = self.source.choice(["a", "b", "a, b", "d"])
+            if "d" in tables[0][1] or names != "d":
+                query = f"select *, {alias}.a as p, y.a as q from {text} {kind} {other} as y using ({names})"
+                return self.with_table(query)
+        where = f" where {self.conditions(tables, (), 2)}" if self.chance(0.75) else ""
+        if roll < 0.35:
+            group = self.column(tables)
+            calls = f"count(*), sum({self.number(tables)}), min({self.column(tables)})"
+            query = f"select {group}, {calls} from {text}{where} group by {group}"
+            if self.chance(0.4):
+                query += f" having count(*) > ({self.scalar([], 1)})"
+            return self.with_table(query)
+        items = [self.number(tables, (), 2) for _ in range(self.source.randint(1, 3))]
+        if self.chance(0.25):
+            items.append(f"{self.condition(tables, (), 2)}")
+        if self.chance(0.2):
+            items.append(self.column(tables, ["s"]))
+        distinct = "distinct " if self.chance(0.1) else ""
+        query = f"select {distinct}{', '.join(items)} from {text}{where}"
+        if self.chance(0.25):
+            places = ", ".join(str(number + 1) for number in range(len(items)))
+            query += f" order by {places} limit {self.source.randint(0, 6)}"
+            if self.chance(0.3):
+                query += f" offset {self.source.randint(0, 3)}"
+        return self.with_table(query)
+
+    def with_table(self, query: str) -> str:
+        if "w as x" not in query:
+            return query
+        inner = self.source.choice(
+            [
+                "select a, b from t1",
+                "select a, count(*) from t2 group by a",
+                "select x.a, y.b from t1 as x join t2 as y on x.b = y.b",
+            ]
+        )
+        return f"with w(a, b) as ({inner}) {query}"
+
+
+def attempt(text: str, vector_size: int, without) -> dict | str:
+    """The rows of the last statement or the message of the error."""
+    try:
+        return run(text, vector_size, without)[-1]
+    except RuntimeError as error:
+        return str(error)
+
+
+def check(seed: int, number: int) -> tuple[str, str]:
+    """What came out, and the statements with the difference if there is one."""
+    source = random.Random(f"{seed} {number}")
+    generator = Generator(source)
+    setup = [generator.table(name) for name in ("t1", "t2", "t3")]
+    setup.append("create table nothing as select * from t1 where false")
+    query = generator.query()
+    text = "".join(f"{statement};\n" for statement in [*setup, query])
+    without = source.choice([(), RULES, (source.choice(RULES),)])
+    ours, other = (attempt(text, *how) for how in ((2048, ()), (source.choice([1, 3]), without)))
+    # Two errors can be met in another order, and a rule can take away the rows that cause one.
+    if ours != other and not (isinstance(other, str) and (isinstance(ours, str) or without)):
+        return "the engine disagrees with itself", f"{text}{ours}\n{without} {other}"
+    if isinstance(ours, str) and ours.startswith("not supported"):
+        return "not supported", f"{query}\n{ours}"
+    with duckdb.connect(config={"threads": 1}) as connection:
+        for statement in setup:
+            connection.execute(statement)
+        try:
+            connection.execute(query).fetchall()
+        except duckdb.NotImplementedException as error:
+            return "not in DuckDB", f"{query}\n{error}"
+        except duckdb.Error as error:
+            if isinstance(ours, str):
+                return "error in both", f"{query}\n{ours}"
+            if "More than one row returned by a subquery" in str(error):
+                return "too many rows matter only in one", f"{query}\n{error}"
+            if isinstance(error, duckdb.InternalException):
+                return "DuckDB is broken", f"{query}\n{error}"
+            return "error only in DuckDB", f"{text}{error}"
+        if isinstance(ours, str):
+            if "gave more than one row" in ours:
+                return "too many rows matter only in one", f"{query}\n{ours}"
+            if "division by zero" in ours:
+                return "division by zero", f"{query}\n{ours}"
+            return "error only in the engine", f"{text}{ours}"
+        try:
+            compare(ours, connection, query)
+        except AssertionError as error:
+            # Its optimizer is wrong now and then. Without it the answer has to be the same.
+            connection.execute("pragma disable_optimizer")
+            try:
+                compare(ours, connection, query)
+            except AssertionError:
+                return "different", f"{text}{error}"
+            return "DuckDB disagrees with itself", f"{text}{error}"
+    return "same", ""
+
+
+GOOD = {
+    "same",
+    "not supported",
+    "not in DuckDB",
+    "error in both",
+    # Which rows need the value of a subquery differs. See docs/sql/README.md.
+    "too many rows matter only in one",
+    "division by zero",  # infinity or NaN in DuckDB
+    "DuckDB is broken",
+    "DuckDB disagrees with itself",
+}
+
+
+def check_many(seed: int, numbers) -> list[tuple[str, str]]:
+    with ThreadPoolExecutor(8) as pool:
+        return list(pool.map(lambda number: check(seed, number), numbers))
+
+
+def main() -> int:
+    seed, seconds = int(sys.argv[1]), float(sys.argv[2])
+    end = time.monotonic() + seconds
+    counts: Counter[str] = Counter()
+    step = 200
+    for begin in count(0, step):
+        if time.monotonic() > end:
+            break
+        for kind, text in check_many(seed, range(begin, begin + step)):
+            counts[kind] += 1
+            if kind not in GOOD or (kind != "same" and "-v" in sys.argv):
+                print(f"-- {kind}\n{text}\n", flush=True)
+    print(dict(counts))
+    return 0 if set(counts) <= GOOD else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

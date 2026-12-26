@@ -1,0 +1,18 @@
+select id from o order by (select count(*) from i where i.k = o.k) desc, id limit 2;
+select id, k from o union all select 0, k from clean order by (select 1), 1, 2 limit 3;
+select o.id, i.n from o join i on o.k = i.k and i.n = (select max(n) from i) - 2 order by id;
+select o.id, i.n from o left join i on o.k = i.k and i.n = (select max(n) from i) - 2 order by id;
+select o.id, i.n from o left join i on o.k = i.k and exists (select 1 from clean as c where c.n = i.n) order by id, n;
+select o.id, i.n from o left join i on o.k = i.k and exists (select 1 from clean as c where c.n = o.id) order by id, n;
+select id, m from o, (select max(n) as m from i where k in (select k from o)) as d order by id;
+select id from o where k between (select min(k) from i) and (select max(k) from i) order by id;
+select id from o where exists (select 1 from i where i.k = o.k) and 20 / (id - 3) <> 0 order by id;
+select id from o where exists (select 1 from i as o where o.k = 10 and n = 1) order by id;
+select id from o where exists (select 1 from i where k = 10 and n = id) order by id;
+select id from o where exists (select 1 from i as o where o.v = 1);
+select k, (select max(n) from i where i.n = o.v) from o group by k;
+select id, (select count(*) from i where i.k < o.k) from o;
+select id, (select sum(n + o.v) from i where i.k = o.k) from o;
+select id, (select n from i where i.k = o.k order by n limit 1) from o;
+select id from o where k in (select k from i where i.k = o.k union all select 1);
+select id from o where exists (select 1 from i left join clean as c on c.k = i.k and c.n = o.id);

@@ -8,6 +8,7 @@ add_executable(unit_tests
   int128_test.cpp
   kernels_test.cpp
   parser_test.cpp
+  plan_test.cpp
   values_test.cpp
 )
 target_link_libraries(unit_tests PRIVATE quarry_engine Catch2::Catch2WithMain)

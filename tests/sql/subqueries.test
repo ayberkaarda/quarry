@@ -1,0 +1,742 @@
+# EXISTS, IN and subqueries as values, correlated and not, with nulls and empty sides
+statement
+create table o as select 1 as id, 10 as k, 5 as v union all select 2, 20, 7 union all select 3, null, 9 union all select 4, 30, null union all select 5, 20, 1
+
+statement
+create table i as select 10 as k, 1 as n union all select 10, 2 union all select 20, null union all select null, 4
+
+statement
+create table clean as select k, n from i where k is not null
+
+statement
+create table nothing as select k, n from i where false
+
+# IN: a null on either side makes the answer unknown, unless there is nothing at all
+query
+select id from o where k in (select k from i) order by id
+----
+INTEGER
+1
+2
+5
+
+query
+select id from o where k not in (select k from i) order by id
+----
+INTEGER
+
+query
+select id from o where k not in (select k from clean) order by id
+----
+INTEGER
+4
+
+query
+select id from o where k not in (select k from nothing) order by id
+----
+INTEGER
+1
+2
+3
+4
+5
+
+query
+select id, k in (select k from i), k not in (select k from clean), k in (select k from nothing), k not in (select k from nothing) from o order by id
+----
+INTEGER | BOOLEAN | BOOLEAN | BOOLEAN | BOOLEAN
+1 | true | false | false | true
+2 | true | false | false | true
+3 | NULL | NULL | false | true
+4 | NULL | true | false | true
+5 | true | false | false | true
+
+query
+select id from o where (k in (select k from i)) is null order by id
+----
+INTEGER
+3
+4
+
+query
+select id from o where not (k in (select k from clean)) order by id
+----
+INTEGER
+4
+
+query
+select id from o where k in (select k from i) or v = 9 order by id
+----
+INTEGER
+1
+2
+3
+5
+
+query
+select id from o where k + 0.0 in (select k from i) order by id
+----
+INTEGER
+1
+2
+5
+
+query
+select id from o where 1 in (select n from i where i.k = o.k) order by id
+----
+INTEGER
+1
+
+query
+select id from o where v not in (select n from i where i.k = o.k) order by id
+----
+INTEGER
+1
+3
+4
+
+query
+select id, v in (select n from i where i.k = o.k), v not in (select n + 4 from i where i.k = o.k) from o order by id
+----
+INTEGER | BOOLEAN | BOOLEAN
+1 | false | false
+2 | NULL | NULL
+3 | false | true
+4 | false | true
+5 | NULL | NULL
+
+query
+select id from o where k in (select k from i group by k having count(*) > 1)
+----
+INTEGER
+1
+
+query
+select id from o where v in (select max(n) + 3 from i where i.k = o.k) order by id
+----
+INTEGER
+1
+
+query
+select id, 0 in (select count(*) from i where i.k = o.k) from o order by id
+----
+INTEGER | BOOLEAN
+1 | false
+2 | false
+3 | true
+4 | true
+5 | false
+
+query
+select id from o where 0 not in (select count(*) from i where i.k = o.k) order by id
+----
+INTEGER
+1
+2
+5
+
+query
+select id, 0 in (select count(*) from i where i.k = o.k having count(*) > 1) from o order by id
+----
+INTEGER | BOOLEAN
+1 | false
+2 | false
+3 | false
+4 | false
+5 | false
+
+query
+select id from o where v in (select n + o.id + 3 from i where i.k = o.k) order by id
+----
+INTEGER
+1
+
+query
+select id from o where k in (select k from i union all select 30) order by id
+----
+INTEGER
+1
+2
+4
+5
+
+query
+select id from o where k in (select k from i order by k limit 1) order by id
+----
+INTEGER
+1
+
+query
+select id from o where null in (select k from i)
+----
+INTEGER
+
+query
+select id from o where 1 in (select null) or id = 1
+----
+INTEGER
+1
+
+query
+select 1 in (select 1), 1 in (select 2), 1 not in (select null), null in (select 1 where false)
+----
+BOOLEAN | BOOLEAN | BOOLEAN | BOOLEAN
+true | false | NULL | false
+
+# EXISTS never gives a null
+query
+select id from o where exists (select * from i where i.k = o.k) order by id
+----
+INTEGER
+1
+2
+5
+
+query
+select id from o where not exists (select 1 from i where i.k = o.k) order by id
+----
+INTEGER
+3
+4
+
+query
+select id, exists (select 1 from i where i.k = o.k), not exists (select 1 from i where i.k = o.k) from o order by id
+----
+INTEGER | BOOLEAN | BOOLEAN
+1 | true | false
+2 | true | false
+3 | false | true
+4 | false | true
+5 | true | false
+
+query
+select id from o where exists (select 1 from i where i.k = o.k and i.n < o.v) order by id
+----
+INTEGER
+1
+
+query
+select id from o where exists (select 1 from i where i.k < o.k) order by id
+----
+INTEGER
+2
+4
+5
+
+query
+select count(*) from o where exists (select 1 from i)
+----
+BIGINT
+5
+
+query
+select count(*) from o where exists (select 1 from nothing)
+----
+BIGINT
+0
+
+query
+select count(*) from o where not exists (select 1 from nothing)
+----
+BIGINT
+5
+
+query
+select id from o where exists (select 1 from i where o.v = 9)
+----
+INTEGER
+3
+
+query
+select id from o where exists (select k from i where i.k = o.k group by k having count(*) > 1)
+----
+INTEGER
+1
+
+query
+select id from o where exists (select count(*) from i where i.k = o.k) order by id
+----
+INTEGER
+1
+2
+3
+4
+5
+
+query
+select id from o where not exists (select count(*) from i where i.k = o.k having count(*) > 0) order by id
+----
+INTEGER
+3
+4
+
+query
+select id from o where exists (select 1 from i where i.k = o.k limit 1) order by id
+----
+INTEGER
+1
+2
+5
+
+query
+select id from o where exists (select 1 from i limit 0)
+----
+INTEGER
+
+query
+select id from o where exists (select 1 from i where i.k = o.k) = (v > 5) order by id
+----
+INTEGER
+2
+
+query
+select id from o where exists (select 1 from i where i.k = o.k) and exists (select 1 from i where i.n = o.id) order by id
+----
+INTEGER
+1
+2
+
+query
+select id from o as a where exists (select 1 from o as b where b.k = a.k and b.id <> a.id) order by id
+----
+INTEGER
+2
+5
+
+# subqueries as values: no row is NULL, and a count of no rows is 0
+query
+select id, (select max(n) from i where i.k = o.k), (select count(*) from i where i.k = o.k), (select count(n) from i where i.k = o.k) from o order by id
+----
+INTEGER | INTEGER | BIGINT | BIGINT
+1 | 2 | 2 | 2
+2 | NULL | 1 | 0
+3 | NULL | 0 | 0
+4 | NULL | 0 | 0
+5 | NULL | 1 | 0
+
+query
+select id, (select count(*) + 1 from i where i.k = o.k), (select count(*) * 10 + sum(n) from i where i.k = o.k), (select coalesce(sum(n), -1) from i where i.k = o.k) from o order by id
+----
+INTEGER | BIGINT | DECIMAL(38,0) | DECIMAL(38,0)
+1 | 3 | 23 | 3
+2 | 2 | NULL | -1
+3 | 1 | NULL | -1
+4 | 1 | NULL | -1
+5 | 2 | NULL | -1
+
+query
+select id, (select count(*) from i where i.k = o.k having count(*) > 0) from o order by id
+----
+INTEGER | BIGINT
+1 | 2
+2 | 1
+3 | NULL
+4 | NULL
+5 | 1
+
+query
+select id, (select count(*) from i where i.k = o.k having count(*) = 0) from o order by id
+----
+INTEGER | BIGINT
+1 | NULL
+2 | NULL
+3 | 0
+4 | 0
+5 | NULL
+
+query
+select id, (select count(*) from i where i.k = o.k and o.v > 5) from o order by id
+----
+INTEGER | BIGINT
+1 | 0
+2 | 1
+3 | 0
+4 | 0
+5 | 0
+
+query
+select id, (select count(*) from i where o.v > 5) from o order by id
+----
+INTEGER | BIGINT
+1 | 0
+2 | 4
+3 | 4
+4 | 0
+5 | 0
+
+query
+select id from o where (select count(*) from i where i.k = o.k) = 0 order by id
+----
+INTEGER
+3
+4
+
+query
+select id, (select n from i where i.k = 20), (select n from nothing) from o where id < 3 order by id
+----
+INTEGER | INTEGER | INTEGER
+1 | NULL | NULL
+2 | NULL | NULL
+
+query
+select id, (select k from clean where n = o.id), (select 7 from clean where n = o.id), (select o.v from clean where n = o.id) from o order by id
+----
+INTEGER | INTEGER | INTEGER | INTEGER
+1 | 10 | 7 | 5
+2 | 10 | 7 | 7
+3 | NULL | NULL | NULL
+4 | NULL | NULL | NULL
+5 | NULL | NULL | NULL
+
+query
+select (select max(k) from o), (select min(k) from i) + 1
+----
+INTEGER | INTEGER
+30 | 11
+
+query
+select id from o where v = (select max(v) from o)
+----
+INTEGER
+3
+
+query
+select id from o where v > (select avg(v) from o as p where p.k = o.k) order by id
+----
+INTEGER
+2
+
+query
+select id, (select sum(p.v) from o as p where p.id <= 3 and p.k = o.k group by p.k) from o order by id
+----
+INTEGER | DECIMAL(38,0)
+1 | 5
+2 | 7
+3 | NULL
+4 | NULL
+5 | 7
+
+query
+select id, case when id = 1 then (select max(n) from i) else 0 end from o order by id
+----
+INTEGER | INTEGER
+1 | 4
+2 | 0
+3 | 0
+4 | 0
+5 | 0
+
+query
+select (select 1 where false), (select null), (select 'x')
+----
+INTEGER | INTEGER | VARCHAR
+NULL | NULL | x
+
+error
+select (select n from i) from o
+----
+a subquery that is used as a value gave more than one row; use an aggregate function, or LIMIT 1
+
+error
+select id, (select n from i where i.k = o.k) from o
+----
+a subquery that is used as a value gave more than one row
+
+query
+select id, (select n from i where i.k = o.k) from o where k is null
+----
+INTEGER | INTEGER
+3 | NULL
+
+# it is only a mistake if a row needs the value
+query
+select (select n from i) from nothing
+----
+INTEGER
+
+error
+select (select k, n from i)
+----
+a subquery that is used as a value needs one column and not 2
+
+error
+select 1 where 1 in (select * from i)
+----
+a subquery that is used as a value needs one column and not 2
+
+error
+select id from o where id in (select 'a')
+----
+cannot be compared
+
+# subqueries with joins, inside of others, in every clause
+query
+select id from o where exists (select 1 from i left join clean as c on c.k = i.k where i.k = o.k and c.n = 2) order by id
+----
+INTEGER
+1
+
+query
+select id from o where exists (select 1 from i where i.k = o.k and exists (select 1 from clean as c where c.k = i.k and c.n > i.n)) order by id
+----
+INTEGER
+1
+
+query
+select id from o where exists (select 1 from i where i.k = o.k and i.n in (select c.n from clean as c where c.k = i.k)) order by id
+----
+INTEGER
+1
+
+query
+select id from o where v > (select count(*) from i where i.k = o.k and i.n < (select max(n) from i as j where j.k = i.k)) order by id
+----
+INTEGER
+1
+2
+3
+5
+
+query
+select id from o where k in (select k from i where n in (select id from o as p where p.v = 5))
+----
+INTEGER
+1
+
+query
+select k, count(*) from o group by k having count(*) >= (select count(*) from i where i.k = o.k) order by k
+----
+INTEGER | BIGINT
+20 | 2
+30 | 1
+NULL | 1
+
+query
+select k, (select max(n) from i where i.k = o.k), sum(v) from o group by k order by k
+----
+INTEGER | INTEGER | DECIMAL(38,0)
+10 | 2 | 5
+20 | NULL | 8
+30 | NULL | NULL
+NULL | NULL | 9
+
+query
+select k + 1, (select count(*) from i where i.k + 1 = o.k + 1) from o group by k + 1, k order by 1
+----
+INTEGER | BIGINT
+11 | 2
+21 | 1
+31 | 0
+NULL | 0
+
+query
+select sum((select count(*) from i where i.k = o.k)), max(case when exists (select 1 from i where i.k = o.k) then id end) from o
+----
+DECIMAL(38,0) | INTEGER
+4 | 5
+
+query
+select (select count(*) from i where i.k = o.k) as c, count(*) from o group by c order by c
+----
+BIGINT | BIGINT
+0 | 2
+1 | 2
+2 | 1
+
+query
+select (select count(*) from i where i.k = o.k) as c, count(*) from o group by 1 order by (select max(n) from i) - c
+----
+BIGINT | BIGINT
+2 | 1
+1 | 2
+0 | 2
+
+query
+select id from o order by (select count(*) from i where i.k = o.k) desc, id limit 2
+----
+INTEGER
+1
+2
+
+query
+select id, k from o union all select 0, k from clean order by (select 1), 1, 2 limit 3
+----
+INTEGER | INTEGER
+0 | 10
+0 | 10
+0 | 20
+
+query
+select o.id, i.n from o join i on o.k = i.k and i.n = (select max(n) from i) - 2 order by id
+----
+INTEGER | INTEGER
+1 | 2
+
+query
+select o.id, i.n from o left join i on o.k = i.k and i.n = (select max(n) from i) - 2 order by id
+----
+INTEGER | INTEGER
+1 | 2
+2 | NULL
+3 | NULL
+4 | NULL
+5 | NULL
+
+query
+select o.id, i.n from o left join i on o.k = i.k and exists (select 1 from clean as c where c.n = i.n) order by id, n
+----
+INTEGER | INTEGER
+1 | 1
+1 | 2
+2 | NULL
+3 | NULL
+4 | NULL
+5 | NULL
+
+query
+select o.id, i.n from o left join i on o.k = i.k and exists (select 1 from clean as c where c.n = o.id) order by id, n
+----
+INTEGER | INTEGER
+1 | 1
+1 | 2
+2 | NULL
+3 | NULL
+4 | NULL
+5 | NULL
+
+query
+select id, m from o, (select max(n) as m from i where k in (select k from o)) as d order by id
+----
+INTEGER | INTEGER
+1 | 2
+2 | 2
+3 | 2
+4 | 2
+5 | 2
+
+query
+select id from o where k between (select min(k) from i) and (select max(k) from i) order by id
+----
+INTEGER
+1
+2
+5
+
+query
+select id from o where exists (select 1 from i where i.k = o.k) and 20 / (id - 3) <> 0 order by id
+----
+INTEGER
+1
+2
+5
+
+# the names of a subquery come first, then those around it
+query
+select id from o where exists (select 1 from i as o where o.k = 10 and n = 1) order by id
+----
+INTEGER
+1
+2
+3
+4
+5
+
+query
+select id from o where exists (select 1 from i where k = 10 and n = id) order by id
+----
+INTEGER
+1
+2
+
+error
+select id from o where exists (select 1 from i as o where o.v = 1)
+----
+there is no column v
+
+error
+select id from o where exists (select missing from i)
+----
+there is no column missing
+
+error
+select k, (select max(n) from i where i.n = o.v) from o group by k
+----
+v has many values for each group
+
+# what cannot become a join is an error and never a wrong result
+error
+select id, (select count(*) from i where i.k < o.k) from o
+----
+this subquery uses a column of the query around it in a condition below GROUP BY, DISTINCT or an aggregate function that is not a single =
+
+error
+select id, (select distinct n from i where i.k < o.k) from o
+----
+in a condition below GROUP BY, DISTINCT or an aggregate function that is not a single =
+
+error
+select id from o where v in (select n from i where i.k < o.k group by n)
+----
+in a condition below GROUP BY, DISTINCT or an aggregate function that is not a single =
+
+# EXISTS does not need DISTINCT
+query
+select id from o where exists (select distinct n from i where i.k < o.k) order by id
+----
+INTEGER
+2
+4
+5
+
+error
+select id, (select sum(n + o.v) from i where i.k = o.k) from o
+----
+in GROUP BY or in an aggregate function
+
+error
+select id, (select n from i where i.k = o.k order by n limit 1) from o
+----
+this subquery uses a column of the query around it below LIMIT
+
+error
+select id from o where k in (select k from i where i.k = o.k union all select 1)
+----
+inside of UNION ALL
+
+error
+select id from o where exists (select 1 from i left join clean as c on c.k = i.k and c.n = o.id)
+----
+in a condition of an outer join or of a subquery inside of it
+
+error
+select id from o where exists (select 1 from i where i.k = o.k and i.n in (select c.n from clean as c where c.k = o.k))
+----
+of an outer join or of a subquery inside of it
+
+query
+select id from o where exists (select 1 from (select count(*) as c from i where i.k = o.k) as d where c = 0) order by id
+----
+INTEGER
+3
+4
+
+error
+select id from o where exists (select 1 from (select count(*) as c from i where i.k = o.k) as d, clean where c = 0)
+----
+below an aggregate function of a table in FROM
+
+error
+select o.id from o left join i on exists (select 1 from clean as c where c.k = o.k and c.n = i.n)
+----
+a subquery in ON of an outer join that uses columns of both sides is not supported
+
+# a subquery is computed once and completely
+error
+select case when false then (select 1 / 0) end
+----
+division by zero
+
+error
+select (select 1 / 0) from nothing
+----
+division by zero

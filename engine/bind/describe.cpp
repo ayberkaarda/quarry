@@ -1,0 +1,364 @@
+#include "engine/bind/plan.hpp"
+#include "engine/common/text.hpp"
+#include "engine/sql/print.hpp"
+
+#include <format>
+#include <map>
+#include <set>
+#include <string_view>
+#include <utility>
+
+namespace quarry::bind {
+
+namespace {
+
+std::string_view symbol(Operation operation) {
+    switch (operation) {
+    case Operation::add:
+        return "+";
+    case Operation::subtract:
+    case Operation::days_between:
+        return "-";
+    case Operation::multiply:
+        return "*";
+    case Operation::divide:
+        return "/";
+    case Operation::modulo:
+        return "%";
+    case Operation::equal:
+        return "=";
+    case Operation::not_equal:
+        return "<>";
+    case Operation::less:
+        return "<";
+    case Operation::less_equal:
+        return "<=";
+    case Operation::greater:
+        return ">";
+    case Operation::greater_equal:
+        return ">=";
+    case Operation::logical_and:
+        return "AND";
+    case Operation::logical_or:
+        return "OR";
+    case Operation::like:
+        return "LIKE";
+    case Operation::concatenate:
+        return "||";
+    default:
+        return "";
+    }
+}
+
+std::string_view function(Operation operation) {
+    switch (operation) {
+    case Operation::absolute:
+        return "abs";
+    case Operation::round:
+        return "round";
+    case Operation::floor:
+        return "floor";
+    case Operation::ceiling:
+        return "ceil";
+    case Operation::square_root:
+        return "sqrt";
+    case Operation::coalesce:
+        return "coalesce";
+    case Operation::null_if:
+        return "nullif";
+    case Operation::length:
+        return "length";
+    case Operation::lower:
+        return "lower";
+    case Operation::upper:
+        return "upper";
+    case Operation::trim:
+        return "trim";
+    default:
+        return "substring";
+    }
+}
+
+std::string_view name(AggregateFunction function) {
+    switch (function) {
+    case AggregateFunction::sum:
+        return "sum";
+    case AggregateFunction::average:
+        return "avg";
+    case AggregateFunction::minimum:
+        return "min";
+    case AggregateFunction::maximum:
+        return "max";
+    default:
+        return "count";
+    }
+}
+
+std::string_view name(JoinKind kind) {
+    switch (kind) {
+    case JoinKind::inner:
+        return "inner";
+    case JoinKind::left:
+        return "left";
+    case JoinKind::full:
+        return "full";
+    case JoinKind::semi:
+        return "semi";
+    case JoinKind::anti:
+        return "anti";
+    case JoinKind::single:
+        return "single";
+    case JoinKind::mark:
+        break;
+    }
+    return "mark";
+}
+
+class Printer {
+  public:
+    void print(const Plan& plan, std::size_t depth) {
+        add_names(plan);
+        write(plan, depth);
+    }
+    std::vector<std::string> take() { return std::move(lines_); }
+
+  private:
+    // ---- names of columns
+
+    /// The inputs come first, because the name of a column can be made from theirs.
+    void add_names(const Plan& plan) {
+        for (const PlanPtr& input : plan.inputs)
+            add_names(*input);
+        const auto* scan = std::get_if<Scan>(&plan.node);
+        const auto* project = std::get_if<Project>(&plan.node);
+        const auto* aggregate = std::get_if<Aggregate>(&plan.node);
+        for (std::size_t index = 0; index < plan.columns.size(); ++index) {
+            const PlanColumn& column = plan.columns[index];
+            if (names_.contains(column.id))
+                continue;
+            std::string text = column.name;
+            if (scan != nullptr && used_.contains(text)) {
+                text.insert(0, scan->alias + ".");
+            } else if (text.empty() && project != nullptr) {
+                text = write(project->expressions[index]);
+            } else if (text.empty() && aggregate != nullptr) {
+                const std::size_t groups = aggregate->groups.size();
+                text = index < groups ? write(aggregate->groups[index])
+                                      : write(aggregate->calls[index - groups]);
+            }
+            static constexpr std::size_t longest = 80;
+            if (text.empty() || text.size() > longest)
+                text = "column";
+            std::string unique = text;
+            for (std::size_t number = 2; !used_.insert(unique).second; ++number)
+                unique = std::format("{}#{}", text, number);
+            names_.emplace(column.id, std::move(unique));
+        }
+    }
+    [[nodiscard]] std::string name_of(std::size_t id) const {
+        const auto found = names_.find(id);
+        return found == names_.end() ? std::format("column {}", id) : found->second;
+    }
+
+    // ---- expressions
+
+    [[nodiscard]] std::string list(const std::vector<Expression>& expressions, std::string_view between,
+                                   std::size_t begin = 0) const {
+        std::string text;
+        for (std::size_t index = begin; index < expressions.size(); ++index) {
+            if (index > begin)
+                text += between;
+            text += write(expressions[index]);
+        }
+        return text;
+    }
+
+    /// Like `write`, with parentheses if there is an operator.
+    [[nodiscard]] std::string part(const Expression& expression) const {
+        const bool open =
+            !symbol(expression.operation).empty() || expression.operation == Operation::between ||
+            expression.operation == Operation::in_list || expression.operation == Operation::is_null ||
+            expression.operation == Operation::logical_not || expression.operation == Operation::add_days ||
+            expression.operation == Operation::add_interval;
+        return open ? "(" + write(expression) + ")" : write(expression);
+    }
+
+    [[nodiscard]] static std::string constant(const Expression& expression) {
+        std::string text = to_text(expression.value, 0);
+        if (!expression.value.is_valid(0))
+            return "NULL";
+        switch (expression.type.id) {
+        case TypeId::varchar: {
+            std::string quoted = "'";
+            for (const char character : text)
+                quoted += character == '\'' ? "''" : std::string(1, character);
+            return quoted + "'";
+        }
+        case TypeId::date:
+            return "DATE '" + text + "'";
+        case TypeId::timestamp:
+            return "TIMESTAMP '" + text + "'";
+        default:
+            return text;
+        }
+    }
+
+    [[nodiscard]] std::string choice(const Expression& expression) const {
+        const bool match = expression.operation == Operation::match;
+        const auto& arguments = expression.arguments;
+        std::string text = "CASE";
+        if (match)
+            text += " " + write(arguments[0]);
+        for (std::size_t index = match ? 1 : 0; index + 1 < arguments.size(); index += 2)
+            text += " WHEN " + write(arguments[index]) + " THEN " + write(arguments[index + 1]);
+        return text + " ELSE " + write(arguments.back()) + " END";
+    }
+
+    // NOLINTNEXTLINE(misc-no-recursion)
+    [[nodiscard]] std::string write(const Expression& expression) const {
+        const auto& arguments = expression.arguments;
+        if (const std::string_view sign = symbol(expression.operation); !sign.empty())
+            return std::format("{} {} {}", part(arguments[0]), sign, part(arguments[1]));
+        switch (expression.operation) {
+        case Operation::constant:
+            return constant(expression);
+        case Operation::column:
+            return name_of(expression.index);
+        case Operation::cast:
+            return std::format("CAST({} AS {})", write(arguments[0]), expression.type.to_string());
+        case Operation::negate:
+            return "-" + part(arguments[0]);
+        case Operation::logical_not:
+            return "NOT " + part(arguments[0]);
+        case Operation::is_null:
+            return part(arguments[0]) + " IS NULL";
+        case Operation::between:
+            return std::format("{} BETWEEN {} AND {}", part(arguments[0]), part(arguments[1]),
+                               part(arguments[2]));
+        case Operation::in_list:
+            return std::format("{} IN ({})", part(arguments[0]), list(arguments, ", ", 1));
+        case Operation::choose:
+        case Operation::match:
+            return choice(expression);
+        case Operation::extract:
+            return std::format("EXTRACT({} FROM {})", sql::name(expression.field), write(arguments[0]));
+        case Operation::add_days:
+            return std::format("{} {} {}", part(arguments[0]), expression.count < 0 ? "-" : "+",
+                               part(arguments[1]));
+        case Operation::add_interval:
+            return std::format("{} + INTERVAL '{}' {}", part(arguments[0]), expression.count,
+                               sql::name(expression.field));
+        case Operation::round:
+            return std::format("round({}, {})", write(arguments[0]), expression.count);
+        default:
+            return std::format("{}({})", function(expression.operation), list(arguments, ", "));
+        }
+    }
+
+    [[nodiscard]] std::string write(const AggregateCall& call) const {
+        return std::format("{}({}{})", name(call.function), call.distinct ? "DISTINCT " : "",
+                           call.argument ? write(*call.argument) : "*");
+    }
+
+    // ---- steps
+
+    [[nodiscard]] std::string conditions(const std::vector<Expression>& expressions) const {
+        std::string text;
+        for (const Expression& expression : expressions)
+            text += (text.empty() ? "" : " AND ") +
+                    (expressions.size() == 1 ? write(expression) : part(expression));
+        return text;
+    }
+
+    [[nodiscard]] std::string columns(const Plan& plan) const {
+        std::string text;
+        for (const PlanColumn& column : plan.columns)
+            text += (text.empty() ? "" : ", ") + name_of(column.id);
+        return text;
+    }
+
+    [[nodiscard]] std::string write_project(const Plan& plan, const Project& project) const {
+        std::string text = "project ";
+        for (std::size_t index = 0; index < project.expressions.size(); ++index) {
+            const std::string value = write(project.expressions[index]);
+            const std::string name = name_of(plan.columns[index].id);
+            text += (index == 0 ? "" : ", ") + value + (value == name ? "" : " AS " + name);
+        }
+        return project.expressions.empty() ? "project nothing" : text;
+    }
+
+    [[nodiscard]] std::string write_aggregate(const Aggregate& aggregate) const {
+        if (aggregate.calls.empty())
+            return "distinct " + list(aggregate.groups, ", ");
+        std::string text = "aggregate ";
+        for (std::size_t index = 0; index < aggregate.calls.size(); ++index)
+            text += (index == 0 ? "" : ", ") + write(aggregate.calls[index]);
+        return aggregate.groups.empty() ? text : text + " by " + list(aggregate.groups, ", ");
+    }
+
+    [[nodiscard]] std::string write_sort(const Sort& sort) const {
+        std::string text = "sort by ";
+        for (std::size_t index = 0; index < sort.keys.size(); ++index) {
+            const SortKey& key = sort.keys[index];
+            text += (index == 0 ? "" : ", ") + name_of(key.column) + (key.descending ? " DESC" : "") +
+                    (key.nulls_first ? " NULLS FIRST" : "");
+        }
+        return sort.most ? std::format("{}, top {}", text, *sort.most) : text;
+    }
+
+    [[nodiscard]] std::string write_join(const Join& join) const {
+        const bool pairs = join.kind == JoinKind::inner && join.keys.empty() && join.conditions.empty();
+        std::string text = pairs ? "cross join" : std::format("{} join", name(join.kind));
+        for (std::size_t index = 0; index < join.keys.size(); ++index) {
+            text += (index == 0 ? " on " : " AND ") + part(join.keys[index].left) + " = " +
+                    part(join.keys[index].right);
+        }
+        if (!join.conditions.empty())
+            text += " if " + conditions(join.conditions);
+        return join.member ? text + " in " + write(*join.member) : text;
+    }
+
+    [[nodiscard]] std::string step(const Plan& plan) const {
+        if (const auto* scan = std::get_if<Scan>(&plan.node)) {
+            const std::string alias = same_name(scan->alias, scan->table->name) ? "" : " AS " + scan->alias;
+            return std::format("scan {}{}{}{}", scan->table->name, alias, plan.columns.empty() ? "" : ": ",
+                               columns(plan));
+        }
+        if (const auto* filter = std::get_if<Filter>(&plan.node))
+            return "filter " + conditions(filter->conditions);
+        if (const auto* project = std::get_if<Project>(&plan.node))
+            return write_project(plan, *project);
+        if (const auto* aggregate = std::get_if<Aggregate>(&plan.node))
+            return write_aggregate(*aggregate);
+        if (const auto* sort = std::get_if<Sort>(&plan.node))
+            return write_sort(*sort);
+        if (const auto* join = std::get_if<Join>(&plan.node))
+            return write_join(*join);
+        if (const auto* limit = std::get_if<Limit>(&plan.node)) {
+            return (limit->count ? std::format("limit {}", *limit->count) : std::string("no limit")) +
+                   (limit->offset > 0 ? std::format(" offset {}", limit->offset) : "");
+        }
+        return std::holds_alternative<OneRow>(plan.node) ? "one row" : "union all";
+    }
+
+    // NOLINTNEXTLINE(misc-no-recursion)
+    void write(const Plan& plan, std::size_t depth) {
+        lines_.push_back(std::string(depth * 2, ' ') + step(plan));
+        for (const PlanPtr& input : plan.inputs)
+            write(*input, depth + 1);
+    }
+
+    std::map<std::size_t, std::string> names_;
+    std::set<std::string> used_;
+    std::vector<std::string> lines_;
+};
+
+} // namespace
+
+std::vector<std::string> describe(const Plan& plan) {
+    Printer printer;
+    printer.print(plan, 0);
+    return printer.take();
+}
+
+} // namespace quarry::bind

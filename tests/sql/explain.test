@@ -1,0 +1,284 @@
+# EXPLAIN shows the plan and runs nothing. The first input of a join is its left side.
+statement
+create table o as select 1 as id, 10 as k, 5 as v, 'x' as s
+
+statement
+create table i as select 10 as k, 1 as n, 1.5 as d
+
+query
+explain select 1
+----
+VARCHAR
+project 1
+  one row
+
+query
+explain select 1 / 0
+----
+VARCHAR
+project CAST(1 AS DOUBLE) / CAST(0 AS DOUBLE) AS 1 / 0
+  one row
+
+# a condition between two tables becomes a key, one on a single table goes to its scan
+query
+explain select id from o, i where o.k = i.k and v > 3 and n + 1 = 2
+----
+VARCHAR
+project id
+  filter (n + 1) = 2
+    inner join on k = i.k
+      filter v > 3
+        scan o: id, k, v
+      scan i: i.k, n
+
+query
+explain select id from o left join i on o.k = i.k and n = 1 and v = 5 where id = 1 and n is null
+----
+VARCHAR
+project id
+  filter n IS NULL
+    left join on k = i.k if v = 5
+      filter id = 1
+        scan o: id, k, v
+      filter n = 1
+        scan i: i.k, n
+
+query
+explain select id from o full join i on o.k = i.k and n = 1 where id = 1
+----
+VARCHAR
+project id
+  filter id = 1
+    full join on k = i.k if n = 1
+      scan o: id, k
+      scan i: i.k, n
+
+query
+explain select id from i right join o on o.k = i.k and v < n
+----
+VARCHAR
+project id
+  left join on k = i.k if v < n
+    scan o: id, k, v
+    scan i: i.k, n
+
+query
+explain select count(*) from o, i
+----
+VARCHAR
+project count(*)
+  aggregate count(*)
+    cross join
+      scan o
+      scan i
+
+# only what cannot fail is moved
+query
+explain select id from o, i where o.k = i.k and id / v > 1 and v <> 0
+----
+VARCHAR
+project id
+  filter (CAST(id AS DOUBLE) / CAST(v AS DOUBLE)) > CAST(1 AS DOUBLE)
+    inner join on k = i.k
+      filter v <> 0
+        scan o: id, k, v
+      scan i: i.k
+
+query
+explain select o.id from o, o as p where o.k = p.k and o.id + p.id > 3
+----
+VARCHAR
+project id
+  filter (id + p.id) > 3
+    inner join on k = p.k
+      scan o: id, k
+      scan o AS p: p.id, p.k
+
+query
+explain select id from o join i on o.k = i.k and id + 1 = n
+----
+VARCHAR
+project id
+  inner join on k = i.k if (id + 1) = n
+    scan o: id, k
+    scan i: i.k, n
+
+query
+explain select id from o join i on id + 1 = n and o.k = i.k
+----
+VARCHAR
+project id
+  inner join on (id + 1) = n AND k = i.k
+    scan o: id, k
+    scan i: i.k, n
+
+# through a projection, a UNION ALL and the groups of an aggregation
+query
+explain select x from (select id as x, k from o where v = 1 union all select n, k from i) as u where k = 10
+----
+VARCHAR
+project x
+  union all
+    project id, k
+      filter (v = 1) AND (k = 10)
+        scan o: id, k, v
+    project n, i.k
+      filter i.k = 10
+        scan i: i.k, n
+
+query
+explain select * from (select k, count(*) as c from o group by k) as g where k = 10 and c > 1
+----
+VARCHAR
+project k, count(*)
+  project k, count(*)
+    filter count(*) > CAST(1 AS BIGINT)
+      aggregate count(*) by k
+        filter k = 10
+          scan o: k
+
+# EXISTS and IN become semi and anti joins, and marks if the result is a value
+query
+explain select id from o where exists (select * from i where i.k = o.k and n > v)
+----
+VARCHAR
+project id
+  semi join on k = i.k if n > v
+    scan o: id, k, v
+    scan i: i.k, n
+
+query
+explain select id from o where not exists (select * from i where i.k = o.k) and k in (select k from i)
+----
+VARCHAR
+project id
+  semi join on k = i.k#2
+    anti join on k = i.k
+      scan o: id, k
+      scan i: i.k
+    project i.k#2
+      scan i: i.k#2
+
+query
+explain select id from o where k not in (select k from i)
+----
+VARCHAR
+project id
+  anti join in k = i.k
+    scan o: id, k
+    project i.k
+      scan i: i.k
+
+query
+explain select id from o where k not in (select n from i where i.k = o.k)
+----
+VARCHAR
+project id
+  anti join on k = i.k in k = n
+    scan o: id, k
+    project n, i.k
+      scan i: i.k, n
+
+query
+explain select id, k in (select k from i) from o where id = 1 or exists (select 1 from i)
+----
+VARCHAR
+project id, mark#2
+  mark join in k = i.k
+    filter (id = 1) OR mark
+      mark join
+        scan o: id, k
+        scan i
+    project i.k
+      scan i: i.k
+
+# a correlated value is grouped by the column that is compared, and count gives 0 for no rows
+query
+explain select id from o where v > (select sum(n) from i where i.k = o.k)
+----
+VARCHAR
+project id
+  filter CAST(v AS DECIMAL(38,0)) > sum(n)
+    single join on k = i.k
+      scan o: id, k, v
+      aggregate sum(n) by i.k
+        scan i: i.k, n
+
+query
+explain select id, (select count(*) from i where i.k = o.k) as c from o
+----
+VARCHAR
+project id, coalesce(count(*), 0) AS c
+  single join on k = i.k
+    scan o: id, k
+    aggregate count(*) by i.k
+      scan i: i.k
+
+query
+explain select (select n from i)
+----
+VARCHAR
+project n
+  single join
+    one row
+    project n
+      scan i: n
+
+# what all parts of an OR have in common can be a key
+query
+explain select id from o, i where (o.k = i.k and v = 1 and n = 2) or (o.k = i.k and v = 3 and n = 4)
+----
+VARCHAR
+project id
+  inner join on k = i.k if ((v = 1) AND (n = 2)) OR ((v = 3) AND (n = 4))
+    scan o: id, k, v
+    scan i: i.k, n
+
+# ORDER BY with LIMIT keeps only the rows it needs
+query
+explain select id from o order by v desc, id nulls first limit 10 offset 5
+----
+VARCHAR
+limit 10 offset 5
+  project id
+    sort by v DESC, id NULLS FIRST, top 15
+      project id, v
+        scan o: id, v
+
+query
+explain select distinct s from o order by s
+----
+VARCHAR
+sort by s
+  distinct s
+    project s
+      scan o: s
+
+query
+explain with w as (select id, k as key, s from o) select a.key, b.id from w as a join w as b using (key)
+----
+VARCHAR
+project k, id
+  inner join on k = o.k
+    project k
+      scan o: k
+    project id, o.k
+      scan o: id, o.k
+
+query
+explain select case when s like 'x%' then cast(v as varchar) || '''' end, extract(year from date '2026-01-02' + id), sum(distinct v) from o group by 1, 2
+----
+VARCHAR
+project CASE WHEN s LIKE 'x%' THEN CAST(v AS VARCHAR) || '''' ELSE NULL END, EXTRACT(YEAR FROM DATE '2026-01-02' + CAST(id AS BIGINT)), sum(DISTINCT v)
+  aggregate sum(DISTINCT v) by CASE WHEN s LIKE 'x%' THEN CAST(v AS VARCHAR) || '''' ELSE NULL END, EXTRACT(YEAR FROM DATE '2026-01-02' + CAST(id AS BIGINT))
+    scan o: id, v, s
+
+error
+explain analyze select 1
+----
+EXPLAIN ANALYZE is not supported yet; EXPLAIN shows the plan without running it
+
+error
+explain select missing from o
+----
+there is no column missing

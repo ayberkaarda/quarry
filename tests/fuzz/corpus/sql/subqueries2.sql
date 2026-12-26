@@ -1,0 +1,16 @@
+select id from o as a where exists (select 1 from o as b where b.k = a.k and b.id <> a.id) order by id;
+select id, (select max(n) from i where i.k = o.k), (select count(*) from i where i.k = o.k), (select count(n) from i where i.k = o.k) from o order by id;
+select id, (select count(*) + 1 from i where i.k = o.k), (select count(*) * 10 + sum(n) from i where i.k = o.k), (select coalesce(sum(n), -1) from i where i.k = o.k) from o order by id;
+select id, (select count(*) from i where i.k = o.k having count(*) > 0) from o order by id;
+select id, (select count(*) from i where i.k = o.k having count(*) = 0) from o order by id;
+select id, (select count(*) from i where i.k = o.k and o.v > 5) from o order by id;
+select id, (select count(*) from i where o.v > 5) from o order by id;
+select id from o where (select count(*) from i where i.k = o.k) = 0 order by id;
+select id, (select n from i where i.k = 20), (select n from nothing) from o where id < 3 order by id;
+select id, (select k from clean where n = o.id), (select 7 from clean where n = o.id), (select o.v from clean where n = o.id) from o order by id;
+select (select max(k) from o), (select min(k) from i) + 1;
+select id from o where v = (select max(v) from o);
+select id from o where v > (select avg(v) from o as p where p.k = o.k) order by id;
+select id, (select sum(p.v) from o as p where p.id <= 3 and p.k = o.k group by p.k) from o order by id;
+select id, case when id = 1 then (select max(n) from i) else 0 end from o order by id;
+select (select 1 where false), (select null), (select 'x');
