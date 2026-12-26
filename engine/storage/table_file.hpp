@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/common/workers.hpp"
 #include "engine/storage/catalogue.hpp"
 #include "engine/storage/encoding.hpp"
 #include "engine/storage/file.hpp"
@@ -103,7 +104,8 @@ struct StoredTable {
 /// Writes tables one after the other. Not more than one row group is in memory.
 class TableWriter {
   public:
-    explicit TableWriter(ByteSink& sink);
+    /// The columns of a row group are encoded by all `workers`, if there are some.
+    explicit TableWriter(ByteSink& sink, Workers* workers = nullptr);
     ~TableWriter();
     TableWriter(const TableWriter&) = delete;
     TableWriter(TableWriter&&) = delete;
