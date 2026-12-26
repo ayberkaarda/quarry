@@ -249,6 +249,17 @@ const ColumnFacts& Estimator::facts(std::size_t column) const {
     return found == facts_.end() ? nothing : found->second;
 }
 
+void Estimator::begin_side(const Plan& side) {
+    const auto [known, is_new] = sides_.try_emplace(&side);
+    if (is_new) {
+        known->second.reserve(side.columns.size());
+        for (const PlanColumn& column : side.columns)
+            known->second.push_back(facts(column.id));
+    }
+    for (std::size_t index = 0; index < side.columns.size(); ++index)
+        facts_[side.columns[index].id] = known->second[index];
+}
+
 // ---- steps
 
 // NOLINTNEXTLINE(misc-no-recursion)

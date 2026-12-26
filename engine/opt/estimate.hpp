@@ -92,6 +92,9 @@ class Estimator {
 
     [[nodiscard]] const ColumnFacts& facts(std::size_t column) const;
     ColumnFacts& change_facts(std::size_t column) { return facts_[column]; }
+    /// Outside of an outer join the columns of its `side` have more nulls. Each look at the join
+    /// begins with this, which gives them the facts from before the first look.
+    void begin_side(const bind::Plan& side);
 
     /// The share of rows for which all conditions are true. Bounds of the same column belong together.
     double share_of(std::span<const bind::Expression> conditions, std::vector<ShareNote>* notes = nullptr);
@@ -127,6 +130,7 @@ class Estimator {
     const bind::PlanText* texts_;
     std::unordered_map<std::size_t, ColumnFacts> facts_;
     std::unordered_map<const bind::Plan*, StepEstimate> steps_;
+    std::unordered_map<const bind::Plan*, std::vector<ColumnFacts>> sides_; // one for each column
     std::size_t scans_ = 0;
     Basis basis_ = Basis::counted;
 };

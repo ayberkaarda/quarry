@@ -325,6 +325,9 @@ void JoinGraph::add_key(const JoinKey& key) {
 void JoinGraph::estimate_dependent(Relation& relation) {
     const Plan& plan = *relation.joined_by;
     const auto& join = std::get<Join>(plan.node);
+    const bool pads = join.kind == JoinKind::left || join.kind == JoinKind::single;
+    if (pads)
+        estimator_.begin_side(*relation.plan);
     std::vector<std::pair<const Expression*, const Expression*>> keys;
     keys.reserve(join.keys.size() + 1);
     for (const JoinKey& key : join.keys)
@@ -378,7 +381,7 @@ void JoinGraph::estimate_dependent(Relation& relation) {
     }
     if (join.kind == JoinKind::mark)
         estimator_.change_facts(plan.columns.back().id) = {.distinct = 2, .truth = any};
-    if (join.kind == JoinKind::left || join.kind == JoinKind::single) {
+    if (pads) {
         for (const PlanColumn& column : relation.plan->columns) {
             ColumnFacts& facts = estimator_.change_facts(column.id);
             facts.nulls = 1 - ((1 - facts.nulls) * any);
