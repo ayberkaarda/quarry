@@ -3,6 +3,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <chrono>
 #include <string>
 
 using namespace quarry;
@@ -82,6 +83,37 @@ TEST_CASE("a cast that fails while the query runs names its place", "[api]") {
     REQUIRE(result.error().where);
     CHECK(query.substr(result.error().where->begin) == "cast('abc' as integer)");
     CHECK(result.error().where->end == query.size());
+}
+
+TEST_CASE("the time to bind a list grows with its length only", "[api]") {
+    const Database database;
+    Connection connection(database);
+    REQUIRE(connection.query("create table t as select 1 a"));
+    const auto list = [](std::string_view begin, std::string_view end) {
+        std::string result;
+        for (int number = 1; number <= 1'000; ++number) {
+            result += number == 1 ? "" : ",";
+            result += begin;
+            result += repeat("a+", 200) + std::to_string(number);
+            result += end;
+        }
+        return result;
+    };
+    // LIMIT 0 computes nothing, so this is the time to read and bind.
+    const auto time = [&](const std::string& query) {
+        const auto begin = std::chrono::steady_clock::now();
+        const auto result = connection.query(query + " limit 0");
+        const std::chrono::duration<double> duration = std::chrono::steady_clock::now() - begin;
+        INFO((result ? "" : result.error().message));
+        REQUIRE(result);
+        return duration.count();
+    };
+    const std::string plain = list("", "");
+    const double once = time("select " + plain + " from t");
+    // Each of these takes far longer if every expression is compared with every other one.
+    CHECK(time("select " + plain + " from t group by " + plain) < 10 * once);
+    CHECK(time("select " + list("sum(", ")") + " from t") < 10 * once);
+    CHECK(time("select a from t order by " + plain) < 10 * once);
 }
 
 TEST_CASE("the deepest expressions run", "[api]") {

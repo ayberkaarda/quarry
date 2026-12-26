@@ -595,7 +595,7 @@ Result<Expression> ExpressionBinder::aggregate(AggregateFunction function, const
         return fail(ErrorCode::binding, std::format("{} cannot be used in {}", name, clause),
                     clause == "WHERE" ? "conditions on groups belong into HAVING" : "", where);
     }
-    AggregateCall result{function, std::nullopt, node.distinct, bigint, where};
+    AggregateCall result{function, std::nullopt, node.distinct, bigint, where, 0};
     if (node.star) {
         result.function = AggregateFunction::count_rows;
     } else {
@@ -612,12 +612,13 @@ Result<Expression> ExpressionBinder::aggregate(AggregateFunction function, const
             result.type = argument.type;
             result.distinct = false; // changes nothing
         }
+        result.hash = argument.hash();
         result.argument = std::move(argument);
     }
     std::size_t index = 0;
     for (; index < aggregates->size(); ++index) {
         const AggregateCall& other = (*aggregates)[index];
-        if (other.function == result.function && other.distinct == result.distinct &&
+        if (other.hash == result.hash && other.function == result.function && other.distinct == result.distinct &&
             other.argument.has_value() == result.argument.has_value() &&
             (!other.argument || other.argument->same(*result.argument))) {
             break;

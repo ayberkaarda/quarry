@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <format>
+#include <map>
+#include <optional>
 #include <utility>
 
 namespace quarry::bind {
@@ -74,26 +76,89 @@ Result<std::optional<std::uint64_t>> row_count(const sql::ExpressionPtr& express
                 {}, expression->where);
 }
 
-/// Turns an expression over the input of an aggregation into one over its result.
-Result<Expression> lift(Expression expression, const std::vector<Expression>& groups, const Scope& scope) {
-    for (std::size_t index = 0; index < groups.size(); ++index) {
-        if (expression.same(groups[index]))
-            return make_column(index, expression.type, expression.where);
+/// Finds an expression in a list without comparing it with all of them, which
+/// takes too long for thousands of long expressions.
+class ExpressionIndex {
+  public:
+    explicit ExpressionIndex(const std::vector<Expression>& list) : list_(list) {
+        for (std::size_t index = 0; index < list.size(); ++index)
+            places_.emplace(list[index].hash(), index);
     }
-    if (expression.operation == Operation::aggregate) {
-        return make_column(groups.size() + expression.index, expression.type, expression.where);
+
+    /// The first place in the list.
+    [[nodiscard]] std::optional<std::size_t> find(const Expression& expression, std::uint64_t hash) const {
+        const auto [begin, end] = places_.equal_range(hash);
+        const auto found = std::find_if(
+            begin, end, [&](const auto& place) { return expression.same(list_[place.second]); });
+        return found == end ? std::nullopt : std::optional(found->second);
     }
-    if (expression.operation == Operation::column) {
-        const std::string& name = scope.columns[expression.index].name;
-        return fail(ErrorCode::binding, std::format("{} has many values for each group", name),
-                    std::format("add {} to GROUP BY, or use an aggregate function like min({})", name, name),
-                    expression.where);
+    /// Has to be called after an expression was added to the list.
+    void add_last(std::uint64_t hash) { places_.emplace(hash, list_.size() - 1); }
+
+  private:
+    const std::vector<Expression>& list_;
+    std::multimap<std::uint64_t, std::size_t> places_;
+};
+
+/// Turns expressions over the input of an aggregation into ones over its result.
+class Lifter {
+  public:
+    Lifter(const std::vector<Expression>& groups, const Scope& scope)
+        : groups_(groups), index_(groups), scope_(scope) {}
+
+    Result<Expression> lift(Expression expression) {
+        nodes_.clear();
+        measure(expression);
+        next_ = 0;
+        return replace(std::move(expression));
     }
-    for (Expression& argument : expression.arguments) {
-        QUARRY_ASSIGN(argument, lift(std::move(argument), groups, scope));
+
+  private:
+    struct Node {
+        std::uint64_t hash = 0;
+        std::size_t end = 0; // the number of the node after this one and everything below it
+    };
+
+    /// Numbers the nodes from the top to the bottom.
+    std::uint64_t measure(const Expression& expression) {
+        const std::size_t number = nodes_.size();
+        nodes_.emplace_back();
+        std::vector<std::uint64_t> hashes;
+        hashes.reserve(expression.arguments.size());
+        for (const Expression& argument : expression.arguments)
+            hashes.push_back(measure(argument));
+        nodes_[number] = {expression.hash_with(hashes), nodes_.size()};
+        return nodes_[number].hash;
     }
-    return expression;
-}
+
+    Result<Expression> replace(Expression expression) {
+        const Node node = nodes_[next_++];
+        if (const auto group = index_.find(expression, node.hash)) {
+            next_ = node.end;
+            return make_column(*group, expression.type, expression.where);
+        }
+        if (expression.operation == Operation::aggregate) {
+            return make_column(groups_.size() + expression.index, expression.type, expression.where);
+        }
+        if (expression.operation == Operation::column) {
+            const std::string& name = scope_.columns[expression.index].name;
+            return fail(
+                ErrorCode::binding, std::format("{} has many values for each group", name),
+                std::format("add {} to GROUP BY, or use an aggregate function like min({})", name, name),
+                expression.where);
+        }
+        for (Expression& argument : expression.arguments) {
+            QUARRY_ASSIGN(argument, replace(std::move(argument)));
+        }
+        return expression;
+    }
+
+    const std::vector<Expression>& groups_;
+    ExpressionIndex index_;
+    const Scope& scope_;
+    std::vector<Node> nodes_;
+    std::size_t next_ = 0;
+};
 
 class QueryBinder {
   public:
@@ -338,10 +403,11 @@ class QueryBinder {
         QUARRY_CHECK(check_length(aggregates.size(), "the list of aggregate functions", select.range));
 
         if (!groups.empty() || !aggregates.empty() || having) {
+            Lifter lifter(groups, scope);
             for (Expression& item : items)
-                QUARRY_ASSIGN(item, lift(std::move(item), groups, scope));
+                QUARRY_ASSIGN(item, lifter.lift(std::move(item)));
             if (having)
-                QUARRY_ASSIGN(*having, lift(std::move(*having), groups, scope));
+                QUARRY_ASSIGN(*having, lifter.lift(std::move(*having)));
             std::vector<ColumnInfo> results;
             for (const Expression& group : groups)
                 results.push_back({"", group.type});
@@ -373,6 +439,9 @@ class QueryBinder {
                                              std::vector<ColumnInfo>& columns) {
         const std::size_t visible = items.size();
         std::vector<OrderKey> keys;
+        if (order_by.empty())
+            return keys;
+        ExpressionIndex known(items);
         ExpressionBinder binder{scope, "ORDER BY", &aggregates, &select.items};
         for (const sql::OrderItem& item : order_by) {
             QUARRY_TRY(place, position(*item.expression, visible, "ORDER BY"));
@@ -388,10 +457,10 @@ class QueryBinder {
                 continue;
             }
             QUARRY_TRY(value, binder.bind(*item.expression));
-            const auto found =
-                std::ranges::find_if(items, [&](const Expression& other) { return other.same(value); });
-            keys.push_back({static_cast<std::size_t>(found - items.begin()), &item});
-            if (found != items.end())
+            const std::uint64_t hash = value.hash();
+            const auto found = known.find(value, hash);
+            keys.push_back({found.value_or(items.size()), &item});
+            if (found)
                 continue;
             if (select.distinct) {
                 return fail(ErrorCode::binding,
@@ -403,6 +472,7 @@ class QueryBinder {
             }
             columns.push_back({"", value.type});
             items.push_back(std::move(value));
+            known.add_last(items.back().hash());
         }
         return keys;
     }

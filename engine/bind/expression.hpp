@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <vector>
 
 namespace quarry::bind {
@@ -71,6 +72,11 @@ struct Expression {
 
     /// Whether both always give the same value. The place in the query does not matter.
     [[nodiscard]] bool same(const Expression& other) const;
+    /// Equal for expressions that are the same. Goes through the whole tree, so
+    /// whoever compares many expressions keeps it.
+    [[nodiscard]] std::uint64_t hash() const;
+    /// The hash if those of the arguments are known.
+    [[nodiscard]] std::uint64_t hash_with(std::span<const std::uint64_t> hashes) const;
 };
 
 [[nodiscard]] Expression make_column(std::size_t index, Type type, SourceRange where);

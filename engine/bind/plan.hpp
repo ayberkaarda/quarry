@@ -37,6 +37,7 @@ struct AggregateCall {
     bool distinct = false;
     Type type;
     SourceRange where;
+    std::uint64_t hash = 0; // of the argument
 };
 
 /// Gives the groups and then the aggregates. Without groups there is always one

@@ -51,6 +51,29 @@ bool Expression::same(const Expression& other) const {
                               [](const Expression& a, const Expression& b) { return a.same(b); });
 }
 
+std::uint64_t Expression::hash_with(std::span<const std::uint64_t> hashes) const {
+    std::uint64_t result = mix(static_cast<std::uint64_t>(operation), static_cast<std::uint64_t>(type.id));
+    result = mix(result, std::uint64_t{type.width} * 256 + type.scale);
+    result = mix(result, index);
+    result = mix(result, static_cast<std::uint64_t>(count));
+    result = mix(result, static_cast<std::uint64_t>(field));
+    if (operation == Operation::constant && value.is_valid(0)) {
+        result = mix(result, dispatch(value.type().physical(),
+                                      [&]<class T>() { return quarry::hash(value.at<T>(0)); }));
+    }
+    for (const std::uint64_t argument : hashes)
+        result = mix(result, argument);
+    return result;
+}
+
+std::uint64_t Expression::hash() const {
+    std::vector<std::uint64_t> hashes;
+    hashes.reserve(arguments.size());
+    for (const Expression& argument : arguments)
+        hashes.push_back(argument.hash());
+    return hash_with(hashes);
+}
+
 Expression make_column(std::size_t index, Type type, SourceRange where) {
     Expression result;
     result.operation = Operation::column;
