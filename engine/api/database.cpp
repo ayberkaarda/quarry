@@ -63,7 +63,7 @@ struct Runner {
         const exec::ExecuteOptions options{
             std::clamp<std::size_t>(database.options().vector_size, 1, default_vector_size)};
         QUARRY_CHECK(exec::execute(*plan, options, sink));
-        return storage::Table{"", std::move(columns), sink.rows().columns(), sink.rows().rows()};
+        return storage::Table{"", std::move(columns), sink.rows().columns(), sink.rows().rows(), nullptr, nullptr};
     }
 
     [[nodiscard]] Result<QueryResult> execute(const sql::QueryPtr& query) const {
@@ -96,6 +96,7 @@ struct Runner {
                 table->data.push_back(std::make_shared<Column>(column.type));
         }
         table->name = create.name.text;
+        storage::collect_statistics(*table);
         const std::size_t rows = table->rows;
         if (!database.create(std::move(table)))
             return exists(create.name);
@@ -205,7 +206,8 @@ Result<void> Database::append(const storage::Table& rows) {
     if (!table || table->columns != rows.columns) {
         return fail(ErrorCode::binding, std::format("the table {} has changed in the meantime", rows.name));
     }
-    state_->catalogue.put(storage::append(table, rows));
+    QUARRY_TRY(longer, storage::append(table, rows));
+    state_->catalogue.put(std::move(longer));
     return {};
 }
 

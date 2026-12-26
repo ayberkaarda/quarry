@@ -31,6 +31,7 @@ add_library(quarry_engine STATIC
   storage/csv_reader.cpp
   storage/encoding.cpp
   storage/file.cpp
+  storage/statistics.cpp
 )
 target_link_libraries(quarry_engine PUBLIC quarry_options)
 target_include_directories(quarry_engine PUBLIC ${CMAKE_CURRENT_BINARY_DIR}/generated)

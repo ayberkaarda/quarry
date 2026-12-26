@@ -12,6 +12,7 @@ add_executable(unit_tests
   parser_test.cpp
   plan_test.cpp
   random_values.cpp
+  statistics_test.cpp
   values_test.cpp
 )
 target_link_libraries(unit_tests PRIVATE quarry_engine Catch2::Catch2WithMain)
