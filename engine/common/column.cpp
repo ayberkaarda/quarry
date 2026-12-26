@@ -1,5 +1,10 @@
 #include "engine/common/column.hpp"
 
+#include <algorithm>
+#include <iterator>
+#include <type_traits>
+#include <utility>
+
 namespace quarry {
 
 Column::Column(Type type) : type_(type) {
@@ -27,6 +32,31 @@ void Column::append(const Vector& vector, const SelectionVector& selection) {
         validity_.resize(size_ + selection.count(), 1);
     }
     size_ += selection.count();
+}
+
+void Column::append(Column&& other) {
+    if (!other.validity_.empty() || !validity_.empty()) {
+        validity_.resize(size_, 1);
+        if (other.validity_.empty())
+            validity_.resize(size_ + other.size_, 1);
+        else
+            validity_.insert(validity_.end(), other.validity_.begin(), other.validity_.end());
+    }
+    dispatch(type_.physical(), [&]<class T>() {
+        auto& to = *std::get_if<std::vector<T>>(&values_);
+        auto& from = *std::get_if<std::vector<T>>(&other.values_);
+        to.insert(to.end(), from.begin(), from.end());
+        if constexpr (std::is_same_v<T, std::string_view>) {
+            other_texts_.push_back(std::move(other.texts_));
+            std::ranges::move(other.other_texts_, std::back_inserter(other_texts_));
+        }
+    });
+    size_ += other.size_;
+    other = Column(type_);
+}
+
+void Column::reserve(std::size_t rows) {
+    dispatch(type_.physical(), [&]<class T>() { std::get_if<std::vector<T>>(&values_)->reserve(rows); });
 }
 
 void Column::append_null() {

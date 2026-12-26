@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/common/error.hpp"
+
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -34,5 +36,11 @@ class Workers {
     std::size_t count_;
     std::unique_ptr<State> state_;
 };
+
+/// Calls `task` with the numbers from 0 to `count` - 1, each once, by many workers, or by this
+/// thread if there are none. Of several errors it gives the one with the smallest number, and
+/// after an error it begins no task with a larger one.
+[[nodiscard]] Result<void> run_tasks(Workers* workers, std::size_t count,
+                                     const std::function<Result<void>(std::size_t)>& task);
 
 } // namespace quarry

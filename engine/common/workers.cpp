@@ -1,10 +1,15 @@
 #include "engine/common/workers.hpp"
 
+#include "engine/common/guard.hpp"
+
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <exception>
 #include <mutex>
+#include <optional>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace quarry {
@@ -112,6 +117,36 @@ void Workers::run(std::size_t count, const std::function<void(std::size_t)>& wor
     std::unique_lock lock(state_->mutex);
     state_->remove(job);
     state_->finished.wait(lock, [&] { return job.running == 0; });
+}
+
+Result<void> run_tasks(Workers* workers, std::size_t count,
+                       const std::function<Result<void>(std::size_t)>& task) {
+    std::atomic<std::size_t> next = 0;
+    std::atomic<std::size_t> last = count;
+    std::mutex mutex; // for the error
+    std::optional<Error> error;
+    const auto work = [&](std::size_t /*number*/) {
+        while (true) {
+            const std::size_t index = next.fetch_add(1, std::memory_order_relaxed);
+            if (index >= last.load(std::memory_order_relaxed))
+                return;
+            auto done = guarded([&] { return task(index); });
+            if (done)
+                continue;
+            const std::scoped_lock lock(mutex);
+            if (index >= last.load(std::memory_order_relaxed))
+                return;
+            last.store(index, std::memory_order_relaxed);
+            error = std::move(done.error());
+        }
+    };
+    if (workers == nullptr || count <= 1)
+        work(0);
+    else
+        workers->run(count, work);
+    if (error)
+        return std::unexpected(std::move(*error));
+    return {};
 }
 
 } // namespace quarry
