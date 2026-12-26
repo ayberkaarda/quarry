@@ -9,8 +9,11 @@ add_library(quarry_engine STATIC
   common/text.cpp
   common/types.cpp
   common/vector.cpp
+  exec/aggregates.cpp
   exec/cast.cpp
   exec/evaluate.cpp
+  exec/execute.cpp
+  exec/row_table.cpp
   exec/text_functions.cpp
   sql/lexer.cpp
   sql/parser.cpp
