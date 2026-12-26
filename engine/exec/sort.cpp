@@ -614,7 +614,8 @@ SortStage::SortStage(Execution& execution, std::string_view name, std::vector<So
       memory_(execution.budget(), name, other),
       block_bytes_(memory_.is_limited() ? std::clamp<std::uint64_t>(
                                               memory_.promise() / (8 * execution.threads()), 1'024, 262'144)
-                                        : 0) {}
+                                        : 0),
+      files_(execution) {}
 
 SortStage::~SortStage() {
     execution_.free_parts(memory_.used(), runs_.size(), [this](std::size_t run) { runs_[run] = Run(); });
@@ -643,8 +644,6 @@ Result<bool> SortStage::spill_one(OperatorMemory& space) {
         }
         run = std::move(*found);
         runs_.erase(found);
-        if (file_ == nullptr)
-            QUARRY_ASSIGN(file_, execution_.create_spill_file());
         ++writing_;
     }
     auto done = guarded([&] { return write(run, space); });
@@ -660,8 +659,9 @@ Result<bool> SortStage::spill_one(OperatorMemory& space) {
 /// Collects sorted rows in a block, and writes it when it is large enough.
 class SortStage::RunWriter {
   public:
-    RunWriter(const SortStage& stage, OperatorMemory& space, std::vector<Rows::Spilled>& into)
-        : stage_(stage), space_(space), into_(into) {}
+    RunWriter(const SortStage& stage, storage::SpillFile& file, OperatorMemory& space,
+              std::vector<Rows::Spilled>& into)
+        : stage_(stage), file_(file), space_(space), into_(into) {}
 
     Result<void> add(const std::byte* row) {
         const std::size_t text_bytes = stage_.order_.layout().text_bytes(row);
@@ -682,7 +682,7 @@ class SortStage::RunWriter {
         if (stage_.execution_.options().cancel.should_stop())
             return cancelled();
         if (rows_ && rows_->count() > 0) {
-            QUARRY_TRY(block, std::move(*rows_).write(*stage_.file_));
+            QUARRY_TRY(block, std::move(*rows_).write(file_));
             into_.push_back(std::move(block));
         }
         rows_.reset();
@@ -691,16 +691,22 @@ class SortStage::RunWriter {
 
   private:
     const SortStage& stage_;
+    storage::SpillFile& file_;
     OperatorMemory& space_;
     std::vector<Rows::Spilled>& into_;
     std::optional<Rows> rows_;
 };
 
-Result<void> SortStage::write(Run& run, OperatorMemory& space) const {
-    RunWriter writer(*this, space, run.spilled);
-    for (const Entry& entry : run.entries)
-        QUARRY_CHECK(writer.add(entry.row));
-    QUARRY_CHECK(writer.write());
+Result<void> SortStage::write(Run& run, OperatorMemory& space) {
+    QUARRY_TRY_CONST(file, files_.take());
+    auto done = guarded([&]() -> Result<void> {
+        RunWriter writer(*this, *file, space, run.spilled);
+        for (const Entry& entry : run.entries)
+            QUARRY_CHECK(writer.add(entry.row));
+        return writer.write();
+    });
+    files_.give_back(file);
+    QUARRY_CHECK(std::move(done));
     run.rows.reset();
     run.entries = {};
     run.claim.clear();
@@ -725,7 +731,10 @@ Result<void> SortStage::merge_files() {
         Workspace reading(memory_, count * largest);
         std::ranges::sort(runs_, {}, &Run::count);
         Run merged;
-        RunWriter writer(*this, writing.memory(), merged.spilled);
+        // No other worker runs now, and what is in the file already is not touched.
+        QUARRY_TRY_CONST(file, files_.take());
+        files_.give_back(file);
+        RunWriter writer(*this, *file, writing.memory(), merged.spilled);
         QUARRY_CHECK(merge(
             std::span<const Run>(runs_).first(count), reading.memory(),
             [&](const std::byte* row) -> Result<bool> {
@@ -772,7 +781,7 @@ Result<void> SortStage::finish(Stage& next) {
     }
     if (execution_.tracer() != nullptr && step_) {
         execution_.tracer()->add(*step_, {.peak = memory_.peak(),
-                                          .spilled = file_ == nullptr ? 0 : file_->size(),
+                                          .spilled = files_.bytes(),
                                           .partitions = all_runs_,
                                           .spilled_partitions = spilled_runs_});
     }

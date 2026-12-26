@@ -30,6 +30,7 @@ add_library(quarry_engine STATIC
   exec/pipeline.cpp
   exec/rows.cpp
   exec/sort.cpp
+  exec/spill_pool.cpp
   exec/text_functions.cpp
   exec/trace.cpp
   exec/zones.cpp

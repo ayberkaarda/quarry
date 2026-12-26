@@ -2,6 +2,7 @@
 
 #include "engine/exec/pipeline.hpp"
 #include "engine/exec/rows.hpp"
+#include "engine/exec/spill_pool.hpp"
 
 #include <atomic>
 #include <condition_variable>
@@ -95,7 +96,7 @@ class SortStage : public Stage {
     void add(Run run);
     /// Writes one run to the file. False if none is in memory. `space` has `writer_bytes`.
     [[nodiscard]] Result<bool> spill_one(OperatorMemory& space);
-    [[nodiscard]] Result<void> write(Run& run, OperatorMemory& space) const;
+    [[nodiscard]] Result<void> write(Run& run, OperatorMemory& space);
     [[nodiscard]] std::uint64_t writer_bytes() const;
     [[nodiscard]] static std::uint64_t largest_block(std::span<const Run> runs);
     [[nodiscard]] Result<void> merge_files();
@@ -118,7 +119,7 @@ class SortStage : public Stage {
     std::condition_variable written_;
     std::size_t writing_ = 0; // workers that write to the file now
     std::vector<Run> runs_;
-    std::unique_ptr<storage::SpillFile> file_;
+    SpillPool files_;
     std::size_t all_runs_ = 0;
     std::size_t spilled_runs_ = 0;
 };

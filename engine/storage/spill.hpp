@@ -57,7 +57,8 @@ class SpillFiles {
     /// has for temporary files if it is empty. Only this user can read it. It is made for the
     /// first file, and removed at the end.
     ///
-    /// The system deletes each file when it is closed, also if the program crashes. What a
+    /// Large files are closed by a thread of their own, a moment after the query. The system deletes
+    /// each file when it is closed, also if the program crashes. What a
     /// crash leaves is the folder, and perhaps files after a power cut. The first file
     /// of the next program that uses the same `folder` removes them.
     [[nodiscard]] static std::shared_ptr<SpillFiles> in_folder(std::string folder = {});

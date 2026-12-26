@@ -1,16 +1,20 @@
 #include "engine/storage/spill.hpp"
 
+#include "engine/common/workers.hpp"
 #include "engine/storage/checksum.hpp"
 #include "engine/storage/system_file.hpp"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <condition_variable>
 #include <filesystem>
 #include <format>
 #include <mutex>
 #include <optional>
 #include <random>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -87,6 +91,12 @@ Handle create_file(const std::filesystem::path& path) {
     return Handle(CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, CREATE_NEW,
                               FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr));
 }
+/// Takes room on the disk for a file that grows to this size. If it fails, the next write says why.
+void take_room(const Handle& file, std::uint64_t size) {
+    FILE_ALLOCATION_INFO info{};
+    info.AllocationSize.QuadPart = static_cast<LONGLONG>(size);
+    static_cast<void>(SetFileInformationByHandle(file.get(), FileAllocationInfo, &info, sizeof info));
+}
 /// Opens the lock file for this program alone. While it runs, nobody else can open it.
 Handle take_lock(const std::filesystem::path& path, bool is_new) {
     return Handle(CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
@@ -109,6 +119,8 @@ Handle create_file(const std::filesystem::path& path) {
         static_cast<void>(::unlink(path.c_str()));
     return file;
 }
+/// These systems choose the places on the disk only when they write to it.
+void take_room(const Handle& /*file*/, std::uint64_t /*size*/) {}
 /// Opens the lock file for this program alone. While it runs, nobody else gets the lock.
 Handle take_lock(const std::filesystem::path& path, bool is_new) {
     const int how = is_new ? O_CREAT | O_EXCL : 0;
@@ -168,12 +180,77 @@ bool remove_folder(const std::filesystem::path& folder) {
     return std::filesystem::remove(folder, error);
 }
 
+/// Closes large files in a thread of its own. The system may still be writing them to the disk, and
+/// closing waits for that, sometimes for a second. A query that is cancelled should not.
+class Closer {
+  public:
+    Closer() = default;
+    Closer(const Closer&) = delete;
+    Closer(Closer&&) = delete;
+    Closer& operator=(const Closer&) = delete;
+    Closer& operator=(Closer&&) = delete;
+    /// All files are gone afterwards.
+    ~Closer() {
+        {
+            const std::scoped_lock lock(mutex_);
+            stop_ = true;
+        }
+        wake_.notify_all();
+        if (thread_.joinable())
+            thread_.join();
+    }
+
+    void close(Handle file, std::uint64_t size) noexcept {
+        static constexpr std::uint64_t large = std::uint64_t{1} << 20U;
+        if (size < large || !Workers::has_threads())
+            return;
+        try {
+            const std::scoped_lock lock(mutex_);
+            if (!thread_.joinable())
+                thread_ = std::thread([this] { serve(); });
+            files_.push_back(std::move(file));
+        } catch (const std::exception&) {
+            // Without memory or a thread, this one waits.
+            return;
+        }
+        wake_.notify_one();
+    }
+
+  private:
+    void serve() {
+        std::unique_lock lock(mutex_);
+        while (true) {
+            wake_.wait(lock, [this] { return stop_ || !files_.empty(); });
+            if (files_.empty())
+                return;
+            Handle file = std::move(files_.back());
+            files_.pop_back();
+            lock.unlock();
+            file.reset();
+            lock.lock();
+        }
+    }
+
+    std::mutex mutex_; // for everything below
+    std::condition_variable wake_;
+    bool stop_ = false;
+    std::vector<Handle> files_;
+    std::thread thread_;
+};
+
 class SystemSpillFile : public SpillFile {
   public:
-    SystemSpillFile(Handle file, std::string name) : file_(std::move(file)), name_(std::move(name)) {}
+    SystemSpillFile(Handle file, std::string name, std::shared_ptr<Closer> closer)
+        : file_(std::move(file)), name_(std::move(name)), closer_(std::move(closer)) {}
+    ~SystemSpillFile() override { closer_->close(std::move(file_), size()); }
+    SystemSpillFile(const SystemSpillFile&) = delete;
+    SystemSpillFile(SystemSpillFile&&) = delete;
+    SystemSpillFile& operator=(const SystemSpillFile&) = delete;
+    SystemSpillFile& operator=(SystemSpillFile&&) = delete;
 
   protected:
     Result<void> write_at(std::uint64_t offset, std::string_view bytes) override {
+        grow(offset + bytes.size());
         if (!write_all(file_, offset, bytes))
             return cannot("written", name_, last_problem());
         return {};
@@ -191,14 +268,31 @@ class SystemSpillFile : public SpillFile {
     }
 
   private:
+    /// If a file grows with every write, Windows sometimes stops all writes of the disk for a second.
+    void grow(std::uint64_t size) {
+        if (size <= room_.load(std::memory_order_relaxed))
+            return;
+        const std::scoped_lock lock(mutex_);
+        if (size <= room_.load(std::memory_order_relaxed))
+            return;
+        static constexpr std::uint64_t megabyte = 1U << 20U;
+        const std::uint64_t room = size + std::clamp(size, megabyte, 64 * megabyte);
+        take_room(file_, room);
+        room_.store(room, std::memory_order_relaxed);
+    }
+
     Handle file_;
     std::string name_;
+    std::shared_ptr<Closer> closer_;
+    std::mutex mutex_; // while it grows
+    std::atomic<std::uint64_t> room_ = 0;
 };
 
 class SpillFolder : public SpillFiles {
   public:
     explicit SpillFolder(std::string base) : base_(std::move(base)) {}
     ~SpillFolder() override {
+        closer_.reset();
         if (path_.empty())
             return;
         std::error_code error;
@@ -222,7 +316,7 @@ class SpillFolder : public SpillFiles {
         Handle file = create_file(path);
         if (!file)
             return cannot("written", name, last_problem());
-        return std::make_unique<SystemSpillFile>(std::move(file), std::move(name));
+        return std::make_unique<SystemSpillFile>(std::move(file), std::move(name), closer_);
     }
 
   private:
@@ -258,6 +352,7 @@ class SpillFolder : public SpillFiles {
     }
 
     std::string base_;
+    std::shared_ptr<Closer> closer_ = std::make_shared<Closer>();
     std::mutex mutex_; // for everything below
     std::filesystem::path path_;
     std::filesystem::path lock_path_;

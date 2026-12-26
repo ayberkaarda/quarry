@@ -2,6 +2,7 @@
 
 #include "engine/exec/pipeline.hpp"
 #include "engine/exec/rows.hpp"
+#include "engine/exec/spill_pool.hpp"
 
 #include <algorithm>
 #include <condition_variable>
@@ -82,13 +83,11 @@ class Partitions {
     [[nodiscard]] std::vector<Partition>& all() { return partitions_; }
 
     /// What has gone to files so far.
-    [[nodiscard]] std::uint64_t spilled_bytes() const;
+    [[nodiscard]] std::uint64_t spilled_bytes() const { return files_.bytes(); }
     [[nodiscard]] std::uint64_t spilled_partitions() const;
 
   private:
     [[nodiscard]] Result<void> compact(std::unique_lock<std::mutex>& lock, Partition& partition);
-    /// A file into which nobody writes now. This needs the lock.
-    [[nodiscard]] Result<storage::SpillFile*> take_file();
     [[nodiscard]] Result<void> write(std::unique_lock<std::mutex>& lock, std::size_t partition,
                                      std::vector<Rows> rows);
 
@@ -104,9 +103,7 @@ class Partitions {
     bool spilling_ = false;   // somebody writes a partition to make room
     std::size_t writing_ = 0; // workers that write to the file now
     std::vector<Partition> partitions_;
-    // Writes to one file wait for each other in the system, so every worker that writes has its own.
-    std::vector<std::unique_ptr<storage::SpillFile>> files_;
-    std::vector<storage::SpillFile*> free_files_;
+    SpillPool files_;
 };
 
 /// The rows that one worker adds to partitions. It keeps some for each of them, and

@@ -43,28 +43,16 @@ std::size_t Partitions::Partition::count() const {
 Partitions::Partitions(const Execution& execution, OperatorMemory& memory, const RowLayout& layout,
                        PartitionBits bits, std::size_t writers)
     : execution_(execution), memory_(memory), layout_(layout), bits_(bits), writers_(writers),
-      partitions_(bits.partitions()) {}
+      partitions_(bits.partitions()), files_(execution) {}
 
 Partitions::~Partitions() {
     execution_.free_parts(memory_.used(), partitions_.size(),
                           [this](std::size_t partition) { partitions_[partition].rows.clear(); });
 }
 
-Result<storage::SpillFile*> Partitions::take_file() {
-    if (free_files_.empty()) {
-        free_files_.reserve(files_.size() + 1); // so that it can be given back in any case
-        QUARRY_TRY(file, execution_.create_spill_file());
-        files_.push_back(std::move(file));
-        return files_.back().get();
-    }
-    storage::SpillFile* const file = free_files_.back();
-    free_files_.pop_back();
-    return file;
-}
-
 Result<void> Partitions::write(std::unique_lock<std::mutex>& lock, std::size_t partition,
                                std::vector<Rows> rows) {
-    QUARRY_TRY_CONST(to, take_file());
+    QUARRY_TRY_CONST(to, files_.take());
     ++writing_;
     lock.unlock();
     std::vector<Rows::Spilled> done;
@@ -82,7 +70,7 @@ Result<void> Partitions::write(std::unique_lock<std::mutex>& lock, std::size_t p
     rows.clear();
     lock.lock();
     --writing_;
-    free_files_.push_back(to);
+    files_.give_back(to);
     written_.notify_all();
     QUARRY_CHECK(std::move(problem));
     std::vector<Rows::Spilled>& all = partitions_[partition].spilled;
@@ -153,13 +141,6 @@ Result<bool> Partitions::spill_one() {
     return true;
 }
 
-std::uint64_t Partitions::spilled_bytes() const {
-    const std::scoped_lock lock(mutex_);
-    std::uint64_t bytes = 0;
-    for (const auto& file : files_)
-        bytes += file->size();
-    return bytes;
-}
 std::uint64_t Partitions::spilled_partitions() const {
     const std::scoped_lock lock(mutex_);
     return static_cast<std::uint64_t>(std::ranges::count_if(partitions_, &Partition::on_disk));
