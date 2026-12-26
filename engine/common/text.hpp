@@ -29,6 +29,9 @@ void write_value(std::string& out, const Type& type, const T& value);
 /// A value for messages and results: NULL if it is null, texts without quotes.
 [[nodiscard]] std::string to_text(const Vector& vector, std::size_t row);
 
+/// A text as JSON, with its quotes.
+[[nodiscard]] std::string json_text(std::string_view text);
+
 [[nodiscard]] std::string lower_case(std::string_view text);
 /// Ignores the case of the letters A to Z.
 [[nodiscard]] bool same_name(std::string_view a, std::string_view b);

@@ -360,6 +360,36 @@ std::string to_text(const Vector& vector, std::size_t row) {
     return text;
 }
 
+std::string json_text(std::string_view text) {
+    std::string result = "\"";
+    for (const char character : text) {
+        switch (character) {
+        case '"':
+            result += "\\\"";
+            break;
+        case '\\':
+            result += "\\\\";
+            break;
+        case '\n':
+            result += "\\n";
+            break;
+        case '\r':
+            result += "\\r";
+            break;
+        case '\t':
+            result += "\\t";
+            break;
+        default:
+            if (static_cast<unsigned char>(character) < 0x20) {
+                std::format_to(std::back_inserter(result), "\\u{:04x}", static_cast<unsigned>(character));
+            } else {
+                result += character;
+            }
+        }
+    }
+    return result + '"';
+}
+
 std::string lower_case(std::string_view text) {
     std::string result(text);
     std::ranges::transform(result, result.begin(), lower);
