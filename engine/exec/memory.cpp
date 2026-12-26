@@ -58,8 +58,28 @@ std::uint64_t OperatorMemory::peak() const {
 std::unexpected<Error> OperatorMemory::too_small(std::uint64_t needed) const {
     return fail(ErrorCode::memory,
                 std::format("{} needs {} at once, and only {} of the limit of {} are left for it", name_,
-                            size_text(needed), size_text(available()), size_text(budget_.limit_)),
+                            size_text(needed), size_text(available()), size_text(limit())),
                 "give the query more memory with --memory");
+}
+
+Workspace::Workspace(OperatorMemory& whole, std::uint64_t bytes) : whole_(whole), claim_(whole) {
+    if (!whole.is_limited())
+        return;
+    // Somebody else could have taken some of it in the meantime.
+    while (!claim_.grow(bytes))
+        bytes = std::min(bytes / 2, whole.available());
+    budget_.emplace(std::max<std::uint64_t>(bytes, 1), 1, whole.limit());
+    part_.emplace(*budget_, whole.name());
+}
+
+Workspace::Plan Workspace::plan(const OperatorMemory& whole, std::uint64_t largest,
+                                std::size_t most_workers) {
+    if (!whole.is_limited())
+        return {most_workers, 0};
+    const std::uint64_t all = whole.available();
+    const std::uint64_t workers =
+        std::clamp<std::uint64_t>(all / std::max<std::uint64_t>(largest, 1), 1, most_workers);
+    return {static_cast<std::size_t>(workers), all / workers};
 }
 
 std::string size_text(std::uint64_t bytes) {

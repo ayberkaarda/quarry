@@ -1,102 +1,147 @@
 #pragma once
 
 #include "engine/bind/plan.hpp"
-#include "engine/exec/execute.hpp"
-#include "engine/exec/row_table.hpp"
+#include "engine/exec/partitions.hpp"
+#include "engine/exec/pipeline.hpp"
+#include "engine/exec/sort.hpp"
 
+#include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <vector>
 
-/// A hash join has two steps. First the right side is pushed into a JoinTable,
-/// then the left side is pushed through a JoinProbe that looks up its rows there.
+/// A hash join has two pipelines. The first one puts the rows of the right side into partitions,
+/// from which hash tables are made. The second one looks up the rows of the left side in them.
 /// Without keys every row of the left side meets every row of the right side.
+///
+/// Partitions of the right side without room in memory are in a file. The left rows that belong
+/// to them go to a file too, and these pairs of partitions are joined at the end.
 namespace quarry::exec {
 
-/// Instead of the number of a key: the left side of an IN is null.
-inline constexpr std::uint32_t null_key = no_row - 1;
+/// What does not change while the join runs.
+struct JoinShape {
+    JoinShape(const bind::Plan& plan, bool ordered);
 
-/// The build side: its rows, and for each key the rows that have it.
-class JoinTable : public Sink {
-  public:
-    explicit JoinTable(const bind::Plan& plan);
+    /// A column of the result or of a condition: from the left side by its position in the chunk, or
+    /// from the right side by its field in the stored rows.
+    struct Place {
+        bool right = false;
+        std::size_t index = 0;
+        std::size_t field = 0; // of a stored left row, if `right` is false
+    };
 
-    Result<void> push(DataChunk chunk) override;
-    [[nodiscard]] bool wants_more() const override { return true; }
-    /// Has to be called after the last row and before the first probe.
-    void finish();
+    const bind::Join& node;
+    std::vector<bind::JoinKey> keys;
+    /// Whether the comparison of an IN is a key too. A null on either side then means that the
+    /// answer is unknown, if there is any row at all.
+    bool member_is_key = false;
+    bool gives_pairs;         // and not only left rows
+    bool keeps_left;          // also without a partner
+    bool stops_early = false; // the first partner is enough
+    bool ordered;             // the rows of the result have an order that somebody sees
+    std::size_t left_width;   // columns of the left side
+    std::size_t right_width;
+    std::vector<Type> left_types;
+    std::vector<Type> output_types;
 
-    /// All rows, also if a key had an error.
-    [[nodiscard]] const RowStore& rows() const { return rows_; }
+    std::vector<Place> output;
+    /// Which column of both sides together a condition finds where.
+    std::vector<std::pair<std::size_t, Place>> condition_columns;
 
-    /// For each selected row of the left side the number of its key, or `no_row`
-    /// or `null_key`. An error in a key of the build side comes up here, because without a row on
-    /// the left side nothing would have been compared.
-    [[nodiscard]] Result<void> find(const DataChunk& chunk, std::vector<std::uint32_t>& numbers) const;
-    /// The rows with a key, in the order in which they came.
-    [[nodiscard]] std::span<const std::uint32_t> rows_of(std::uint32_t number) const {
-        return std::span(ordered_).subspan(begins_[number], begins_[number + 1] - begins_[number]);
-    }
+    // The stored rows of the right side: the keys and the columns that somebody needs.
+    RowLayout right_rows{0, {}};
+    std::vector<std::size_t> key_fields;                            // for each key
+    std::vector<bool> key_is_column;                                // and not computed for the join
+    std::vector<std::pair<std::size_t, std::size_t>> right_columns; // column and field
+    // The stored rows of the left side, for partitions in a file.
+    RowLayout left_rows{0, {}};
+    std::vector<std::size_t> left_columns; // for each field
 
-    /// Whether the comparison of an IN is a key too. A null on either side then
-    /// means that the answer is unknown, if there is any row at all.
-    [[nodiscard]] bool member_is_key() const { return member_is_key_; }
-    [[nodiscard]] bool has_null_member() const { return has_null_; }
-
-  private:
-    std::vector<bind::JoinKey> keys_;
-    bool member_is_key_ = false;
-    bool has_null_ = false;
-    std::optional<Error> error_;
-    RowStore rows_;
-    RowTable table_;
-    std::vector<std::uint32_t> numbers_; // the key of each row, or no_row if one of its values is null
-    std::vector<std::uint32_t> begins_;
-    std::vector<std::uint32_t> ordered_;
+    // The header of a stored row. The hash comes first.
+    static constexpr std::size_t same_offset = 8;  // the next right row with the same key
+    static constexpr std::size_t used_offset = 16; // whether a right row had a partner, for a full join
+    static constexpr std::size_t right_place_offset = 24;
+    static constexpr std::size_t left_place_offset = 8;
 };
 
-/// The probe side. Its rows keep their order, and the partners of one row have the
-/// order of the build side.
-class JoinProbe : public Sink {
-  public:
-    JoinProbe(const bind::Plan& plan, const JoinTable& table, const ExecuteOptions& options, Sink& next);
+/// Right rows that can be found by their keys.
+struct JoinPart {
+    explicit JoinPart(OperatorMemory& memory) : directory(memory) {}
+    std::vector<Rows> rows;
+    RowDirectory directory;
+};
 
-    Result<void> push(DataChunk chunk) override;
-    [[nodiscard]] bool wants_more() const override { return next_.wants_more(); }
-    /// The rows of the build side without a partner, for a full join.
-    Result<void> finish();
+class HashJoin {
+  public:
+    /// `ordered`: the pairs have to come in the order of the left rows, and for each of them in the
+    /// order of the right ones.
+    HashJoin(Execution& execution, const bind::Plan& plan, std::optional<std::size_t> step, bool ordered);
+    ~HashJoin();
+    HashJoin(const HashJoin&) = delete;
+    HashJoin(HashJoin&&) = delete;
+    HashJoin& operator=(const HashJoin&) = delete;
+    HashJoin& operator=(HashJoin&&) = delete;
+
+    /// For the rows of the right side.
+    [[nodiscard]] Stage& right();
+    /// Whether they need an order.
+    [[nodiscard]] bool right_is_ordered() const { return shape_.ordered && shape_.gives_pairs; }
+    /// After the last right row. Gives the stage for the left side.
+    [[nodiscard]] Result<Stage*> left(Stage& next);
+    /// After the last left row: what is in files, and the right rows without a partner.
+    [[nodiscard]] Result<void> finish();
+
+    /// How many operators ask for memory.
+    [[nodiscard]] static std::size_t operators(bool ordered) { return ordered ? 2 : 1; }
 
   private:
-    /// Rows that could be partners. The right one can be `no_row`: then the left row
-    /// has no more pairs, and it is given with nulls if it had no partner.
-    struct Pairs {
-        std::vector<std::uint32_t> left;
-        std::vector<std::uint32_t> right;
-    };
-    enum class Answer : std::uint8_t { no, unknown, yes };
+    class RightStage;
+    class RightSink;
+    class LeftStage;
+    class LeftSink;
+    class Prober;
+    class UnusedSource;
+    class SpilledSource;
 
-    [[nodiscard]] Result<void> push_pairs(const DataChunk& chunk, const std::vector<std::uint32_t>& numbers);
-    [[nodiscard]] Result<void> check_pairs(const DataChunk& chunk, const Pairs& pairs);
-    [[nodiscard]] Result<void> give_answers(DataChunk chunk);
-    /// The columns for the conditions, or those of the result.
-    [[nodiscard]] DataChunk join_columns(const DataChunk& chunk, const Pairs& pairs, bool result) const;
-    void answer_by_key(const DataChunk& chunk, const std::vector<std::uint32_t>& numbers);
+    /// Makes the table of the rows of a part, for which there has to be memory.
+    [[nodiscard]] Result<void> make_table(JoinPart& part, OperatorMemory& memory, const Worker& worker) const;
+    /// Adds rows to it. False if a key was there already and `stop` says that this matters.
+    [[nodiscard]] bool insert(JoinPart& part, std::span<std::byte* const> rows, bool stop) const;
+    [[nodiscard]] Result<void> make_room();
+    /// What the table for so many rows needs besides the rows.
+    [[nodiscard]] std::uint64_t table_cost(std::size_t rows) const;
+    /// Where pairs go: into the next stage, or first into a sort.
+    [[nodiscard]] Stage& target() const { return sort_ ? static_cast<Stage&>(*sort_) : *next_; }
 
-    const bind::Join& node_;
-    const JoinTable& table_;
-    const ExecuteOptions& options_;
-    Sink& next_;
-    std::vector<Type> left_types_;
-    // Positions in the columns of both sides, the right ones after the left ones.
-    std::vector<std::size_t> output_;
-    std::vector<std::size_t> condition_columns_;
-    bool gives_pairs_;               // and not only left rows
-    bool keeps_left_;                // also without a partner
-    bool stops_early_;               // the first partner is enough
-    std::vector<std::uint8_t> used_; // the rows of the build side that had a partner
-    std::vector<Answer> answers_;    // for the rows of the chunk that is pushed now
+    Execution& execution_;
+    std::optional<std::size_t> step_;
+    JoinShape shape_;
+    OperatorMemory memory_;
+    Partitions right_;
+    std::unique_ptr<RightStage> right_stage_;
+
+    std::atomic<bool> any_right_ = false; // also rows with a null in their key
+    std::atomic<bool> has_null_ = false;  // a key of the right side
+    // The error in the key of the first right row that has one. It is only given if there is a
+    // left row, because nothing is compared without one.
+    std::atomic<std::uint64_t> error_morsel_ = UINT64_MAX;
+    std::mutex error_mutex_;
+    std::optional<Error> error_;
+
+    std::vector<std::unique_ptr<JoinPart>> parts_; // null if it is in the file
+    MemoryClaim unused_claim_;                     // to put the rows without a partner in order
+    bool spilled_ = false;
+    Stage* next_ = nullptr;
+    std::unique_ptr<LeftStage> left_stage_;
+    std::optional<Workspace> left_space_;
+    std::unique_ptr<Partitions> left_;
+    std::unique_ptr<SortStage> sort_;
+    std::atomic<std::uint64_t> spilled_later_ = 0; // bytes, by partitions that were split again
+    std::atomic<std::uint64_t> partitions_later_ = 0;
 };
 
 } // namespace quarry::exec

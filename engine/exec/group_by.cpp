@@ -1,0 +1,670 @@
+#include "engine/exec/group_by.hpp"
+
+#include "engine/exec/evaluate.hpp"
+#include "engine/exec/sorting.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <mutex>
+#include <utility>
+
+namespace quarry::exec {
+
+namespace {
+
+/// The most rows in the table of one worker. With its directory it fits in the cache of a core.
+constexpr std::size_t most_local = 65'536;
+constexpr std::size_t first_local = 512;
+/// With a limit, room is made for so many rows at once, because each could be a new group.
+constexpr std::size_t careful_rows = 256;
+/// So many bits of the hash can choose partitions. After that all hashes in a partition are the same.
+constexpr unsigned most_bits = 56;
+constexpr unsigned bits_of_split = 4;
+
+/// Both zeros are the same key, but they are written in different ways. The order of the rows
+/// must not decide which one the group gets.
+Vector without_negative_zeros(Vector key, const SelectionVector& selection) {
+    if (key.type().physical() != PhysicalType::real)
+        return key;
+    const double* const values = key.values<double>();
+    bool any = false;
+    selection.for_each([&](std::size_t row) {
+        const double value = values[key.index(row)];
+        any = any || (value == 0 && std::signbit(value));
+    });
+    if (!any)
+        return key;
+    const std::size_t size = key.is_constant() ? 1 : selection[selection.count() - 1] + 1;
+    Vector result = Vector::create(key.type(), size);
+    if (key.has_validity())
+        std::copy_n(key.validity(), size, result.mutable_validity());
+    // A row that is not selected may have anything, and minus zero plus zero is zero.
+    std::ranges::transform(values, values + size, result.mutable_values<double>(),
+                           [](double value) { return value + 0.0; });
+    if (key.is_constant())
+        result.set_constant();
+    return result;
+}
+
+std::vector<Type> key_types(const bind::Aggregate& node) {
+    std::vector<Type> types;
+    types.reserve(node.groups.size());
+    for (const bind::Expression& group : node.groups)
+        types.push_back(group.type);
+    return types;
+}
+
+std::vector<std::unique_ptr<Aggregator>> aggregators_of(const bind::Aggregate& node) {
+    std::vector<std::unique_ptr<Aggregator>> result;
+    result.reserve(node.calls.size());
+    for (const bind::AggregateCall& call : node.calls)
+        result.push_back(make_aggregator(call, call.argument ? call.argument->type : Type{}));
+    return result;
+}
+
+RowLayout layout_of(const std::vector<Type>& keys,
+                    const std::vector<std::unique_ptr<Aggregator>>& aggregators) {
+    RowLayout layout(sizeof(std::uint64_t), keys);
+    for (const auto& aggregator : aggregators)
+        aggregator->place(layout);
+    return layout;
+}
+
+std::uint64_t hash_of(const std::byte* row) { return get<std::uint64_t>(row, hash_offset); }
+
+} // namespace
+
+// ---- groups
+
+GroupBy::GroupBy(Execution& execution, std::string_view name, const std::vector<Type>& keys,
+                 std::vector<std::unique_ptr<Aggregator>> aggregators)
+    : execution_(execution), keys_(keys.size()), aggregators_(std::move(aggregators)),
+      layout_(layout_of(keys, aggregators_)), memory_(execution.budget(), name),
+      partitions_(execution, memory_, layout_, {0, keys.empty() ? 0 : PartitionBits::usual(memory_)},
+                  execution.threads()) {}
+
+MemoryTrace GroupBy::trace() const {
+    return {.peak = memory_.peak(),
+            .spilled = partitions_.spilled_bytes() + spilled_later_.load(),
+            .partitions = partitions_.bits().partitions() + partitions_later_.load(),
+            .spilled_partitions = partitions_.spilled_partitions()};
+}
+
+// ---- table of one worker
+
+GroupBy::Table::Table(const GroupBy& groups, Partitions& partitions, OperatorMemory& memory)
+    : groups_(groups), memory_(memory), directory_(memory), writer_(partitions), largest_(most_local),
+      enough_bytes_(UINT64_MAX) {
+    if (memory.is_limited()) {
+        enough_bytes_ = std::max<std::uint64_t>(memory.promise() / (2 * partitions.writers()), 1);
+        while (largest_ > first_local && RowDirectory::cost_of(largest_) > enough_bytes_ / 4)
+            largest_ /= 2;
+    }
+}
+
+Result<void> GroupBy::Table::flush() {
+    directory_.clear();
+    all_rows_ = nullptr;
+    return writer_.hand_over_all();
+}
+
+Result<bool> GroupBy::Table::make_room(std::span<const std::uint64_t> hashes,
+                                       std::span<const std::size_t> text_bytes) {
+    if (writer_.bytes() > enough_bytes_)
+        QUARRY_CHECK(flush());
+    while (directory_.room() < hashes.size()) {
+        const std::size_t now = directory_.count() + directory_.room();
+        if (now < largest_ && directory_.grow(std::max({now * 2, first_local, hashes.size()})))
+            continue;
+        if (directory_.count() == 0) // a single worker may only ask for more rows if there is a limit
+            return false;
+        QUARRY_CHECK(flush());
+    }
+    if (!memory_.is_limited() || writer_.try_reserve(hashes, text_bytes))
+        return true;
+    QUARRY_CHECK(flush());
+    return writer_.reserve(hashes, text_bytes);
+}
+
+/// Fills `rows_` with the group of each selected row. Room for as many new ones is there.
+void GroupBy::Table::find(const std::vector<Vector>& keys, const SelectionVector& selection,
+                          std::span<const std::uint64_t> hashes) {
+    const RowLayout& layout = groups_.layout_;
+    const std::size_t count = hashes.size();
+    if (keys.empty()) {
+        if (all_rows_ == nullptr)
+            all_rows_ = writer_.add(0);
+        rows_.assign(count, all_rows_);
+        return;
+    }
+    rows_.resize(count);
+    slots_.resize(count);
+    open_.resize(count);
+    for (std::size_t index = 0; index < count; ++index) {
+        slots_[index] = static_cast<std::size_t>(hashes[index]);
+        open_[index] = static_cast<std::uint32_t>(index);
+    }
+    std::vector<std::uint32_t> added;
+    while (!open_.empty()) {
+        compared_.clear();
+        added.clear();
+        for (const std::uint32_t index : open_) {
+            std::byte* row = directory_.walk(hashes[index], slots_[index]);
+            if (row == nullptr) {
+                row = writer_.add(hashes[index]);
+                directory_.put(slots_[index], hashes[index], row);
+                added.push_back(index);
+            } else {
+                compared_.push_back(index);
+            }
+            rows_[index] = row;
+        }
+        // The new keys are written first, because the others are perhaps equal to one of them.
+        if (!added.empty()) {
+            std::vector<std::byte*> rows(added.size());
+            std::vector<std::uint32_t> chosen(added.size());
+            for (std::size_t index = 0; index < added.size(); ++index) {
+                rows[index] = rows_[added[index]];
+                chosen[index] = static_cast<std::uint32_t>(selection[added[index]]);
+            }
+            const SelectionVector from = SelectionVector::of(std::move(chosen));
+            for (std::size_t key = 0; key < keys.size(); ++key) {
+                scatter(layout.field(key), keys[key], from, rows,
+                        [&](std::size_t index) -> TextArena& { return writer_.texts(hashes[added[index]]); });
+            }
+        }
+        open_.clear();
+        for (std::size_t key = 0; key < keys.size(); ++key)
+            keep_same(layout.field(key), keys[key], selection, rows_, compared_, open_);
+        for (const std::uint32_t index : open_)
+            ++slots_[index];
+    }
+}
+
+Result<bool> GroupBy::Table::update_part(const std::vector<Vector>& keys,
+                                         const std::vector<const Vector*>& inputs,
+                                         const SelectionVector& selection) {
+    const std::vector<std::uint64_t> hashes = hash_rows(keys, selection);
+    std::vector<std::size_t> text_bytes;
+    if (memory_.is_limited() && !groups_.layout_.texts().empty()) {
+        text_bytes.resize(selection.count());
+        for (const Vector& key : keys)
+            add_text_sizes(key, selection, text_bytes);
+        for (std::size_t index = 0; index < inputs.size(); ++index) {
+            // An aggregator takes at most twice the size of a text.
+            for (int time = 0;
+                 time < 2 && inputs[index] != nullptr && groups_.aggregators_[index]->keeps_text(); ++time)
+                add_text_sizes(*inputs[index], selection, text_bytes);
+        }
+    }
+    QUARRY_TRY_CONST(room, make_room(hashes, text_bytes));
+    if (!room)
+        return false;
+    find(keys, selection, hashes);
+    const Aggregator::Texts texts = [this](const std::byte* row) -> TextArena& {
+        return writer_.texts(hash_of(row));
+    };
+    for (std::size_t index = 0; index < inputs.size(); ++index) {
+        if (inputs[index] != nullptr)
+            groups_.aggregators_[index]->update(rows_, *inputs[index], selection, texts);
+    }
+    return true;
+}
+
+Result<void> GroupBy::Table::add_empty() {
+    const std::uint64_t hash = 0;
+    QUARRY_TRY_CONST(room, make_room({&hash, 1}, {}));
+    if (!room)
+        return memory_.too_small(groups_.layout_.width());
+    static_cast<void>(writer_.add(hash));
+    return flush();
+}
+
+Result<void> GroupBy::Table::update(const std::vector<Vector>& keys, const std::vector<const Vector*>& inputs,
+                                    const SelectionVector& selection) {
+    const std::size_t most = memory_.is_limited() ? careful_rows : selection.count();
+    for (std::size_t begin = 0; begin < selection.count(); begin += most) {
+        const SelectionVector part = selection.part(begin, std::min(most, selection.count() - begin));
+        QUARRY_CHECK(add_in_parts(part.count(), memory_, groups_.layout_.width(),
+                                  [&](std::size_t from, std::size_t count) {
+                                      return update_part(keys, inputs, part.part(from, count));
+                                  }));
+    }
+    return {};
+}
+
+Result<void> GroupBy::Table::absorb(std::span<std::byte* const> rows) {
+    const RowLayout& layout = groups_.layout_;
+    std::vector<std::uint64_t> hashes(rows.size());
+    std::ranges::transform(rows, hashes.begin(), hash_of);
+    std::vector<std::size_t> text_bytes(layout.texts().empty() ? 0 : rows.size());
+    for (std::size_t index = 0; index < text_bytes.size(); ++index)
+        text_bytes[index] = layout.text_bytes(rows[index]);
+    return add_in_parts(
+        rows.size(), memory_, layout.width(), [&](std::size_t begin, std::size_t count) -> Result<bool> {
+            const auto own_hashes = std::span<const std::uint64_t>(hashes).subspan(begin, count);
+            const auto own_texts = text_bytes.empty()
+                                       ? std::span<const std::size_t>()
+                                       : std::span<const std::size_t>(text_bytes).subspan(begin, count);
+            QUARRY_TRY_CONST(room, make_room(own_hashes, own_texts));
+            if (!room)
+                return false;
+            for (std::size_t index = 0; index < count; ++index) {
+                const std::byte* const row = rows[begin + index];
+                const std::uint64_t hash = own_hashes[index];
+                auto slot = static_cast<std::size_t>(hash);
+                std::byte* found = directory_.walk(hash, slot);
+                while (found != nullptr &&
+                       !(hash_of(found) == hash && layout.same(found, row, groups_.keys_))) {
+                    ++slot;
+                    found = directory_.walk(hash, slot);
+                }
+                if (found == nullptr) {
+                    directory_.put(slot, hash, writer_.add_copy(row));
+                    continue;
+                }
+                for (const auto& aggregator : groups_.aggregators_)
+                    aggregator->combine({&found, 1}, {&row, 1}, &writer_.texts(hash));
+            }
+            return true;
+        });
+}
+
+// ---- groups of all workers
+
+/// Puts one partition after the other together.
+class GroupBy::GroupSource : public Source {
+  public:
+    GroupSource(GroupBy& groups, bool ordered) : groups_(groups), ordered_(ordered) {}
+
+    [[nodiscard]] Result<void> prepare() {
+        std::uint64_t rows = 0;
+        std::uint64_t largest = 0;
+        const auto look = [&] {
+            rows = largest = 0;
+            for (const Partitions::Partition& partition : groups_.partitions_.all()) {
+                rows += partition.count();
+                largest = std::max(largest, cost_of(partition));
+            }
+        };
+        look();
+        // The partitions in memory make room for the ones that have to come back.
+        while (groups_.memory_.is_limited() && groups_.memory_.available() < largest) {
+            QUARRY_TRY_CONST(more, groups_.partitions_.spill_one());
+            if (!more)
+                break;
+            look();
+        }
+        plan_ = Workspace::plan(groups_.memory_, largest, groups_.execution_.workers_for(rows));
+        return {};
+    }
+
+    [[nodiscard]] std::uint64_t morsels() const override { return groups_.partitions_.all().size(); }
+    [[nodiscard]] std::size_t most_workers() const override { return plan_.workers; }
+    [[nodiscard]] Result<std::unique_ptr<MorselWork>> open(Worker& worker, Sink& next,
+                                                           const Stage& stage) override;
+
+  private:
+    class Work;
+
+    [[nodiscard]] std::uint64_t cost_of(const Partitions::Partition& partition) const {
+        const std::size_t rows = partition.count();
+        return partition.spilled_cost() + RowDirectory::cost_of(rows) +
+               (ordered_ ? std::uint64_t{rows} * sizeof(const std::byte*) : 0);
+    }
+
+    GroupBy& groups_;
+    bool ordered_;
+    Workspace::Plan plan_;
+};
+
+class GroupBy::GroupSource::Work : public MorselWork {
+  public:
+    Work(GroupSource& source, Worker& worker, Sink& next, const Stage& stage)
+        : source_(source), groups_(source.groups_), worker_(worker), next_(next), stage_(stage),
+          space_(groups_.memory_, source.plan_.bytes) {}
+
+    Result<void> run(std::uint64_t morsel) override {
+        return merge(groups_.partitions_.all()[static_cast<std::size_t>(morsel)], groups_.partitions_.bits());
+    }
+
+  private:
+    /// The rows of a partition, which the texts of the result point to.
+    struct Merged {
+        explicit Merged(OperatorMemory& memory) : claim(memory) {}
+        std::vector<Rows> rows;
+        std::vector<const std::byte*> groups;
+        MemoryClaim claim;
+    };
+
+    // NOLINTNEXTLINE(misc-no-recursion)
+    Result<void> merge(Partitions::Partition& partition, PartitionBits bits) {
+        if (partition.empty())
+            return {};
+        const std::size_t count = partition.count();
+        const auto merged = std::make_shared<Merged>(space_.memory());
+        RowDirectory directory(space_.memory());
+        // One part comes from one table, so its keys are different.
+        const bool different = partition.rows.size() + partition.spilled.size() == 1;
+        const bool fits = space_.memory().available() >= source_.cost_of(partition) &&
+                          merged->claim.grow(std::uint64_t{count} * sizeof(const std::byte*)) &&
+                          (different || directory.reset(count));
+        if (!fits)
+            return split(partition, bits);
+        merged->rows = std::exchange(partition.rows, {});
+        for (const Rows::Spilled& part : partition.spilled) {
+            QUARRY_CHECK(worker_.check());
+            Rows& rows = merged->rows.emplace_back(groups_.layout_, space_.memory());
+            if (!rows.reserve_for(part))
+                return space_.memory().too_small(Rows::cost_of(part));
+            QUARRY_CHECK(rows.read(part));
+        }
+        merged->groups.reserve(different ? count : 0);
+        QUARRY_CHECK(combine(*merged, directory, different));
+        if (source_.ordered_) {
+            const auto before = [&](const std::byte* a, const std::byte* b) {
+                if (hash_of(a) != hash_of(b))
+                    return hash_of(a) < hash_of(b);
+                return groups_.layout_.order(a, b, groups_.keys_) < 0;
+            };
+            QUARRY_CHECK(sort_checked(merged->groups, before, [&] { return worker_.check(); }));
+        }
+        return push(merged);
+    }
+
+    Result<void> combine(Merged& merged, RowDirectory& directory, bool different) {
+        for (const Rows& part : merged.rows) {
+            QUARRY_CHECK(for_each_batch(part, worker_, [&](std::span<std::byte* const> rows) -> Result<void> {
+                if (different) {
+                    merged.groups.insert(merged.groups.end(), rows.begin(), rows.end());
+                    return {};
+                }
+                into_.clear();
+                from_.clear();
+                for (std::byte* const row : rows) {
+                    const std::uint64_t hash = hash_of(row);
+                    auto slot = static_cast<std::size_t>(hash);
+                    std::byte* found = directory.walk(hash, slot);
+                    while (found != nullptr &&
+                           !(hash_of(found) == hash && groups_.layout_.same(found, row, groups_.keys_))) {
+                        ++slot;
+                        found = directory.walk(hash, slot);
+                    }
+                    if (found == nullptr) {
+                        directory.put(slot, hash, row);
+                        merged.groups.push_back(row);
+                    } else {
+                        into_.push_back(found);
+                        from_.push_back(row);
+                    }
+                }
+                for (const auto& aggregator : groups_.aggregators_)
+                    aggregator->combine(into_, from_, nullptr);
+                return {};
+            }));
+        }
+        return {};
+    }
+
+    /// Without enough memory a partition is put together in smaller ones, one after the other.
+    // NOLINTNEXTLINE(misc-no-recursion)
+    Result<void> split(Partitions::Partition& partition, PartitionBits bits) {
+        const PartitionBits next = bits.next(bits_of_split);
+        if (next.used + next.count > most_bits)
+            return space_.memory().too_small(source_.cost_of(partition));
+        Partitions parts(groups_.execution_, space_.memory(), groups_.layout_, next, 1);
+        {
+            Table table(groups_, parts, space_.memory());
+            for (std::size_t index = 0; index < partition.rows.size(); ++index) {
+                const Rows part = std::move(partition.rows[index]);
+                QUARRY_CHECK(for_each_batch(
+                    part, worker_, [&](std::span<std::byte* const> rows) { return table.absorb(rows); }));
+            }
+            partition.rows.clear();
+            for (const Rows::Spilled& spilled : partition.spilled) {
+                Rows part(groups_.layout_, space_.memory());
+                while (!part.reserve_for(spilled)) {
+                    QUARRY_CHECK(table.finish());
+                    QUARRY_TRY_CONST(more, parts.spill_one());
+                    if (!more)
+                        return space_.memory().too_small(Rows::cost_of(spilled));
+                }
+                QUARRY_CHECK(part.read(spilled));
+                QUARRY_CHECK(for_each_batch(
+                    part, worker_, [&](std::span<std::byte* const> rows) { return table.absorb(rows); }));
+            }
+            QUARRY_CHECK(table.finish());
+        }
+        for (std::size_t index = 0; index < parts.all().size(); ++index) {
+            // The later ones make room for this one.
+            while (space_.memory().available() < source_.cost_of(parts.all()[index])) {
+                Partitions::Partition mine = std::exchange(parts.all()[index], {});
+                const auto more = parts.spill_one();
+                parts.all()[index] = std::move(mine);
+                QUARRY_CHECK(more);
+                if (!*more)
+                    break;
+            }
+            Partitions::Partition part = std::exchange(parts.all()[index], {});
+            QUARRY_CHECK(merge(part, next));
+        }
+        groups_.spilled_later_ += parts.spilled_bytes();
+        groups_.partitions_later_ += parts.all().size();
+        return {};
+    }
+
+    Result<void> push(const std::shared_ptr<Merged>& merged) {
+        const std::span<const std::byte* const> groups = merged->groups;
+        const std::size_t vector_size = groups_.execution_.options().vector_size;
+        for (std::size_t begin = 0; begin < groups.size() && stage_.wants_more(); begin += vector_size) {
+            QUARRY_CHECK(worker_.check());
+            const auto part = groups.subspan(begin, std::min(vector_size, groups.size() - begin));
+            QUARRY_TRY(chunk, groups_.chunk_of(part, merged));
+            QUARRY_CHECK(next_.push(std::move(chunk)));
+        }
+        return {};
+    }
+
+    GroupSource& source_;
+    GroupBy& groups_;
+    Worker& worker_;
+    Sink& next_;
+    const Stage& stage_;
+    Workspace space_;
+    std::vector<std::byte*> into_;
+    std::vector<const std::byte*> from_;
+};
+
+Result<std::unique_ptr<MorselWork>> GroupBy::GroupSource::open(Worker& worker, Sink& next,
+                                                               const Stage& stage) {
+    return std::make_unique<Work>(*this, worker, next, stage);
+}
+
+Result<DataChunk> GroupBy::chunk_of(std::span<const std::byte* const> groups,
+                                    const Vector::Owner& owner) const {
+    DataChunk chunk;
+    chunk.size = groups.size();
+    chunk.selection = SelectionVector::all(chunk.size);
+    chunk.columns.reserve(keys_ + aggregators_.size());
+    for (std::size_t key = 0; key < keys_; ++key)
+        chunk.columns.push_back(gather(layout_.field(key), groups, owner));
+    // The error of the first group, and not of the first aggregator, so that the size of a
+    // chunk does not decide which one it is.
+    std::optional<Aggregator::GroupError> problem;
+    for (const auto& aggregator : aggregators_) {
+        auto values = aggregator->finish(groups, owner);
+        if (values) {
+            chunk.columns.push_back(std::move(*values));
+        } else if (!problem || values.error().group < problem->group) {
+            problem = std::move(values.error());
+        }
+    }
+    if (problem)
+        return std::unexpected(std::move(problem->error));
+    return chunk;
+}
+
+Result<std::unique_ptr<Source>> GroupBy::groups(bool ordered) {
+    auto source = std::make_unique<GroupSource>(*this, ordered);
+    QUARRY_CHECK(source->prepare());
+    return source;
+}
+
+// ---- stage
+
+std::size_t AggregateStage::operators(const bind::Aggregate& node) {
+    return 1 + static_cast<std::size_t>(std::ranges::count_if(node.calls, &bind::AggregateCall::distinct));
+}
+
+AggregateStage::AggregateStage(Execution& execution, const bind::Aggregate& node,
+                               std::optional<std::size_t> step)
+    : execution_(execution), node_(node), step_(step),
+      groups_(execution, "GROUP BY", key_types(node), aggregators_of(node)) {
+    distinct_.resize(node.calls.size());
+    for (std::size_t index = 0; index < node.calls.size(); ++index) {
+        const bind::AggregateCall& call = node.calls[index];
+        if (!call.distinct || !call.argument)
+            continue;
+        std::vector<Type> keys = key_types(node);
+        keys.push_back(call.argument->type);
+        distinct_[index] = std::make_unique<GroupBy>(execution, "DISTINCT", keys,
+                                                     std::vector<std::unique_ptr<Aggregator>>());
+    }
+}
+
+class AggregateStage::AggregateSink : public Sink {
+  public:
+    explicit AggregateSink(AggregateStage& stage)
+        : stage_(stage), table_(stage.groups_, stage.groups_.partitions(), stage.groups_.memory()) {
+        for (const auto& distinct : stage.distinct_) {
+            distinct_.push_back(distinct == nullptr
+                                    ? nullptr
+                                    : std::make_unique<GroupBy::Table>(*distinct, distinct->partitions(),
+                                                                       distinct->memory()));
+        }
+    }
+
+    Result<void> push(DataChunk chunk) override {
+        const SelectionVector& selection = chunk.selection;
+        if (selection.empty())
+            return {};
+        const bind::Aggregate& node = stage_.node_;
+        std::vector<Vector> keys;
+        keys.reserve(node.groups.size() + 1);
+        for (const bind::Expression& group : node.groups) {
+            QUARRY_TRY(key, evaluate(group, chunk, selection));
+            keys.push_back(without_negative_zeros(std::move(key), selection));
+        }
+        std::vector<Vector> inputs(node.calls.size());
+        std::vector<const Vector*> plain(node.calls.size(), nullptr);
+        for (std::size_t index = 0; index < inputs.size(); ++index) {
+            if (const auto& argument = node.calls[index].argument)
+                QUARRY_ASSIGN(inputs[index], evaluate(*argument, chunk, selection));
+            if (distinct_[index] == nullptr)
+                plain[index] = &inputs[index];
+        }
+        QUARRY_CHECK(table_.update(keys, plain, selection));
+        for (std::size_t index = 0; index < inputs.size(); ++index) {
+            if (distinct_[index] == nullptr)
+                continue;
+            // No aggregate looks at nulls.
+            const Vector& input = inputs[index];
+            const SelectionVector valid =
+                input.has_validity() ? selection.where([&](std::size_t row) { return input.is_valid(row); })
+                                     : selection;
+            if (valid.empty())
+                continue;
+            keys.push_back(without_negative_zeros(input, valid));
+            QUARRY_CHECK(distinct_[index]->update(keys, {}, valid));
+            keys.pop_back();
+        }
+        return {};
+    }
+    Result<void> finish() override {
+        QUARRY_CHECK(table_.finish());
+        for (const auto& distinct : distinct_) {
+            if (distinct != nullptr)
+                QUARRY_CHECK(distinct->finish());
+        }
+        return {};
+    }
+
+  private:
+    AggregateStage& stage_;
+    GroupBy::Table table_;
+    std::vector<std::unique_ptr<GroupBy::Table>> distinct_;
+};
+
+Result<SinkPtr> AggregateStage::open(Worker& /*worker*/) { return std::make_unique<AggregateSink>(*this); }
+
+/// Takes the different arguments of one aggregate, with the keys of their groups in front.
+class AggregateStage::DistinctStage : public Stage {
+  public:
+    DistinctStage(AggregateStage& stage, std::size_t call) : stage_(stage), call_(call) {}
+
+    [[nodiscard]] Result<SinkPtr> open(Worker& /*worker*/) override {
+        return std::make_unique<DistinctSink>(stage_.groups_, call_);
+    }
+    [[nodiscard]] std::optional<std::size_t> step() const override { return stage_.step_; }
+
+  private:
+    class DistinctSink : public Sink {
+      public:
+        DistinctSink(GroupBy& groups, std::size_t call)
+            : table_(groups, groups.partitions(), groups.memory()), call_(call),
+              calls_(groups.aggregators().size()) {}
+        Result<void> push(DataChunk chunk) override {
+            const Vector input = std::move(chunk.columns.back());
+            chunk.columns.pop_back();
+            std::vector<const Vector*> inputs(calls_, nullptr);
+            inputs[call_] = &input;
+            return table_.update(chunk.columns, inputs, chunk.selection);
+        }
+        Result<void> finish() override { return table_.finish(); }
+
+      private:
+        GroupBy::Table table_;
+        std::size_t call_;
+        std::size_t calls_;
+    };
+
+    AggregateStage& stage_;
+    std::size_t call_;
+};
+
+Result<void> AggregateStage::finish(Stage& next, bool ordered) {
+    MemoryTrace trace;
+    const auto add = [&](const GroupBy& groups) {
+        const MemoryTrace own = groups.trace();
+        trace.peak += own.peak;
+        trace.spilled += own.spilled;
+        trace.partitions += own.partitions;
+        trace.spilled_partitions += own.spilled_partitions;
+    };
+    for (std::size_t index = 0; index < distinct_.size(); ++index) {
+        if (distinct_[index] == nullptr)
+            continue;
+        DistinctStage stage(*this, index);
+        QUARRY_TRY_CONST(values, distinct_[index]->groups(false));
+        QUARRY_CHECK(execution_.run(*values, stage));
+        add(*distinct_[index]);
+        distinct_[index].reset();
+    }
+    if (node_.groups.empty()) {
+        // There is one group, even without a row.
+        const std::vector<Partitions::Partition>& all = groups_.partitions().all();
+        if (all[0].empty()) {
+            GroupBy::Table table(groups_, groups_.partitions(), groups_.memory());
+            QUARRY_CHECK(table.add_empty());
+        }
+    }
+    QUARRY_TRY_CONST(source, groups_.groups(ordered));
+    QUARRY_CHECK(execution_.run(*source, next));
+    if (execution_.tracer() != nullptr && step_) {
+        add(groups_);
+        execution_.tracer()->add(*step_, trace);
+    }
+    return {};
+}
+
+} // namespace quarry::exec

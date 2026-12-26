@@ -1,11 +1,11 @@
 #pragma once
 
 #include "engine/bind/plan.hpp"
-#include "engine/exec/execute.hpp"
 
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 #include <optional>
 #include <unordered_map>
 #include <utility>
@@ -24,12 +24,93 @@ struct FileTrace {
     std::uint64_t bytes_read = 0;
 };
 
+/// What a join, an aggregate or a sort has kept.
+struct MemoryTrace {
+    std::uint64_t peak = 0;               // bytes in memory
+    std::uint64_t spilled = 0;            // bytes written to files
+    std::uint64_t partitions = 0;         // of a join or an aggregate, or the runs of a sort
+    std::uint64_t spilled_partitions = 0; // of these, and of their parts
+};
+
 /// What one step of a plan has done.
 struct StepTrace {
     std::uint64_t rows = 0; // that it has given to the next step
     std::uint64_t chunks = 0;
-    std::chrono::nanoseconds time{}; // without the steps before and after it
-    std::optional<FileTrace> file;   // of a scan of a file
+    /// Without the steps before and after it. The times of all workers are added, so it can be
+    /// more than the time of the query.
+    std::chrono::nanoseconds time{};
+    std::size_t workers = 0;           // the most in one of its pipelines
+    std::optional<FileTrace> file;     // of a scan of a file
+    std::optional<MemoryTrace> memory; // of a step that keeps rows
+};
+
+/// When a worker was busy with which morsels.
+struct MorselSlice {
+    std::size_t worker = 0;
+    std::uint64_t first = 0; // counted from 0 in the pipeline
+    std::uint64_t count = 0;
+    std::chrono::nanoseconds begin{}; // since the query began
+    std::chrono::nanoseconds end{};
+};
+
+struct PipelineTrace {
+    /// The numbers of its steps, in the order in which a chunk goes through them. The last one
+    /// keeps the rows, unless they are the result.
+    std::vector<std::size_t> steps;
+    std::uint64_t morsels = 0;
+    std::size_t workers = 0;
+    std::chrono::nanoseconds begin{};
+    std::chrono::nanoseconds end{};
+    /// Neighbours are put together if there are too many.
+    std::vector<MorselSlice> slices;
+};
+
+/// What a whole query has done.
+struct QueryTrace {
+    std::vector<StepTrace> steps;
+    std::vector<PipelineTrace> pipelines; // in the order in which they were at an end
+};
+
+/// What one worker measures in one pipeline.
+class WorkerTrace {
+  public:
+    explicit WorkerTrace(std::size_t steps) : steps_(steps) {}
+
+    [[nodiscard]] StepTrace& step(std::size_t number) { return steps_[number]; }
+    [[nodiscard]] const std::vector<StepTrace>& steps() const { return steps_; }
+    [[nodiscard]] const std::vector<MorselSlice>& slices() const { return slices_; }
+    void add_slice(const MorselSlice& slice);
+
+    /// While it lives, the time belongs to a step, or to none. Then it belongs to the one before
+    /// again. Does nothing without a trace.
+    class Timer {
+      public:
+        Timer(WorkerTrace* trace, std::optional<std::size_t> step) : trace_(trace) {
+            if (trace_ != nullptr)
+                before_ = trace_->turn_to(step);
+        }
+        ~Timer() {
+            if (trace_ != nullptr)
+                trace_->turn_to(before_);
+        }
+        Timer(const Timer&) = delete;
+        Timer(Timer&&) = delete;
+        Timer& operator=(const Timer&) = delete;
+        Timer& operator=(Timer&&) = delete;
+
+      private:
+        WorkerTrace* trace_;
+        std::optional<std::size_t> before_;
+    };
+
+  private:
+    std::optional<std::size_t> turn_to(std::optional<std::size_t> step);
+
+    std::vector<StepTrace> steps_;
+    std::vector<MorselSlice> slices_;
+    std::uint64_t merged_ = 1; // morsels in a slice
+    std::optional<std::size_t> current_;
+    std::chrono::steady_clock::time_point since_;
 };
 
 /// Measures the steps of one plan while it runs.
@@ -37,64 +118,27 @@ class Tracer {
   public:
     explicit Tracer(const bind::Plan& plan);
 
-    /// In the order in which `describe` lists them.
-    [[nodiscard]] const std::vector<StepTrace>& steps() const { return steps_; }
-    [[nodiscard]] StepTrace& step(const bind::Plan& plan) { return steps_[numbers_.at(&plan)]; }
+    /// The place of a step in the order in which `describe` lists them.
+    [[nodiscard]] std::size_t number(const bind::Plan& plan) const { return numbers_.at(&plan); }
+    [[nodiscard]] WorkerTrace make_worker() const { return WorkerTrace(steps_.size()); }
+    [[nodiscard]] std::chrono::nanoseconds now() const { return std::chrono::steady_clock::now() - begin_; }
 
-    /// While it lives, the time belongs to a step. Then it belongs to the one before
-    /// again. Does nothing without a tracer.
-    class Timer {
-      public:
-        Timer(Tracer* tracer, StepTrace* step) : tracer_(tracer) {
-            if (tracer_ != nullptr)
-                before_ = tracer_->turn_to(step);
-        }
-        ~Timer() {
-            if (tracer_ != nullptr)
-                tracer_->turn_to(before_);
-        }
-        Timer(const Timer&) = delete;
-        Timer(Timer&&) = delete;
-        Timer& operator=(const Timer&) = delete;
-        Timer& operator=(Timer&&) = delete;
+    // These are for all threads.
+    void add(const WorkerTrace& worker);
+    void add(std::size_t step, const MemoryTrace& memory);
+    void add(PipelineTrace pipeline);
 
-        /// The step that had the time before.
-        [[nodiscard]] StepTrace* before() const { return before_; }
-
-      private:
-        Tracer* tracer_;
-        StepTrace* before_ = nullptr;
-    };
+    /// After the query.
+    [[nodiscard]] QueryTrace take() { return {std::move(steps_), std::move(pipelines_)}; }
 
   private:
-    void add(const bind::Plan& plan);
-    StepTrace* turn_to(StepTrace* step);
+    void add_plan(const bind::Plan& plan);
 
-    std::vector<StepTrace> steps_;
     std::unordered_map<const bind::Plan*, std::size_t> numbers_;
-    StepTrace* current_ = nullptr;
-    std::chrono::steady_clock::time_point since_;
-};
-
-/// Counts what a step gives, and lets the time of the next step begin.
-class TraceSink : public Sink {
-  public:
-    TraceSink(Tracer& tracer, StepTrace& step, StepTrace* next_step, Sink& next)
-        : tracer_(tracer), step_(step), next_step_(next_step), next_(next) {}
-
-    Result<void> push(DataChunk chunk) override {
-        step_.rows += chunk.selection.count();
-        ++step_.chunks;
-        const Tracer::Timer timer(&tracer_, next_step_);
-        return next_.push(std::move(chunk));
-    }
-    [[nodiscard]] bool wants_more() const override { return next_.wants_more(); }
-
-  private:
-    Tracer& tracer_;
-    StepTrace& step_;
-    StepTrace* next_step_;
-    Sink& next_;
+    std::chrono::steady_clock::time_point begin_ = std::chrono::steady_clock::now();
+    std::mutex mutex_; // for everything below
+    std::vector<StepTrace> steps_;
+    std::vector<PipelineTrace> pipelines_;
 };
 
 } // namespace quarry::exec

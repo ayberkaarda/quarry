@@ -1,7 +1,6 @@
 #include "engine/exec/file_scan.hpp"
 
 #include "engine/exec/evaluate.hpp"
-#include "engine/exec/trace.hpp"
 #include "engine/exec/zones.hpp"
 #include "engine/opt/failure.hpp"
 #include "engine/storage/table_file.hpp"
@@ -13,17 +12,28 @@
 
 namespace quarry::exec {
 
-namespace {
-
 using bind::Expression;
 using bind::Operation;
 
-struct Condition {
-    Expression expression;
-    std::vector<std::size_t> columns; // that it needs, each once
-    bool safe = false;                // neither this one nor one in front of it can fail
-    bool alone_safe = false;          // this one cannot fail
+/// What all workers share. It does not change.
+struct FileSource::Shape {
+    struct Condition {
+        Expression expression;
+        std::vector<std::size_t> columns; // that it needs, each once
+        bool safe = false;                // neither this one nor one in front of it can fail
+        bool alone_safe = false;          // this one cannot fail
+    };
+
+    const bind::Scan* scan;
+    std::size_t vector_size;
+    std::optional<std::size_t> step;
+    std::optional<std::size_t> filter_step;
+    std::vector<Condition> conditions;
 };
+
+namespace {
+
+using Condition = FileSource::Shape::Condition;
 
 /// Computes the parts without a column once. A part that fails stays as it is, because
 /// perhaps no row needs it. Returns whether the expression is a constant now.
@@ -75,23 +85,23 @@ struct Answers {
     bool any = false;
 };
 
-class FileScan {
+/// Reads row groups for one worker.
+class GroupReader : public MorselWork {
   public:
-    FileScan(const bind::Plan& plan, const std::vector<Expression>& conditions, const ExecuteOptions& options,
-             Sink& next)
-        : scan_(std::get<bind::Scan>(plan.node)), table_(*scan_.table->stored), options_(options),
-          next_(next), step_(options.tracer == nullptr ? nullptr : &options.tracer->step(plan)),
-          counts_rows_(!conditions.empty()), values_(scan_.columns.size()) {
-        for (const Expression& condition : conditions)
-            split(condition, conditions_);
+    GroupReader(const FileSource::Shape& shape, Worker& worker, Sink& next, const Stage& stage)
+        : shape_(shape), scan_(*shape.scan), table_(*scan_.table->stored), conditions_(shape.conditions),
+          worker_(worker), next_(next), stage_(stage), values_(scan_.columns.size()) {
+        if (worker.trace() != nullptr && shape.step)
+            step_ = &worker.trace()->step(*shape.step);
         if (step_ != nullptr)
             file_trace_ = &step_->file.emplace();
     }
 
-    Result<void> run() {
-        for (std::size_t group = 0; group < table_.groups() && next_.wants_more(); ++group)
-            QUARRY_CHECK(run_group(group));
-        return {};
+    Result<void> run(std::uint64_t morsel) override {
+        // Everything but the reading is the work of the filter.
+        const WorkerTrace::Timer timer(worker_.trace(),
+                                       shape_.filter_step ? shape_.filter_step : shape_.step);
+        return run_group(static_cast<std::size_t>(morsel));
     }
 
   private:
@@ -124,9 +134,10 @@ class FileScan {
             std::ranges::find_if(tasks, [](const Task& task) { return !task.condition->safe; });
         std::ranges::stable_partition(tasks.begin(), safe_end,
                                       [](const Task& task) { return task.answers.has_value(); });
-        for (std::size_t begin = 0; begin < rows_; begin += options_.vector_size) {
-            if (!next_.wants_more())
+        for (std::size_t begin = 0; begin < rows_; begin += shape_.vector_size) {
+            if (!stage_.wants_more())
                 return {};
+            QUARRY_CHECK(worker_.check());
             QUARRY_CHECK(run_chunk(tasks, begin));
         }
         skip_the_rest();
@@ -167,7 +178,8 @@ class FileScan {
     Result<void> load(std::size_t column) {
         if (values_[column])
             return {};
-        const Tracer::Timer timer(options_.tracer, step_);
+        QUARRY_CHECK(worker_.check());
+        const WorkerTrace::Timer timer(worker_.trace(), shape_.step);
         QUARRY_TRY(values, table_.read_segment(scan_.columns[column], group_));
         values_[column] = std::make_unique<const storage::SegmentValues>(std::move(values));
         const std::uint64_t bytes = table_.data[scan_.columns[column]].segments[group_].size;
@@ -216,7 +228,7 @@ class FileScan {
 
     Result<void> run_chunk(const std::vector<Task>& tasks, std::size_t begin) {
         DataChunk chunk;
-        chunk.size = std::min(options_.vector_size, rows_ - begin);
+        chunk.size = std::min(shape_.vector_size, rows_ - begin);
         chunk.selection = SelectionVector::all(chunk.size);
         chunk.columns.resize(values_.size());
         std::vector<bool> filled(values_.size());
@@ -224,12 +236,12 @@ class FileScan {
             if (filled[column])
                 return {};
             QUARRY_CHECK(load(column));
-            const Tracer::Timer timer(options_.tracer, step_);
+            const WorkerTrace::Timer timer(worker_.trace(), shape_.step);
             chunk.columns[column] = values_[column]->rows(begin, chunk.size);
             filled[column] = true;
             return {};
         };
-        if (step_ != nullptr && counts_rows_) {
+        if (step_ != nullptr && shape_.filter_step) {
             step_->rows += chunk.size;
             ++step_->chunks;
         }
@@ -273,14 +285,15 @@ class FileScan {
         count([&](FileTrace& trace) { trace.segments_skipped += static_cast<std::uint64_t>(skipped); });
     }
 
+    const FileSource::Shape& shape_;
     const bind::Scan& scan_;
     const storage::StoredTable& table_;
-    const ExecuteOptions& options_;
+    const std::vector<Condition>& conditions_;
+    const Worker& worker_;
     Sink& next_;
-    StepTrace* step_;
+    const Stage& stage_;
+    StepTrace* step_ = nullptr;
     FileTrace* file_trace_ = nullptr;
-    bool counts_rows_; // otherwise the sink behind the scan does it
-    std::vector<Condition> conditions_;
 
     std::size_t group_ = 0;
     std::size_t rows_ = 0; // in the group
@@ -290,9 +303,20 @@ class FileScan {
 
 } // namespace
 
-Result<void> scan_file(const bind::Plan& plan, const std::vector<Expression>& conditions,
-                       const ExecuteOptions& options, Sink& next) {
-    return FileScan(plan, conditions, options, next).run();
+FileSource::FileSource(const bind::Scan& scan, const std::vector<Expression>& conditions,
+                       std::size_t vector_size, std::optional<std::size_t> step,
+                       std::optional<std::size_t> filter_step)
+    : shape_(std::make_unique<Shape>(Shape{&scan, vector_size, step, filter_step, {}})) {
+    for (const Expression& condition : conditions)
+        split(condition, shape_->conditions);
+}
+
+FileSource::~FileSource() = default;
+
+std::uint64_t FileSource::morsels() const { return shape_->scan->table->stored->groups(); }
+
+Result<std::unique_ptr<MorselWork>> FileSource::open(Worker& worker, Sink& next, const Stage& stage) {
+    return std::make_unique<GroupReader>(*shape_, worker, next, stage);
 }
 
 } // namespace quarry::exec

@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -20,12 +21,16 @@ class OperatorMemory;
 class MemoryBudget {
   public:
     /// Without a limit the memory is only counted. `operators` is how many of them will come.
-    MemoryBudget(std::uint64_t limit, std::size_t operators)
-        : limit_(limit), promise_(limit / (2 * std::uint64_t{operators} + 1)), to_come_(operators),
-          promised_(promise_ * operators) {}
+    MemoryBudget(std::uint64_t limit, std::size_t operators) : MemoryBudget(limit, operators, limit) {}
+    /// `whole` is the limit that messages name, if this one is only a part of it.
+    MemoryBudget(std::uint64_t limit, std::size_t operators, std::uint64_t whole)
+        : limit_(limit), whole_(whole), promise_(limit / (2 * std::uint64_t{operators} + 1)),
+          to_come_(operators), promised_(promise_ * operators) {}
 
     [[nodiscard]] bool is_limited() const { return limit_ != 0; }
-    [[nodiscard]] std::uint64_t limit() const { return limit_; }
+    [[nodiscard]] std::uint64_t limit() const { return whole_; }
+    /// What every operator certainly gets.
+    [[nodiscard]] std::uint64_t promise() const { return promise_; }
     /// What is in use now, by all operators.
     [[nodiscard]] std::uint64_t used() const {
         const std::scoped_lock lock(mutex_);
@@ -36,6 +41,7 @@ class MemoryBudget {
     friend class OperatorMemory;
 
     std::uint64_t limit_;
+    std::uint64_t whole_;
     std::uint64_t promise_;
     mutable std::mutex mutex_; // for everything below and for all operators
     std::size_t to_come_;
@@ -55,6 +61,8 @@ class OperatorMemory {
     OperatorMemory& operator=(OperatorMemory&&) = delete;
 
     [[nodiscard]] bool is_limited() const { return budget_.is_limited(); }
+    [[nodiscard]] const std::string& name() const { return name_; }
+    [[nodiscard]] std::uint64_t limit() const { return budget_.limit(); }
     /// What it certainly gets.
     [[nodiscard]] std::uint64_t promise() const { return promise_; }
     /// False if the limit does not allow it. Nobody waits for memory here.
@@ -109,6 +117,31 @@ class MemoryClaim {
   private:
     OperatorMemory* memory_ = nullptr;
     std::uint64_t bytes_ = 0;
+};
+
+/// A part of the memory of an operator for one worker, taken all at once. So workers that
+/// look at partitions at the same time cannot take the memory away that another one needs to
+/// go on. Without a limit it is the memory of the operator.
+class Workspace {
+  public:
+    Workspace(OperatorMemory& whole, std::uint64_t bytes);
+    [[nodiscard]] OperatorMemory& memory() { return part_ ? *part_ : whole_; }
+    /// Gives it back, when nothing of it is in use any more.
+    void release() { claim_.clear(); }
+
+    /// How many workers can have as much as the largest partition needs, and how much each gets.
+    struct Plan {
+        std::size_t workers = 1;
+        std::uint64_t bytes = 0;
+    };
+    [[nodiscard]] static Plan plan(const OperatorMemory& whole, std::uint64_t largest,
+                                   std::size_t most_workers);
+
+  private:
+    OperatorMemory& whole_;
+    MemoryClaim claim_;
+    std::optional<MemoryBudget> budget_;
+    std::optional<OperatorMemory> part_;
 };
 
 /// 262144 as "256 KB".

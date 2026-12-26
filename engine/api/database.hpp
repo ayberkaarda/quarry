@@ -1,12 +1,15 @@
 #pragma once
 
+#include "engine/common/cancel.hpp"
 #include "engine/common/column.hpp"
 #include "engine/common/error.hpp"
 #include "engine/common/types.hpp"
+#include "engine/common/workers.hpp"
 #include "engine/exec/trace.hpp"
 #include "engine/opt/optimiser.hpp"
 #include "engine/storage/catalogue.hpp"
 #include "engine/storage/csv.hpp"
+#include "engine/storage/spill.hpp"
 
 #include <cstdint>
 #include <functional>
@@ -30,6 +33,18 @@ struct Options {
     opt::Rules rules{};
     /// What the optimiser may know about the tables. For tests: it never changes a result.
     opt::StatisticsUse statistics = opt::StatisticsUse::real;
+    /// Threads that work on a statement at the same time. 0 means as many as the processor has.
+    /// It never changes a result.
+    std::size_t threads = 0;
+    /// The memory in bytes that the joins, aggregates and sorts of one query may use together. What has no
+    /// room goes to files. 0 is no limit. It never changes a result, but a query can fail.
+    std::uint64_t memory_limit = 0;
+    /// Where these files go. Empty means the folder of the system for temporary files.
+    std::string spill_folder{};
+    /// For tests: files that somebody else makes, instead of `spill_folder`.
+    std::shared_ptr<storage::SpillFiles> spill_files{};
+    /// For tests: how many rows of a table in memory a worker takes at once. 0 is the usual number.
+    std::size_t morsel_rows = 0;
     /// Measure the steps of every query, for QueryResult::steps().
     bool trace = false;
 };
@@ -100,6 +115,8 @@ class Database {
     [[nodiscard]] std::string path() const;
 
     [[nodiscard]] const Options& options() const;
+    /// The threads that all connections share.
+    [[nodiscard]] Workers& workers() const;
     /// The tables as they are now. Later changes do not reach them.
     [[nodiscard]] storage::Catalogue catalogue() const;
     /// Fails if there is such a table already.
@@ -128,9 +145,14 @@ class Connection {
     /// tables, or if the rule for the order of the joins is off.
     void set_join_orders(std::vector<std::string> orders) { join_orders_ = std::move(orders); }
 
+    /// `cancel` of this token stops the statement that runs, from any thread. The statement gives
+    /// an error, and nothing of it stays. The token stops all later ones too, until it is reset.
+    void set_cancel_token(CancelToken token) { cancel_ = std::move(token); }
+
   private:
     Database database_;
     std::vector<std::string> join_orders_;
+    std::optional<CancelToken> cancel_;
 };
 
 } // namespace quarry

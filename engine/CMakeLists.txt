@@ -18,13 +18,18 @@ add_library(quarry_engine STATIC
   common/workers.cpp
   exec/aggregates.cpp
   exec/cast.cpp
+  exec/collect.cpp
   exec/evaluate.cpp
   exec/execute.cpp
   exec/file_scan.cpp
+  exec/group_by.cpp
   exec/join.cpp
+  exec/limit.cpp
   exec/memory.cpp
-  exec/row_table.cpp
+  exec/partitions.cpp
+  exec/pipeline.cpp
   exec/rows.cpp
+  exec/sort.cpp
   exec/text_functions.cpp
   exec/trace.cpp
   exec/zones.cpp
