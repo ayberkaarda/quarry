@@ -2,6 +2,7 @@ find_package(Catch2 CONFIG REQUIRED)
 include(Catch)
 
 add_executable(unit_tests
+  api_test.cpp
   csv_test.cpp
   features_test.cpp
   int128_test.cpp
