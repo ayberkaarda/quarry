@@ -25,7 +25,7 @@ void replace(Expression& expression, const Replacements& replacements, std::size
         const auto found = replacements.find(expression.index);
         if (found == replacements.end())
             return;
-        added += count_nodes(found->second);
+        added += count_nodes(found->second) - 1;
         expression = found->second;
         return;
     }

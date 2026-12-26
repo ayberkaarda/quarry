@@ -93,6 +93,27 @@ TEST_CASE("which expressions can fail", "[opt]") {
     }
 }
 
+TEST_CASE("a condition that would get too large stays where it is", "[plan]") {
+    std::string sum = "a";
+    std::string conditions = "a = 1";
+    for (int index = 0; index < 300; ++index) {
+        sum += " + a";
+        conditions += std::format(" or a between a and {}", index);
+    }
+    for (const std::string& query :
+         {std::format("select x from (select {} as x from t) as q where x = x", sum),
+          std::format("select x from (select {0} as x from t group by {0}) as q where x = x", sum),
+          std::format("select a from (select a from t union all select a from t) as q where {}",
+                      conditions)}) {
+        for (const bool rules : {true, false}) {
+            const Database database({.rules = {.move_conditions = rules}});
+            Connection connection(database);
+            REQUIRE(connection.query("create table t as select 1 as a"));
+            CHECK(connection.query(query));
+        }
+    }
+}
+
 TEST_CASE("a long sort with a limit keeps the first rows in their order", "[exec]") {
     std::string numbers = "with d as (select 0 as x";
     for (int digit = 1; digit < 10; ++digit)

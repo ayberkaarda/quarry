@@ -161,9 +161,10 @@ class Mover {
     }
 
     /// Splits conditions into those that are still small and cannot fail with
-    /// `replacements` put in, and the others.
-    static Result<void> replace(std::vector<Expression>& conditions, const Replacements& replacements,
-                                std::vector<Expression>& below) {
+    /// `replacements` put in, and the others. One that would get too large stays
+    /// where it is: that is a reason not to move it, and no error of the query.
+    static void replace(std::vector<Expression>& conditions, const Replacements& replacements,
+                        std::vector<Expression>& below) {
         std::vector<Expression> above;
         for (Expression& condition : conditions) {
             Expression other = condition;
@@ -173,7 +174,6 @@ class Mover {
             (good ? below : above).push_back(good ? std::move(other) : std::move(condition));
         }
         conditions = std::move(above);
-        return {};
     }
 
     Result<PlanPtr> move_project(PlanPtr plan, std::vector<Expression> conditions) {
@@ -182,7 +182,7 @@ class Mover {
         for (std::size_t index = 0; index < expressions.size(); ++index)
             replacements.emplace(plan->columns[index].id, expressions[index]);
         std::vector<Expression> below;
-        QUARRY_CHECK(replace(conditions, replacements, below));
+        replace(conditions, replacements, below);
         QUARRY_ASSIGN(plan->inputs[0], move(std::move(plan->inputs[0]), std::move(below)));
         return make_filter(std::move(plan), std::move(conditions));
     }
@@ -205,7 +205,7 @@ class Mover {
             (only_groups ? movable : stay).push_back(std::move(condition));
         }
         std::vector<Expression> below;
-        QUARRY_CHECK(replace(movable, replacements, below));
+        replace(movable, replacements, below);
         std::ranges::move(movable, std::back_inserter(stay));
         QUARRY_ASSIGN(plan->inputs[0], move(std::move(plan->inputs[0]), std::move(below)));
         return make_filter(std::move(plan), std::move(stay));
