@@ -109,6 +109,11 @@ TEST_CASE("statements", "[parser]") {
     CHECK(tree("copy t from 'a.csv'") ==
           R"(COPY "t" FROM 'a.csv' (FORMAT CSV, HEADER FALSE, DELIMITER ','))");
     CHECK(tree("explain analyze select 1") == "EXPLAIN ANALYZE SELECT 1");
+    CHECK(tree("explain (analyze) select 1") == "EXPLAIN ANALYZE SELECT 1");
+    CHECK(tree("explain (format text) select 1") == "EXPLAIN SELECT 1");
+    CHECK(tree("explain (format json, analyze) select 1") == "EXPLAIN (ANALYZE, FORMAT JSON) SELECT 1");
+    CHECK(tree("explain (orders) select 1") == "EXPLAIN (ORDERS) SELECT 1");
+    CHECK(tree("explain (select 1)") == "EXPLAIN SELECT 1");
     CHECK(quarry::sql::parse("select 1;; select 2;").value().size() == 2);
     CHECK(quarry::sql::parse(" -- nothing").value().empty());
 }

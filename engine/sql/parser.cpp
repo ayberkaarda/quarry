@@ -244,9 +244,9 @@ class Parser {
         if (accept_word("copy"))
             return copy();
         if (accept_word("explain")) {
-            const bool analyze = accept_word("analyze");
-            QUARRY_TRY(parsed, query());
-            return Statement{Explain{analyze, std::move(parsed)}};
+            QUARRY_TRY(explain, explain_options());
+            QUARRY_ASSIGN(explain.query, query());
+            return Statement{std::move(explain)};
         }
         if (first.kind == TokenKind::word) {
             for (const auto& [word, hint] : unsupported_statements) {
@@ -255,6 +255,37 @@ class Parser {
             }
         }
         return unexpected_token("SELECT, WITH, CREATE TABLE, DROP TABLE, COPY or EXPLAIN");
+    }
+
+    /// EXPLAIN ANALYZE or EXPLAIN (ANALYZE, FORMAT JSON).
+    Result<Explain> explain_options() {
+        Explain explain{accept_word("analyze"), nullptr};
+        const Token& first = peek(1);
+        const bool options = !explain.analyze && peek().is_symbol("(") &&
+                             (first.is_word("analyze") || first.is_word("format") || first.is_word("orders"));
+        if (!options)
+            return explain;
+        const SourceRange where = first.where;
+        static_cast<void>(accept_symbol("("));
+        do {
+            if (accept_word("analyze")) {
+                explain.analyze = true;
+            } else if (accept_word("orders")) {
+                explain.output = Explain::Output::orders;
+            } else if (accept_word("format")) {
+                if (accept_word("json")) {
+                    explain.output = Explain::Output::json;
+                } else if (!accept_word("text")) {
+                    return unexpected_token("JSON or TEXT");
+                }
+            } else {
+                return unexpected_token("ANALYZE, FORMAT or ORDERS");
+            }
+        } while (accept_symbol(","));
+        QUARRY_CHECK(expect_symbol(")"));
+        if (explain.analyze && explain.output == Explain::Output::orders)
+            return fail(ErrorCode::unsupported, "ORDERS cannot be used with ANALYZE", {}, where);
+        return explain;
     }
 
     Result<Statement> create_table() {
