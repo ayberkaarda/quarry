@@ -100,7 +100,7 @@ What restricts it:
 | a key or condition that can fail | it has to see the same pairs as in the query, so its join is treated the same way |
 | a subquery as a value that could give more than one row | needs all relations that the query has on its left side, because the error must not appear for rows that the query would have lost |
 | a relation that uses a column of an outer join | needs this join first |
-| `LIMIT` without `ORDER BY` with something that can fail | the order stays as written. Other rows would come first, and one of them could fail |
+| `LIMIT` without `ORDER BY` with something that can fail | the order stays as written. Other rows would come first, and one of them could fail. A `sum` counts only if its type is too small for so many rows, and an `avg` never |
 
 A join without any condition makes all pairs. The search only looks at it if the query has parts that no condition links,
 or if one side has at most one row. [optimiser_test.cpp](../../tests/unit/optimiser_test.cpp) compares the search with
@@ -136,4 +136,7 @@ one that the log has first. An order that would change the result is an error, a
 - The search against all orders, and every order against the plan as written.
 - The 22 plans are files in [tests/oracle/plans](../../tests/oracle/plans). `just plans` writes them again, so a change of
   a plan is part of the commit that causes it.
-- The JSON of all of them against the schema. The fuzzer sends every query through all rules as well.
+- Random queries with a `LIMIT` below or above a step that fails for some rows, one row at a time, so that it matters which
+  one comes first.
+- The JSON of all of them against the schema. In each document the cost of the chosen orders is the sum of the joins of
+  the plan, and a rule has changes exactly if the plan before it differs from the one after it. The fuzzer sends every query through all rules as well.
