@@ -3,6 +3,7 @@
 #include "engine/bind/binder.hpp"
 #include "engine/common/text.hpp"
 #include "engine/exec/execute.hpp"
+#include "engine/opt/rewrite.hpp"
 #include "engine/sql/parser.hpp"
 #include "engine/storage/file.hpp"
 
@@ -55,13 +56,23 @@ struct Runner {
         return std::visit([this](const auto& node) { return execute(node); }, statement.node);
     }
 
-    [[nodiscard]] Result<storage::Table> rows_of(const sql::Query& query, std::size_t most) const {
+    [[nodiscard]] Result<bind::PlanPtr> plan_of(const sql::Query& query) const {
         QUARRY_TRY(plan, bind::bind_query(query, text, database.catalogue()));
-        CollectSink sink(plan->columns, most);
+        return opt::rewrite(std::move(plan), database.options().rules);
+    }
+
+    [[nodiscard]] Result<storage::Table> rows_of(const sql::Query& query, std::size_t most) const {
+        QUARRY_TRY(plan, plan_of(query));
+        QUARRY_CHECK(bind::place_columns(*plan));
+        std::vector<ColumnInfo> columns;
+        columns.reserve(plan->columns.size());
+        for (const bind::PlanColumn& column : plan->columns)
+            columns.push_back({column.name, column.type});
+        CollectSink sink(columns, most);
         const exec::ExecuteOptions options{
             std::clamp<std::size_t>(database.options().vector_size, 1, default_vector_size)};
         QUARRY_CHECK(exec::execute(*plan, options, sink));
-        return storage::Table{"", plan->columns, sink.columns(), sink.rows()};
+        return storage::Table{"", std::move(columns), sink.columns(), sink.rows()};
     }
 
     [[nodiscard]] Result<QueryResult> execute(const sql::QueryPtr& query) const {
@@ -135,8 +146,17 @@ struct Runner {
         return QueryResult(std::format("{} rows loaded into {}", load.table->rows, table->name));
     }
 
-    [[nodiscard]] Result<QueryResult> execute(const sql::Explain& /*explain*/) const {
-        return fail(ErrorCode::unsupported, "EXPLAIN is not supported yet");
+    [[nodiscard]] Result<QueryResult> execute(const sql::Explain& explain) const {
+        if (explain.analyze) {
+            return fail(ErrorCode::unsupported, "EXPLAIN ANALYZE is not supported yet",
+                        "EXPLAIN shows the plan without running it");
+        }
+        QUARRY_TRY_CONST(plan, plan_of(*explain.query));
+        const auto column = std::make_shared<Column>(Type{TypeId::varchar});
+        for (const std::string& line : bind::describe(*plan))
+            column->append_value(std::string_view(line));
+        const std::size_t rows = column->size();
+        return QueryResult({{"plan", column->type()}}, {column}, rows, database.options().vector_size);
     }
 
     static std::unexpected<Error> exists(const sql::Name& name) {

@@ -3,8 +3,11 @@ configure_file(api/version.hpp.in ${CMAKE_CURRENT_BINARY_DIR}/generated/quarry/v
 add_library(quarry_engine STATIC
   api/database.cpp
   bind/binder.cpp
+  bind/describe.cpp
   bind/expression.cpp
+  bind/plan.cpp
   bind/scope.cpp
+  bind/unnest.cpp
   common/column.cpp
   common/int128.cpp
   common/text.cpp
@@ -14,8 +17,11 @@ add_library(quarry_engine STATIC
   exec/cast.cpp
   exec/evaluate.cpp
   exec/execute.cpp
+  exec/join.cpp
   exec/row_table.cpp
   exec/text_functions.cpp
+  opt/failure.cpp
+  opt/rewrite.cpp
   sql/lexer.cpp
   sql/parser.cpp
   sql/print.cpp
