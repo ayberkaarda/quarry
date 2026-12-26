@@ -93,11 +93,17 @@ std::vector<std::filesystem::path> files() {
 TEST_CASE("SQL files", "[sql]") {
     const std::filesystem::path path = GENERATE(from_range(files()));
     const std::size_t vector_size = GENERATE(std::size_t{1}, std::size_t{3}, default_vector_size);
-    const Database database({.vector_size = vector_size});
+    const bool with_rules = GENERATE(true, false);
+    Options options{.vector_size = vector_size};
+    if (!with_rules)
+        options.rules = {false, false, false, false};
+    const Database database(options);
     Connection connection(database);
     for (const Block& block : read_blocks(path)) {
-        INFO(path.filename().string() << ":" << block.line << " with chunks of " << vector_size << "\n"
-                                      << block.sql);
+        INFO(path.filename().string() << ":" << block.line << " with chunks of " << vector_size
+                                      << (with_rules ? "\n" : " and without rules\n") << block.sql);
+        if (!with_rules && block.sql.starts_with("explain"))
+            continue; // the plans differ, but not the results
         auto result = connection.query(block.sql);
         if (block.kind == "error") {
             REQUIRE_FALSE(result);

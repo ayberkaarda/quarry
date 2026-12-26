@@ -1,0 +1,110 @@
+# WITH
+statement
+create table t as select 1 as a, 'x' as s union all select 2, 'y' union all select null, 'z'
+
+query
+with w as (select a from t where a > 1) select * from w
+----
+INTEGER
+2
+
+query
+with w (n, m) as (select a, s from t) select m, n from w order by m
+----
+VARCHAR | INTEGER
+x | 1
+y | 2
+z | NULL
+
+query
+with w (n) as (select a, s from t) select s, n from w order by s
+----
+VARCHAR | INTEGER
+x | 1
+y | 2
+z | NULL
+
+# a table can use those before it, and be used many times
+query
+with w as (select a from t), v as (select a + 1 as b from w) select a, b from w, v where a = b
+----
+INTEGER | INTEGER
+2 | 2
+
+query
+with w as (select a from t) select x.a, y.a from w as x left join w as y on x.a = y.a + 1 order by 1
+----
+INTEGER | INTEGER
+1 | NULL
+2 | 1
+NULL | NULL
+
+query
+with w as (select a from t) select (select max(a) from w), count(*) from w
+----
+INTEGER | BIGINT
+2 | 3
+
+# it hides a table with the same name, and can use that table itself
+query
+with t as (select a + 10 as a from t) select a from t order by a
+----
+INTEGER
+11
+12
+NULL
+
+query
+with w as (select 1 as a) select * from (with w as (select 2 as a) select a from w) as d, w
+----
+INTEGER | INTEGER
+2 | 1
+
+query
+with w as (select 1 as a) select a from w union all select a + 1 from w
+----
+INTEGER
+1
+2
+
+query
+select a from t where a in (with w as (select 2 as b) select b from w)
+----
+INTEGER
+2
+
+query
+with a as (select 1 as x), b as (select x + 1 as x from a), c as (select x + 1 as x from b) select a.x, b.x, c.x from a, b, c
+----
+INTEGER | INTEGER | INTEGER
+1 | 2 | 3
+
+error
+with w as (select 1 as a), W as (select 2 as a) select 1
+----
+WITH has two tables w
+
+error
+with v as (select * from w), w as (select 1 as a) select * from v
+----
+there is no table w
+
+error
+with w as (select * from w) select * from w
+----
+there is no table w
+
+error
+with w as (select missing from t) select 1
+----
+there is no column missing
+
+error
+with w (x, y) as (select a from t) select 1 from w
+----
+w has only 1 columns
+
+error
+with a as (select 1 as x), b as (select l.x from a as l, a as r), c as (select l.x from b as l, b as r), d as (select l.x from c as l, c as r), e as (select l.x from d as l, d as r), f as (select l.x from e as l, e as r), g as (select l.x from f as l, f as r), h as (select l.x from g as l, g as r) select count(*) from h
+----
+the query uses more than 250 tables and subqueries

@@ -50,8 +50,3 @@ error
 copy t from 'missing.csv'
 ----
 missing.csv cannot be read: there is no such file
-
-error
-explain select 1
-----
-EXPLAIN is not supported yet
