@@ -35,6 +35,8 @@ struct Error {
     std::string message;
     std::string hint{};
     std::optional<SourceRange> where{};
+
+    friend bool operator==(const Error&, const Error&) = default;
 };
 
 template <class T>
@@ -46,3 +48,28 @@ using Result = std::expected<T, Error>;
 }
 
 } // namespace quarry
+
+/// Hands an error on to the caller. Exceptions are not used, because the browser
+/// build would become larger and slower with them.
+#define QUARRY_CHECK(...)                                                                                    \
+    do {                                                                                                     \
+        if (auto checked_result = (__VA_ARGS__); !checked_result) {                                          \
+            return std::unexpected(std::move(checked_result.error()));                                       \
+        }                                                                                                    \
+    } while (false)
+
+/// Declares `name` with the value, or hands the error on.
+#define QUARRY_TRY(name, ...)                                                                                \
+    auto name##_result = (__VA_ARGS__);                                                                      \
+    if (!name##_result)                                                                                      \
+        return std::unexpected(std::move(name##_result.error()));                                            \
+    auto name = std::move(*name##_result)
+
+/// Gives the value to something that exists already, or hands the error on.
+#define QUARRY_ASSIGN(target, ...)                                                                           \
+    do {                                                                                                     \
+        auto assigned_result = (__VA_ARGS__);                                                                \
+        if (!assigned_result)                                                                                \
+            return std::unexpected(std::move(assigned_result.error()));                                      \
+        (target) = std::move(*assigned_result);                                                              \
+    } while (false)
