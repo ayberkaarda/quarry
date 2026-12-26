@@ -1,5 +1,7 @@
 #include "engine/sql/token.hpp"
 
+#include "engine/common/utf8.hpp"
+
 #include <array>
 #include <format>
 #include <optional>
@@ -173,6 +175,12 @@ Result<std::vector<Token>> tokenize(std::string_view query) {
     if (query.size() > max_query_bytes) {
         return fail(ErrorCode::limit,
                     std::format("the query has {} bytes, the limit is {}", query.size(), max_query_bytes));
+    }
+    // Texts and names of the query become values, and those are always UTF-8.
+    if (const std::size_t wrong = utf8::find_invalid(query); wrong < query.size()) {
+        const auto at = static_cast<std::uint32_t>(wrong);
+        return fail(ErrorCode::syntax, "the query is not UTF-8 here", "save the file as UTF-8",
+                    SourceRange{at, at + 1});
     }
     return Lexer(query).run();
 }

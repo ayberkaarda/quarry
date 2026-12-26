@@ -16,10 +16,19 @@ namespace {
 
 bool is_right_aligned(const Type& type) { return type.is_number(); }
 
-/// Control characters would break the lines of a table.
+/// Control characters would break the lines of a table, and bytes that are not
+/// UTF-8 can only be in the text of a query.
 std::string on_one_line(std::string_view text) {
     std::string result;
-    for (const char character : text) {
+    std::size_t invalid = utf8::find_invalid(text);
+    for (std::size_t index = 0; index < text.size(); ++index) {
+        const char character = text[index];
+        if (index == invalid) {
+            std::format_to(std::back_inserter(result), "\\x{:02x}",
+                           static_cast<unsigned>(static_cast<unsigned char>(character)));
+            invalid = index + 1 + utf8::find_invalid(text.substr(index + 1));
+            continue;
+        }
         switch (character) {
         case '\n':
             result += "\\n";
@@ -221,7 +230,8 @@ std::string render(const Error& error, std::string_view query) {
             ++to;
         const std::string place = std::format("line {}: ", number);
         const std::size_t end = std::clamp<std::size_t>(error.where->end, begin, to);
-        const std::size_t marked = std::max<std::size_t>(utf8::length(query.substr(begin, end - begin)), 1);
+        const std::string mistake = on_one_line(query.substr(begin, end - begin));
+        const std::size_t marked = std::max<std::size_t>(utf8::length(mistake), 1);
         const std::string before = on_one_line(query.substr(from, begin - from));
         result += place + before + on_one_line(query.substr(begin, to - begin)) + '\n';
         result += std::string(place.size() + utf8::length(before), ' ') + std::string(marked, '^') + '\n';
