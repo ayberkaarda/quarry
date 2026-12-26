@@ -273,10 +273,11 @@ project CASE WHEN s LIKE 'x%' THEN CAST(v AS VARCHAR) || '''' ELSE NULL END, EXT
   aggregate sum(DISTINCT v) by CASE WHEN s LIKE 'x%' THEN CAST(v AS VARCHAR) || '''' ELSE NULL END, EXTRACT(YEAR FROM DATE '2026-01-02' + CAST(id AS BIGINT))
     scan o: id, v, s
 
+# EXPLAIN ANALYZE runs the query, so its errors are errors here too
 error
-explain analyze select 1
+explain analyze select id / 0 from o
 ----
-EXPLAIN ANALYZE is not supported yet; EXPLAIN shows the plan without running it
+division by zero
 
 error
 explain select missing from o

@@ -20,6 +20,7 @@ add_library(quarry_engine STATIC
   exec/join.cpp
   exec/row_table.cpp
   exec/text_functions.cpp
+  exec/trace.cpp
   opt/failure.cpp
   opt/rewrite.cpp
   sql/lexer.cpp

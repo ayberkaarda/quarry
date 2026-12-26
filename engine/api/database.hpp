@@ -3,6 +3,7 @@
 #include "engine/common/column.hpp"
 #include "engine/common/error.hpp"
 #include "engine/common/types.hpp"
+#include "engine/exec/trace.hpp"
 #include "engine/opt/rewrite.hpp"
 #include "engine/storage/catalogue.hpp"
 #include "engine/storage/csv.hpp"
@@ -25,6 +26,15 @@ struct Options {
     std::size_t max_result_rows = 1'000'000;
     /// What may be changed in a plan to make it faster. It never changes a result.
     opt::Rules rules{};
+    /// Measure the steps of every query, for QueryResult::steps().
+    bool trace = false;
+};
+
+/// A step of a plan and what it has done.
+struct TracedStep {
+    std::string text;      // as in EXPLAIN, without the indent
+    std::size_t depth = 0; // the inputs of a step follow it and are one deeper
+    exec::StepTrace trace;
 };
 
 /// The rows of a query, handed out in chunks.
@@ -42,6 +52,9 @@ class QueryResult {
     [[nodiscard]] const std::string& message() const { return message_; }
     [[nodiscard]] const std::vector<ColumnInfo>& columns() const { return columns_; }
     [[nodiscard]] std::size_t rows() const { return rows_; }
+    /// The steps of the query, if Options::trace is set, and of EXPLAIN ANALYZE.
+    [[nodiscard]] const std::vector<TracedStep>& steps() const { return steps_; }
+    void set_steps(std::vector<TracedStep> steps) { steps_ = std::move(steps); }
 
     /// The next rows, all of them selected, or nothing at the end.
     [[nodiscard]] std::optional<DataChunk> next();
@@ -54,6 +67,7 @@ class QueryResult {
     std::size_t rows_ = 0;
     std::size_t chunk_size_ = default_vector_size;
     std::size_t given_ = 0;
+    std::vector<TracedStep> steps_;
 };
 
 /// Tables in memory. Copies are the same database, and may be used from several threads.

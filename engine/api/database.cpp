@@ -39,6 +39,13 @@ class CollectSink : public exec::Sink {
     std::size_t most_;
 };
 
+/// For EXPLAIN ANALYZE, which counts the rows but does not show them.
+class DiscardSink : public exec::Sink {
+  public:
+    Result<void> push(DataChunk /*chunk*/) override { return {}; }
+    [[nodiscard]] bool wants_more() const override { return true; }
+};
+
 struct Runner {
     std::string_view text;
     Database& database;
@@ -52,24 +59,55 @@ struct Runner {
         return opt::rewrite(std::move(plan), database.options().rules);
     }
 
-    [[nodiscard]] Result<storage::Table> rows_of(const sql::Query& query, std::size_t most) const {
+    /// Fills `steps` if they are wanted.
+    [[nodiscard]] Result<void> run_plan(bind::Plan& plan, exec::Sink& sink,
+                                        std::vector<TracedStep>* steps) const {
+        exec::ExecuteOptions options{.vector_size = database.options().vector_size};
+        if (steps == nullptr) {
+            QUARRY_CHECK(bind::place_columns(plan));
+            return exec::execute(plan, options, sink);
+        }
+        const std::vector<std::string> lines = bind::describe(plan); // before the columns lose their numbers
+        QUARRY_CHECK(bind::place_columns(plan));
+        exec::Tracer tracer(plan);
+        options.tracer = &tracer;
+        QUARRY_CHECK(exec::execute(plan, options, sink));
+        *steps = steps_of(lines, tracer.steps());
+        return {};
+    }
+
+    [[nodiscard]] Result<storage::Table> rows_of(const sql::Query& query, std::size_t most,
+                                                 std::vector<TracedStep>* steps = nullptr) const {
         QUARRY_TRY(plan, plan_of(query));
-        QUARRY_CHECK(bind::place_columns(*plan));
         std::vector<ColumnInfo> columns;
         columns.reserve(plan->columns.size());
         for (const bind::PlanColumn& column : plan->columns)
             columns.push_back({column.name, column.type});
         CollectSink sink(exec::types_of(plan->columns), most);
-        const exec::ExecuteOptions options{
-            std::clamp<std::size_t>(database.options().vector_size, 1, default_vector_size)};
-        QUARRY_CHECK(exec::execute(*plan, options, sink));
-        return storage::Table{"", std::move(columns), sink.rows().columns(), sink.rows().rows(), nullptr, nullptr};
+        QUARRY_CHECK(run_plan(*plan, sink, steps));
+        return storage::Table{"",     std::move(columns), sink.rows().columns(), sink.rows().rows(), nullptr,
+                              nullptr};
     }
 
     [[nodiscard]] Result<QueryResult> execute(const sql::QueryPtr& query) const {
-        QUARRY_TRY(rows, rows_of(*query, database.options().max_result_rows));
-        return QueryResult(std::move(rows.columns), std::move(rows.data), rows.rows,
+        std::vector<TracedStep> steps;
+        QUARRY_TRY(rows, rows_of(*query, database.options().max_result_rows,
+                                 database.options().trace ? &steps : nullptr));
+        QueryResult result(std::move(rows.columns), std::move(rows.data), rows.rows,
                            database.options().vector_size);
+        result.set_steps(std::move(steps));
+        return result;
+    }
+
+    static std::vector<TracedStep> steps_of(const std::vector<std::string>& lines,
+                                            const std::vector<exec::StepTrace>& traces) {
+        std::vector<TracedStep> steps;
+        steps.reserve(lines.size());
+        for (std::size_t index = 0; index < lines.size(); ++index) {
+            const std::size_t indent = lines[index].find_first_not_of(' ');
+            steps.push_back({lines[index].substr(indent), indent / 2, traces[index]});
+        }
+        return steps;
     }
 
     [[nodiscard]] Result<QueryResult> execute(const sql::CreateTable& create) const {
@@ -140,8 +178,11 @@ struct Runner {
 
     [[nodiscard]] Result<QueryResult> execute(const sql::Explain& explain) const {
         if (explain.analyze) {
-            return fail(ErrorCode::unsupported, "EXPLAIN ANALYZE is not supported yet",
-                        "EXPLAIN shows the plan without running it");
+            std::vector<TracedStep> steps;
+            QUARRY_TRY_CONST(plan, plan_of(*explain.query));
+            DiscardSink sink;
+            QUARRY_CHECK(run_plan(*plan, sink, &steps));
+            return table_of(std::move(steps));
         }
         QUARRY_TRY_CONST(plan, plan_of(*explain.query));
         const auto column = std::make_shared<Column>(Type{TypeId::varchar});
@@ -149,6 +190,45 @@ struct Runner {
             column->append_value(std::string_view(line));
         const std::size_t rows = column->size();
         return QueryResult({{"plan", column->type()}}, {column}, rows, database.options().vector_size);
+    }
+
+    /// One row for each step. The counters of files are null for all other steps.
+    [[nodiscard]] QueryResult table_of(std::vector<TracedStep> steps) const {
+        const Type bigint{TypeId::bigint};
+        const std::vector<ColumnInfo> columns = {{"plan", Type{TypeId::varchar}},
+                                                 {"rows", bigint},
+                                                 {"milliseconds", Type::decimal(18, 3)},
+                                                 {"chunks", bigint},
+                                                 {"groups_read", bigint},
+                                                 {"groups_skipped", bigint},
+                                                 {"segments_read", bigint},
+                                                 {"segments_skipped", bigint},
+                                                 {"bytes_read", bigint}};
+        std::vector<std::shared_ptr<Column>> data;
+        data.reserve(columns.size());
+        for (const ColumnInfo& column : columns)
+            data.push_back(std::make_shared<Column>(column.type));
+        for (const TracedStep& step : steps) {
+            const std::string line = std::string(step.depth * 2, ' ') + step.text;
+            data[0]->append_value(std::string_view(line));
+            data[1]->append_value(static_cast<std::int64_t>(step.trace.rows));
+            data[2]->append_value(std::int64_t{step.trace.time.count() / 1'000});
+            data[3]->append_value(static_cast<std::int64_t>(step.trace.chunks));
+            const auto& file = step.trace.file;
+            if (!file) {
+                for (std::size_t index = 4; index < data.size(); ++index)
+                    data[index]->append_null();
+                continue;
+            }
+            data[4]->append_value(static_cast<std::int64_t>(file->groups_read));
+            data[5]->append_value(static_cast<std::int64_t>(file->groups_skipped));
+            data[6]->append_value(static_cast<std::int64_t>(file->segments_read));
+            data[7]->append_value(static_cast<std::int64_t>(file->segments_skipped));
+            data[8]->append_value(static_cast<std::int64_t>(file->bytes_read));
+        }
+        QueryResult result(columns, {data.begin(), data.end()}, steps.size(), database.options().vector_size);
+        result.set_steps(std::move(steps));
+        return result;
     }
 
     static std::unexpected<Error> exists(const sql::Name& name) {

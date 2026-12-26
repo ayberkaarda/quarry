@@ -4,6 +4,7 @@
 #include "engine/exec/evaluate.hpp"
 #include "engine/exec/join.hpp"
 #include "engine/exec/row_table.hpp"
+#include "engine/exec/trace.hpp"
 
 #include <algorithm>
 #include <numeric>
@@ -249,10 +250,23 @@ class Executor {
 
     /// Each kind of step has its own function, so that deep plans need little of the stack.
     Result<void> run(const bind::Plan& plan, Sink& next) const {
-        return std::visit([&](const auto& node) { return run(node, plan, next); }, plan.node);
+        return traced(plan, next, [&](Sink& sink) {
+            return std::visit([&](const auto& node) { return run(node, plan, sink); }, plan.node);
+        });
     }
 
   private:
+    /// Runs a step with a sink that counts, if somebody wants to know.
+    template <class Run>
+    Result<void> traced(const bind::Plan& plan, Sink& next, Run run) const {
+        if (options_.tracer == nullptr)
+            return run(next);
+        StepTrace& step = options_.tracer->step(plan);
+        const Tracer::Timer timer(options_.tracer, &step);
+        TraceSink sink(*options_.tracer, step, timer.before(), next);
+        return run(sink);
+    }
+
     static Result<void> run(const bind::OneRow& /*node*/, const bind::Plan& /*plan*/, Sink& next) {
         DataChunk chunk;
         chunk.size = 1;
@@ -312,16 +326,20 @@ class Executor {
         if (budget.used_up())
             return {};
         if (const auto* project = std::get_if<bind::Project>(&plan.node)) {
-            ProjectSink last(*project, next);
-            return run_limited(*plan.inputs[0], budget, last);
+            return traced(plan, next, [&](Sink& sink) {
+                ProjectSink last(*project, sink);
+                return run_limited(*plan.inputs[0], budget, last);
+            });
         }
         if (std::holds_alternative<bind::UnionAll>(plan.node)) {
-            for (const bind::PlanPtr& part : plan.inputs) {
-                if (!next.wants_more())
-                    break;
-                QUARRY_CHECK(run_limited(*part, budget, next));
-            }
-            return {};
+            return traced(plan, next, [&](Sink& sink) -> Result<void> {
+                for (const bind::PlanPtr& part : plan.inputs) {
+                    if (!sink.wants_more())
+                        break;
+                    QUARRY_CHECK(run_limited(*part, budget, sink));
+                }
+                return {};
+            });
         }
         LimitSink step(budget, next);
         return run(plan, step);
