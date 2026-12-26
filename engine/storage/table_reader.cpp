@@ -179,13 +179,20 @@ class ListReader {
         }
         QUARRY_ASSIGN(result.common, read_values(type));
         std::uint64_t total = 0;
+        bool falling = true;
         for (std::size_t index = 0; index < result.common->size(); ++index) {
-            result.common_counts.push_back(reader_.take<std::uint32_t>());
-            total += result.common_counts.back();
+            const auto count = reader_.take<std::uint32_t>();
+            falling = falling && count > 0 && (index == 0 || count <= result.common_counts.back());
+            result.common_counts.push_back(count);
+            total += count;
         }
         if (reader_.failed())
             return wrong("its length does not fit");
-        if (total > result.sampled || result.sampled > rows || histogram.size() == 1)
+        if (result.common->size() > most_common_values || !falling)
+            return wrong("the most common values are not possible");
+        // Whoever has a histogram or common values can divide by the size of the sample.
+        const std::size_t expected = result.sampled == 0 ? 0 : histogram_parts + 1;
+        if (total > result.sampled || result.sampled > rows || histogram.size() != expected)
             return wrong("the statistics contradict each other");
         return result;
     }

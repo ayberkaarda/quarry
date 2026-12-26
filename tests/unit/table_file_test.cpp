@@ -312,6 +312,54 @@ TEST_CASE("a list of tables that lies is refused, also with a right checksum") {
     CHECK(problem_of(with_list(bytes, rows)).contains("not enough segments"));
 }
 
+TEST_CASE("statistics that no writer gives are refused") {
+    const auto column = std::make_shared<Column>(Type{TypeId::integer});
+    for (const std::int32_t value : {1, 1, 1, 2, 2, 3})
+        column->append_value(value);
+    const std::string bytes = file_of({make_table("t", {{"x", column->type()}}, {column})});
+    const std::string list = list_of(bytes);
+    // Tables, name, rows, columns, name, type, different values.
+    const std::size_t sampled = 4 + 5 + 8 + 4 + 5 + 3 + 8;
+    const std::size_t histogram = sampled + 4;
+    const std::size_t bounds = 1 + std::size_t{65} * 4;
+    const std::size_t common = histogram + bounds;
+    const std::size_t values = 1 + std::size_t{3} * 8;
+    const std::size_t counts = common + 13;
+    REQUIRE(static_cast<unsigned char>(list[histogram]) == 65);
+    REQUIRE(static_cast<unsigned char>(list[common]) == 3);
+    const auto problem = [&](std::size_t at, std::size_t removed, const std::string& instead) {
+        std::string other = list;
+        other.replace(at, removed, instead);
+        return problem_of(with_list(bytes, other));
+    };
+    const auto number = [](std::uint32_t value) {
+        std::string text;
+        put(text, value);
+        return text;
+    };
+    CHECK(problem(sampled, 4, number(6)).empty());
+    // A histogram with two values, or with none for a sample that has some.
+    CHECK(problem(histogram, bounds, "\x02" + number(1) + number(3)).contains("contradict"));
+    CHECK(problem(histogram, bounds, std::string(1, '\0')).contains("contradict"));
+    // A sample without values that has a histogram.
+    const std::string none(1, '\0');
+    CHECK(problem(sampled, 4 + bounds + values, std::string(6, '\0')).empty());
+    CHECK(problem(common, values, none).empty());
+    std::string only_bounds = number(0);
+    only_bounds += list.substr(histogram, bounds);
+    only_bounds += none;
+    CHECK(problem(sampled, 4 + bounds + values, only_bounds).contains("contradict"));
+    // More than 32 common values, a count of zero, and counts that do not fall.
+    std::string many = "\x21";
+    for (std::uint32_t value = 0; value < 33; ++value)
+        many += number(value);
+    for (std::uint32_t value = 0; value < 33; ++value)
+        many += number(value < 6 ? 1 : 0);
+    CHECK(problem(common, values, many).contains("most common"));
+    CHECK(problem(counts, 12, number(3) + number(2) + number(0)).contains("most common"));
+    CHECK(problem(counts, 12, number(2) + number(3) + number(1)).contains("most common"));
+}
+
 TEST_CASE("other files and other versions are recognised") {
     std::string bytes = file_of(example());
     CHECK(problem_of("a,b\n1,2\n3,4\n5,6\n7,8\n").ends_with("is no .qry file"));

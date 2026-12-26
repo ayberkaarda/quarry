@@ -1,5 +1,6 @@
 #include "engine/storage/statistics.hpp"
 
+#include "engine/common/bytes.hpp"
 #include "engine/common/utf8.hpp"
 #include "engine/common/values.hpp"
 
@@ -18,6 +19,21 @@ namespace {
 /// Texts of the sample have to outlive the chunk.
 template <class T>
 using Kept = std::conditional_t<std::is_same_v<T, std::string_view>, std::string, T>;
+
+/// A value for the sample. Of a long text it has what can be in a histogram, one
+/// character more, and the hash, so that different texts stay different.
+template <class T>
+Kept<T> keep(const T& value, std::uint64_t hash) {
+    if constexpr (std::is_same_v<T, std::string_view>) {
+        static constexpr std::size_t kept = statistics_text + 4;
+        std::string result(value.substr(0, kept));
+        if (value.size() > kept)
+            put(result, hash);
+        return result;
+    } else {
+        return value;
+    }
+}
 
 // Only additions, multiplications and square roots, which give the same bits on
 // every machine. A logarithm would not.
@@ -128,7 +144,11 @@ class StatisticsCollector::ColumnCollector::Of : public ColumnCollector {
         for (const auto& [place, row] : places) {
             if (place >= sample_.size())
                 sample_.resize(place + 1);
-            sample_[place] = vector.is_valid(row) ? std::optional<Kept<T>>(vector.at<T>(row)) : std::nullopt;
+            sample_[place].reset();
+            if (vector.is_valid(row)) {
+                const T& value = vector.at<T>(row);
+                sample_[place] = keep<T>(value, hash(value));
+            }
         }
     }
 
@@ -149,8 +169,10 @@ class StatisticsCollector::ColumnCollector::Of : public ColumnCollector {
         }
         std::ranges::stable_sort(sorted, [](const T& a, const T& b) { return order<T>(a, b) < 0; });
         result.sampled = static_cast<std::uint32_t>(sorted.size());
+        if (sorted.empty())
+            return result; // all rows of the sample are null, so nothing is known about the others
         append(*histogram, T(*smallest_));
-        for (std::size_t part = 1; part < histogram_parts && !sorted.empty(); ++part)
+        for (std::size_t part = 1; part < histogram_parts; ++part)
             append(*histogram, sorted[part * sorted.size() / histogram_parts]);
         append(*histogram, T(*largest_));
         add_common(result, *common, sorted);

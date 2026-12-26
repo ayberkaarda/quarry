@@ -20,6 +20,8 @@ system. The errors below are tested against exact numbers in
 - The errors of the sample come from its size alone, not from the size of the table: a share has a standard deviation
   of at most 0.5 / √16,384 = 0.4 points, and the table gives four times that. With nulls the sample has fewer values, and
   the errors grow accordingly.
+- If more than 16,384 rows are almost all null, the sample may have no value at all. Then there is no histogram and no
+  common value, and only the counts and the zone maps say something about the others.
 - A value is listed as common if it was in the sample more than once and at least a quarter more often than the
   average, or if the table is small enough and has at most 32 different values. A text of more than 64 bytes is never
   listed. A value that comes in less than about one of 5,000 rows can be missing by chance.

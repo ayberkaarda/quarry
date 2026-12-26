@@ -148,6 +148,40 @@ TEST_CASE("statistics know nulls, NaN and both zeros") {
     CHECK(statistics.common_counts == std::vector<std::uint32_t>{2, 2, 1});
 }
 
+TEST_CASE("a sample of nulls says nothing about the few values") {
+    // Rows of the sample are not known before, so all but a few have to be null.
+    static constexpr std::size_t rows = 400'000;
+    std::size_t empty = 0;
+    for (std::size_t place = 0; place < 20; ++place) {
+        const auto column = std::make_shared<Column>(Type{TypeId::bigint});
+        for (std::size_t row = 0; row < rows; ++row) {
+            if (row == rows - 1 - place * 7) {
+                column->append_value(std::int64_t{7});
+            } else {
+                column->append_null();
+            }
+        }
+        const Table table = table_of(column);
+        const ColumnStatistics& statistics = table.statistics->columns[0];
+        CHECK(statistics.distinct == 1);
+        CHECK(statistics.histogram->size() == (statistics.sampled == 0 ? 0 : histogram_parts + 1));
+        empty += statistics.sampled == 0 ? 1 : 0;
+    }
+    CHECK(empty > 0);
+}
+
+TEST_CASE("long texts in the sample stay different") {
+    const auto column = std::make_shared<Column>(Type{TypeId::varchar});
+    const std::string same(200, 'x');
+    for (const std::string& text : {same + "a", same + "b", same + "b", std::string("c"), std::string("c")})
+        column->append_value(std::string_view(text));
+    const Table table = table_of(column);
+    const ColumnStatistics& statistics = table.statistics->columns[0];
+    REQUIRE(statistics.common->size() == 1);
+    CHECK(statistics.common->values<std::string_view>()[0] == "c");
+    CHECK(statistics.histogram->values<std::string_view>().back() == std::string(64, 'x'));
+}
+
 TEST_CASE("statistics of every type and shape hold together") {
     Random random(13);
     for (const Type& type : all_types) {
