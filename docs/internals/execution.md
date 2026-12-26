@@ -157,6 +157,19 @@ schema](../../schema/plan.schema.json) explains each number.
 
 Without it, nothing is counted and no clock is read.
 
+## What is slow
+
+[The benchmarks](../benchmarks/execution.md) have been made with 6 cores and 12 threads. With 8 threads query 1
+becomes 5 times faster, and query 6 about 4.5 times: the last two threads share the units of cores that are busy
+already. In the slowest queries compared with DuckDB, `EXPLAIN ANALYZE` shows
+
+- query 17: every worker finds nearly all of the 200,000 groups, so 8 workers together keep 150 MB instead of 19
+  MB, take three times as much time as one, and put the groups together afterwards;
+- query 21: about 50 of its 215 ms are the time between two pipelines, when the system takes back hundreds of MB of
+  the last join;
+- query 15: the table of its `WITH` is used twice, and is computed twice;
+- query 1: the sums and averages of decimals are computed exactly with 128 bits, one call after the other.
+
 ## Loading CSV files
 
 A line can only be told from a line break inside of quotes if everything before it is known. So the workers first
