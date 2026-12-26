@@ -133,3 +133,53 @@ TEST_CASE("the deepest expressions run", "[api]") {
     CHECK(connection.query(deep + "x" + repeat(" + x", 400)).error().code == ErrorCode::limit);
     CHECK(connection.query("select 1" + repeat(", 1", 4'096)).error().code == ErrorCode::limit);
 }
+
+TEST_CASE("the deepest plans run", "[api]") {
+    const Database database;
+    Connection connection(database);
+    REQUIRE(connection.query("create table t as select 1 a"));
+
+    // Every query adds as many steps as possible.
+    const auto nested = [](std::size_t count, const std::string& before, const std::string& after) {
+        return repeat(before, count) + "t" + repeat(after, count);
+    };
+    const std::string before = "(select distinct a + 1 as a from ";
+    const std::string after =
+        " as x where -a < 9 and exists (select 1) group by a having a / 1 > 0 order by a limit 5)";
+    std::size_t deepest = 0;
+    while (connection.query("select * from " + nested(deepest + 1, before, after) + " as x"))
+        ++deepest;
+    CHECK(deepest >= 40);
+    CHECK(connection.query("select * from " + nested(deepest + 1, before, after) + " as x").error().code ==
+          ErrorCode::limit);
+
+    const std::string exists = "select a from t where exists (";
+    CHECK(connection.query(repeat(exists, 40) + "select 1" + repeat(")", 40)));
+    CHECK(connection.query(repeat(exists, 60) + "select 1" + repeat(")", 60)).error().code ==
+          ErrorCode::limit);
+    CHECK(connection.query("select " + repeat("(select a + ", 40) + "1" + repeat(" from t)", 40)));
+
+    // Joins one after another, and subqueries that become joins.
+    std::string joins = "with w as (select a from t) select count(*) from w as x0";
+    for (int index = 1; index < 60; ++index)
+        joins += std::format(" full join w as x{0} on x{0}.a = x0.a", index);
+    CHECK(connection.query(joins));
+    CHECK(connection.query("select a from t where a = 1" + repeat(" and a in (select a from t)", 60)));
+    CHECK(connection.query("select a from t where a = 1" + repeat(" or a in (select a from t)", 60)));
+    // Each of them is a join of two tables and a query around it.
+    const std::string many =
+        "with w as (select x.a from t as x join t as y on x.a = y.a) select a from t where a = 1";
+    CHECK(connection.query(many + repeat(" and a in (select a from w)", 60)));
+    const std::string more =
+        "with w as (select 1 as a from t, t as x, t as y, t as z) select a from t where a = 1";
+    CHECK(connection.query(more + repeat(" and a in (select a from w)", 55)).error().code ==
+          ErrorCode::limit);
+
+    // Expressions that are put into each other when a subquery becomes a join.
+    std::string growing = "select a from t as o where exists (select 1 from ";
+    const std::string sum = "o.a" + repeat(" + o.a", 100);
+    growing += repeat("(select b + " + sum + " as b from ", 10) + "(select a as b from t where a = o.a)";
+    for (int index = 0; index < 10; ++index)
+        growing += " as x)";
+    CHECK(connection.query(growing + " as x where b > 0)").error().code == ErrorCode::limit);
+}
