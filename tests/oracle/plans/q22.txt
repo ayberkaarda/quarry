@@ -1,0 +1,14 @@
+sort by cntrycode
+  project cntrycode, numcust, totacctbal
+    aggregate count(*) AS numcust, sum(c_acctbal) AS totacctbal by cntrycode
+      project substring(c_phone, 1, 2) AS cntrycode, c_acctbal
+        filter CAST(c_acctbal AS DOUBLE) > avg(customer.c_acctbal)
+          single join
+            anti join on c_custkey = o_custkey
+              filter substring(c_phone, 1, 2) IN ('13', '31', '23', '29', '30', '18', '17')
+                scan customer: c_custkey, c_phone, c_acctbal
+              scan orders: o_custkey
+            project avg(customer.c_acctbal)
+              aggregate avg(customer.c_acctbal)
+                filter (customer.c_acctbal > 0.00) AND (substring(customer.c_phone, 1, 2) IN ('13', '31', '23', '29', '30', '18', '17'))
+                  scan customer: customer.c_phone, customer.c_acctbal

@@ -1,0 +1,29 @@
+limit 100
+  sort by s_acctbal DESC, n_name, s_name, p_partkey, top 100
+    project s_acctbal, s_name, n_name, p_partkey, p_mfgr, s_address, s_phone, s_comment
+      inner join on n_regionkey = r_regionkey
+        inner join on n_nationkey = s_nationkey
+          scan nation: n_nationkey, n_name, n_regionkey
+          inner join on s_suppkey = ps_suppkey
+            scan supplier: s_suppkey, s_name, s_address, s_nationkey, s_phone, s_acctbal, s_comment
+            project ps_suppkey, p_partkey, p_mfgr
+              filter ps_supplycost = min(partsupp.ps_supplycost)
+                single join on p_partkey = partsupp.ps_partkey
+                  inner join on ps_partkey = p_partkey
+                    scan partsupp: ps_partkey, ps_suppkey, ps_supplycost
+                    project p_partkey, p_mfgr
+                      filter (p_size = 15) AND (p_type LIKE '%BRASS')
+                        scan part: p_partkey, p_mfgr, p_type, p_size
+                  aggregate min(partsupp.ps_supplycost) by partsupp.ps_partkey
+                    inner join on partsupp.ps_suppkey = supplier.s_suppkey
+                      scan partsupp: partsupp.ps_partkey, partsupp.ps_suppkey, partsupp.ps_supplycost
+                      inner join on supplier.s_nationkey = nation.n_nationkey
+                        scan supplier: supplier.s_suppkey, supplier.s_nationkey
+                        inner join on nation.n_regionkey = region.r_regionkey
+                          scan nation: nation.n_nationkey, nation.n_regionkey
+                          project region.r_regionkey
+                            filter region.r_name = 'EUROPE'
+                              scan region: region.r_regionkey, region.r_name
+        project r_regionkey
+          filter r_name = 'EUROPE'
+            scan region: r_regionkey, r_name

@@ -94,35 +94,30 @@ std::string_view name(AggregateFunction function) {
     }
 }
 
-std::string_view name(JoinKind kind) {
+std::string_view join_name(JoinKind kind) {
     switch (kind) {
     case JoinKind::inner:
-        return "inner";
+        return "inner join";
     case JoinKind::left:
-        return "left";
+        return "left join";
     case JoinKind::full:
-        return "full";
+        return "full join";
     case JoinKind::semi:
-        return "semi";
+        return "semi join";
     case JoinKind::anti:
-        return "anti";
+        return "anti join";
     case JoinKind::single:
-        return "single";
+        return "single join";
     case JoinKind::mark:
         break;
     }
-    return "mark";
+    return "mark join";
 }
 
-class Printer {
-  public:
-    void print(const Plan& plan, std::size_t depth) {
-        add_names(plan);
-        write(plan, depth);
-    }
-    std::vector<std::string> take() { return std::move(lines_); }
+} // namespace
 
-  private:
+class PlanText::Printer {
+  public:
     // ---- names of columns
 
     /// The inputs come first, because the name of a column can be made from theirs.
@@ -134,7 +129,9 @@ class Printer {
         const auto* aggregate = std::get_if<Aggregate>(&plan.node);
         for (std::size_t index = 0; index < plan.columns.size(); ++index) {
             const PlanColumn& column = plan.columns[index];
-            if (names_.contains(column.id))
+            // Without an alias the name of a column in the result is its text in the query.
+            const bool has_alias = !column.name.empty() && !column.name.contains('(');
+            if (names_.contains(column.id) && (!has_alias || !made_.contains(column.id)))
                 continue;
             std::string text = column.name;
             if (scan != nullptr && used_.contains(text)) {
@@ -147,14 +144,24 @@ class Printer {
                                       : write(aggregate->calls[index - groups]);
             }
             static constexpr std::size_t longest = 80;
-            if (text.empty() || text.size() > longest)
+            if (column.name.empty() && text.size() > longest)
+                text = aggregate != nullptr && text.contains('(') ? text.substr(0, text.find('(')) + "(...)"
+                                                                  : "";
+            if (text.empty())
                 text = "column";
             std::string unique = text;
             for (std::size_t number = 2; !used_.insert(unique).second; ++number)
                 unique = std::format("{}#{}", text, number);
-            names_.emplace(column.id, std::move(unique));
+            // An alias is better than a formula, also if a later step gives it.
+            if (has_alias)
+                made_.erase(column.id);
+            else
+                made_.insert(column.id);
+            names_.insert_or_assign(column.id, std::move(unique));
         }
     }
+
+  private:
     [[nodiscard]] std::string name_of(std::size_t id) const {
         const auto found = names_.find(id);
         return found == names_.end() ? std::format("column {}", id) : found->second;
@@ -214,6 +221,7 @@ class Printer {
         return text + " ELSE " + write(arguments.back()) + " END";
     }
 
+  public:
     // NOLINTNEXTLINE(misc-no-recursion)
     [[nodiscard]] std::string write(const Expression& expression) const {
         const auto& arguments = expression.arguments;
@@ -255,6 +263,7 @@ class Printer {
         }
     }
 
+  private:
     [[nodiscard]] std::string write(const AggregateCall& call) const {
         return std::format("{}({}{})", name(call.function), call.distinct ? "DISTINCT " : "",
                            call.argument ? write(*call.argument) : "*");
@@ -287,12 +296,16 @@ class Printer {
         return project.expressions.empty() ? "project nothing" : text;
     }
 
-    [[nodiscard]] std::string write_aggregate(const Aggregate& aggregate) const {
+    [[nodiscard]] std::string write_aggregate(const Plan& plan, const Aggregate& aggregate) const {
         if (aggregate.calls.empty())
             return "distinct " + list(aggregate.groups, ", ");
         std::string text = "aggregate ";
-        for (std::size_t index = 0; index < aggregate.calls.size(); ++index)
+        for (std::size_t index = 0; index < aggregate.calls.size(); ++index) {
             text += (index == 0 ? "" : ", ") + write(aggregate.calls[index]);
+            const std::size_t id = plan.columns[aggregate.groups.size() + index].id;
+            if (!made_.contains(id))
+                text += " AS " + name_of(id);
+        }
         return aggregate.groups.empty() ? text : text + " by " + list(aggregate.groups, ", ");
     }
 
@@ -308,7 +321,7 @@ class Printer {
 
     [[nodiscard]] std::string write_join(const Join& join) const {
         const bool pairs = join.kind == JoinKind::inner && join.keys.empty() && join.conditions.empty();
-        std::string text = pairs ? "cross join" : std::format("{} join", name(join.kind));
+        std::string text(pairs ? "cross join" : join_name(join.kind));
         for (std::size_t index = 0; index < join.keys.size(); ++index) {
             text += (index == 0 ? " on " : " AND ") + part(join.keys[index].left) + " = " +
                     part(join.keys[index].right);
@@ -318,6 +331,7 @@ class Printer {
         return join.member ? text + " in " + write(*join.member) : text;
     }
 
+  public:
     [[nodiscard]] std::string step(const Plan& plan) const {
         if (const auto* scan = std::get_if<Scan>(&plan.node)) {
             const std::string alias = same_name(scan->alias, scan->table->name) ? "" : " AS " + scan->alias;
@@ -329,7 +343,7 @@ class Printer {
         if (const auto* project = std::get_if<Project>(&plan.node))
             return write_project(plan, *project);
         if (const auto* aggregate = std::get_if<Aggregate>(&plan.node))
-            return write_aggregate(*aggregate);
+            return write_aggregate(plan, *aggregate);
         if (const auto* sort = std::get_if<Sort>(&plan.node))
             return write_sort(*sort);
         if (const auto* join = std::get_if<Join>(&plan.node))
@@ -341,24 +355,59 @@ class Printer {
         return std::holds_alternative<OneRow>(plan.node) ? "one row" : "union all";
     }
 
-    // NOLINTNEXTLINE(misc-no-recursion)
-    void write(const Plan& plan, std::size_t depth) {
-        lines_.push_back(std::string(depth * 2, ' ') + step(plan));
-        for (const PlanPtr& input : plan.inputs)
-            write(*input, depth + 1);
-    }
-
+  private:
     std::map<std::size_t, std::string> names_;
     std::set<std::string> used_;
-    std::vector<std::string> lines_;
+    std::set<std::size_t> made_; // columns without an alias
 };
+
+namespace {
+
+std::string_view operation_of(const Plan& plan) {
+    struct Names {
+        std::string_view operator()(const OneRow& /*step*/) const { return "one row"; }
+        std::string_view operator()(const Scan& /*step*/) const { return "scan"; }
+        std::string_view operator()(const Filter& /*step*/) const { return "filter"; }
+        std::string_view operator()(const Project& /*step*/) const { return "project"; }
+        std::string_view operator()(const Aggregate& step) const {
+            return step.calls.empty() ? "distinct" : "aggregate";
+        }
+        std::string_view operator()(const Sort& /*step*/) const { return "sort"; }
+        std::string_view operator()(const Limit& /*step*/) const { return "limit"; }
+        std::string_view operator()(const UnionAll& /*step*/) const { return "union all"; }
+        std::string_view operator()(const Join& step) const {
+            const bool pairs = step.kind == JoinKind::inner && step.keys.empty() && step.conditions.empty();
+            return pairs ? "cross join" : join_name(step.kind);
+        }
+    };
+    return std::visit(Names(), plan.node);
+}
+
+// NOLINTNEXTLINE(misc-no-recursion)
+void add_lines(const PlanText& texts, const Plan& plan, std::size_t depth, std::vector<PlanLine>& lines) {
+    lines.push_back(texts.line(plan));
+    lines.back().depth = depth;
+    for (const PlanPtr& input : plan.inputs)
+        add_lines(texts, *input, depth + 1, lines);
+}
 
 } // namespace
 
-std::vector<std::string> describe(const Plan& plan) {
-    Printer printer;
-    printer.print(plan, 0);
-    return printer.take();
+PlanText::PlanText(const Plan& plan) : printer_(std::make_unique<Printer>()) { add(plan); }
+PlanText::~PlanText() = default;
+PlanText::PlanText(PlanText&&) noexcept = default;
+PlanText& PlanText::operator=(PlanText&&) noexcept = default;
+
+void PlanText::add(const Plan& plan) { printer_->add_names(plan); }
+
+std::string PlanText::text(const Expression& expression) const { return printer_->write(expression); }
+
+PlanLine PlanText::line(const Plan& step) const { return {operation_of(step), printer_->step(step), 0}; }
+
+std::vector<PlanLine> PlanText::lines(const Plan& plan) const {
+    std::vector<PlanLine> lines;
+    add_lines(*this, plan, 0, lines);
+    return lines;
 }
 
 } // namespace quarry::bind

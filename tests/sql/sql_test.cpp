@@ -90,6 +90,19 @@ std::vector<std::filesystem::path> files() {
     return result;
 }
 
+/// Whether the query has an ORDER BY outside of all parentheses, or shows a plan.
+bool is_ordered(const std::string& sql) {
+    std::string outside;
+    int depth = 0;
+    for (const char character : sql) {
+        depth += character == '(' ? 1 : 0;
+        if (depth == 0)
+            outside += character;
+        depth -= character == ')' ? 1 : 0;
+    }
+    return outside.contains("order by") || sql.starts_with("explain");
+}
+
 class TextSink : public storage::ByteSink {
   public:
     Result<void> write(std::string_view bytes) override {
@@ -120,18 +133,25 @@ void store_tables(Database& database) {
 TEST_CASE("SQL files", "[sql]") {
     const std::filesystem::path path = GENERATE(from_range(files()));
     const std::size_t vector_size = GENERATE(std::size_t{1}, std::size_t{3}, default_vector_size);
-    const bool with_rules = GENERATE(true, false);
+    // All rules, without each of them, and without all.
+    const std::size_t left_out = GENERATE(range(std::size_t{0}, opt::all_rules().size() + 2));
     const bool from_file = GENERATE(false, true);
     Options options{.vector_size = vector_size};
-    if (!with_rules)
-        options.rules = {false, false, false, false};
+    std::string rules;
+    if (left_out > opt::all_rules().size()) {
+        options.rules = opt::Rules::none();
+        rules = " without all rules";
+    } else if (left_out > 0) {
+        const opt::RuleInfo& rule = opt::all_rules()[left_out - 1];
+        options.rules.*rule.enabled = false;
+        rules = " without " + std::string(rule.name);
+    }
     Database database(options);
     Connection connection(database);
     for (const Block& block : read_blocks(path)) {
-        INFO(path.filename().string() << ":" << block.line << " with chunks of " << vector_size
-                                      << (with_rules ? "" : " and without rules")
+        INFO(path.filename().string() << ":" << block.line << " with chunks of " << vector_size << rules
                                       << (from_file ? ", from a file\n" : "\n") << block.sql);
-        if (!with_rules && block.sql.starts_with("explain"))
+        if (left_out > 0 && block.sql.starts_with("explain"))
             continue; // the plans differ, but not the results
         auto result = connection.query(block.sql);
         if (block.kind == "error") {
@@ -146,7 +166,14 @@ TEST_CASE("SQL files", "[sql]") {
         INFO((result ? "" : result.error().message));
         REQUIRE(result);
         if (block.kind == "query") {
-            CHECK(render(*result) == block.expected);
+            std::vector<std::string> rows = render(*result);
+            std::vector<std::string> expected = block.expected;
+            if (!is_ordered(block.sql)) {
+                // The order of joins decides which row comes first.
+                std::ranges::sort(rows.begin() + 1, rows.end());
+                std::ranges::sort(expected.begin() + 1, expected.end());
+            }
+            CHECK(rows == expected);
         } else {
             CHECK(block.kind == "statement");
             if (from_file)

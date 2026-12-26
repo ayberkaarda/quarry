@@ -94,36 +94,6 @@ std::string csv_field(const std::string& text, bool quote) {
     return result + '"';
 }
 
-std::string json_text(std::string_view text) {
-    std::string result = "\"";
-    for (const char character : text) {
-        switch (character) {
-        case '"':
-            result += "\\\"";
-            break;
-        case '\\':
-            result += "\\\\";
-            break;
-        case '\n':
-            result += "\\n";
-            break;
-        case '\r':
-            result += "\\r";
-            break;
-        case '\t':
-            result += "\\t";
-            break;
-        default:
-            if (static_cast<unsigned char>(character) < 0x20) {
-                std::format_to(std::back_inserter(result), "\\u{:04x}", static_cast<unsigned>(character));
-            } else {
-                result += character;
-            }
-        }
-    }
-    return result + '"';
-}
-
 std::string json_value(const Vector& vector, std::size_t row) {
     if (!vector.is_valid(row))
         return "null";
@@ -206,6 +176,8 @@ std::string render(QueryResult& result, Format format) {
     }
     if (format == Format::csv)
         return render_csv(result);
+    if (const auto& document = result.document())
+        return *document + "\n";
     return format == Format::json ? render_json(result) : render_table(result);
 }
 

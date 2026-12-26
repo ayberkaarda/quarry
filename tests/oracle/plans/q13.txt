@@ -1,0 +1,10 @@
+sort by custdist DESC, c_count DESC
+  project c_count, custdist
+    aggregate count(*) AS custdist by c_count
+      project c_count
+        aggregate count(o_orderkey) AS c_count by c_custkey
+          left join on c_custkey = o_custkey
+            scan customer: c_custkey
+            project o_orderkey, o_custkey
+              filter NOT (o_comment LIKE '%special%requests%')
+                scan orders: o_orderkey, o_custkey, o_comment

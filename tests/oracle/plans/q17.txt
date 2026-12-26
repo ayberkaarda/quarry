@@ -1,0 +1,10 @@
+project CAST(sum(l_extendedprice) AS DOUBLE) / 7.0 AS avg_yearly
+  aggregate sum(l_extendedprice)
+    inner join on l_partkey = p_partkey if CAST(l_quantity AS DOUBLE) < (0.2 * avg(lineitem.l_quantity))
+      scan lineitem: l_partkey, l_quantity, l_extendedprice
+      single join on p_partkey = lineitem.l_partkey
+        project p_partkey
+          filter (p_brand = 'Brand#23') AND (p_container = 'MED BOX')
+            scan part: p_partkey, p_brand, p_container
+        aggregate avg(lineitem.l_quantity) by lineitem.l_partkey
+          scan lineitem: lineitem.l_partkey, lineitem.l_quantity

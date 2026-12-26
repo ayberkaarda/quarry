@@ -1,9 +1,12 @@
 // Any text as SQL. Whatever the parser accepts has to be printed as SQL that
-// it reads as the same tree. Queries are also planned, over empty tables and
-// with all rules, but they do not run.
+// it reads as the same tree. Queries are also planned over empty tables, with all
+// rules, without them and with an order of the joins from the decision log, but
+// they do not run.
 #include "engine/api/database.hpp"
+#include "engine/api/plan_json.hpp"
 #include "engine/bind/binder.hpp"
-#include "engine/opt/rewrite.hpp"
+#include "engine/exec/evaluate.hpp"
+#include "engine/opt/optimiser.hpp"
 #include "engine/sql/parser.hpp"
 #include "engine/sql/print.hpp"
 
@@ -61,26 +64,69 @@ const quarry::storage::Catalogue& catalogue() {
     return tables;
 }
 
-/// The types of the result. Every column that a step uses has to come from its input.
-std::vector<quarry::Type> plan(const quarry::sql::Query& query, std::string_view text,
-                               const quarry::opt::Rules& rules) {
-    auto plan = quarry::bind::bind_query(query, text, catalogue());
-    if (!plan)
-        return {}; // a mistake in the query
-    plan = quarry::opt::rewrite(std::move(*plan), rules);
-    if (!plan) {
-        if (plan.error().code == quarry::ErrorCode::limit)
-            return {};
-        complain("a rule failed", print(query), plan.error().message);
+quarry::Result<quarry::Vector> evaluate(const quarry::bind::Expression& expression,
+                                        const quarry::DataChunk& chunk) {
+    return quarry::exec::evaluate(expression, chunk, chunk.selection);
+}
+
+/// Whether all strings and brackets of the document end, and no string has a control character.
+bool is_closed(std::string_view json) {
+    std::string open;
+    bool in_string = false;
+    for (std::size_t index = 0; index < json.size(); ++index) {
+        const char c = json[index];
+        if (in_string) {
+            if (static_cast<unsigned char>(c) < 0x20)
+                return false;
+            if (c == '\\')
+                ++index;
+            else if (c == '"')
+                in_string = false;
+        } else if (c == '"') {
+            in_string = true;
+        } else if (c == '{' || c == '[') {
+            open += c;
+        } else if (c == '}' || c == ']') {
+            if (open.empty() || open.back() != (c == '}' ? '{' : '['))
+                return false;
+            open.pop_back();
+        }
     }
-    if (describe(**plan).empty())
-        complain("the plan has no steps", print(query), {});
-    if (const auto placed = place_columns(**plan); !placed)
-        complain("a column is lost", print(query), placed.error().message);
+    return open.empty() && !in_string;
+}
+
+struct Planned {
     std::vector<quarry::Type> types;
-    for (const auto& column : (*plan)->columns)
-        types.push_back(column.type);
-    return types;
+    std::string order; // that the log lists last for the first joins
+};
+
+/// The types of the result. Every column that a step uses has to come from its input.
+Planned plan(const quarry::sql::Query& query, std::string_view text, const quarry::opt::Settings& settings) {
+    auto bound = quarry::bind::bind_query(query, text, catalogue());
+    if (!bound)
+        return {}; // a mistake in the query
+    const auto optimised = quarry::opt::optimise(std::move(*bound), settings, evaluate);
+    if (!optimised) {
+        if (optimised.error().code == quarry::ErrorCode::limit)
+            return {};
+        complain("a rule failed", print(query), optimised.error().message);
+    }
+    if (const auto placed = place_columns(*optimised->plan); !placed)
+        complain("a column is lost", print(query), placed.error().message);
+    Planned planned;
+    for (const auto& column : optimised->plan->columns)
+        planned.types.push_back(column.type);
+    if (!settings.explain)
+        return planned;
+    if (optimised->lines.empty() || optimised->lines.size() != optimised->estimates.size())
+        complain("the plan has steps without an estimate", print(query), {});
+    const std::string json =
+        quarry::plan_json({.query = text, .settings = settings, .optimised = *optimised});
+    if (!is_closed(json))
+        complain("the document is broken", print(query), json);
+    if (!optimised->decisions.joins.empty())
+        planned.order = optimised->decisions.joins.front().orders.back().order;
+    return planned;
 }
 
 } // namespace
@@ -97,10 +143,16 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     }
     for (const auto& statement : *statements) {
         if (const auto* query = std::get_if<quarry::sql::QueryPtr>(&statement.node)) {
-            const auto with_rules = plan(**query, text, {});
-            const auto without = plan(**query, text, {false, false, false, false});
-            if (!with_rules.empty() && !without.empty() && with_rules != without)
+            const auto with_rules = plan(**query, text, {.explain = true});
+            const auto without = plan(**query, text, {.rules = quarry::opt::Rules::none()});
+            if (!with_rules.types.empty() && !without.types.empty() && with_rules.types != without.types)
                 complain("a rule changes the types", print(statement), {});
+            // What the log lists has to be possible.
+            if (!with_rules.order.empty()) {
+                const auto forced = plan(**query, text, {.join_orders = {with_rules.order}});
+                if (!forced.types.empty() && forced.types != with_rules.types)
+                    complain("an order changes the types", print(statement), with_rules.order);
+            }
         }
         const std::string printed = print(statement);
         const auto again = quarry::sql::parse_one(printed);

@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -194,7 +195,35 @@ inline constexpr std::size_t max_expression_depth = 1'000;
 /// in the input. For the conditions of a join the right side follows the left one.
 [[nodiscard]] Result<void> place_columns(Plan& plan);
 
-/// The plan as text, one line for each step, the inputs indented below it.
-[[nodiscard]] std::vector<std::string> describe(const Plan& plan);
+/// A step of a plan in words. The inputs of a step follow it and are one deeper.
+struct PlanLine {
+    std::string_view operation; // "scan", "inner join" and so on
+    std::string text;           // the same with all details
+    std::size_t depth = 0;
+};
+
+/// Texts about a plan. A column keeps the name that it got first, so the plans before
+/// and after a rule can be compared.
+class PlanText {
+  public:
+    explicit PlanText(const Plan& plan);
+    ~PlanText();
+    PlanText(PlanText&&) noexcept;
+    PlanText& operator=(PlanText&&) noexcept;
+    PlanText(const PlanText&) = delete;
+    PlanText& operator=(const PlanText&) = delete;
+
+    /// Gives names to the columns that have none yet.
+    void add(const Plan& plan);
+    [[nodiscard]] std::string text(const Expression& expression) const;
+    /// This step without its inputs.
+    [[nodiscard]] PlanLine line(const Plan& step) const;
+    /// One line for each step.
+    [[nodiscard]] std::vector<PlanLine> lines(const Plan& plan) const;
+
+  private:
+    class Printer;
+    std::unique_ptr<Printer> printer_;
+};
 
 } // namespace quarry::bind

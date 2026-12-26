@@ -19,8 +19,10 @@ the results with DuckDB: the 22 queries that are derived from TPC-H, and random 
 | `CREATE TABLE name (column type, ...)`, `CREATE TABLE name AS SELECT ...` | |
 | `DROP TABLE [IF EXISTS] name` | |
 | `COPY table FROM 'file.csv' (HEADER, DELIMITER ',')` | all rows or none |
-| `EXPLAIN SELECT ...` | the plan as text, without running it |
+| `EXPLAIN SELECT ...` | the plan as text with the rows that each step is expected to give, without running it |
 | `EXPLAIN ANALYZE SELECT ...` | runs the query and shows what each step has done instead of the rows, see below |
+| `EXPLAIN (ORDERS) SELECT ...` | the orders of the joins that the engine looked at, and why it did not take them |
+| `EXPLAIN (FORMAT JSON) SELECT ...`, `EXPLAIN (ANALYZE, FORMAT JSON) SELECT ...` | plan, decisions and measurements in one line, see below |
 
 ## Files
 
@@ -33,6 +35,7 @@ CSV file, and `quarry music.qry -c "SELECT ..."` runs a query. The shell also kn
 | `.save FILE` | writes all tables to a new file and goes on with it; never over a file that exists |
 | `.check` | reads everything and looks for damage |
 | `.columns TABLE` | how each column is stored, and why |
+| `.order ORDER`, `.order` | join in this order, as `EXPLAIN (ORDERS)` writes it, or let the engine decide again |
 
 - Changes are written after each input: a `-c`, or what was typed until a semicolon at the end of a line. What worked
   before an error is written too. Nothing is written if nothing has changed.
@@ -50,7 +53,9 @@ One row for each step of the plan, the inputs below it:
 
 | Column | |
 |---|---|
+| `estimated_rows` | what the engine expected |
 | `rows`, `chunks` | what the step has given to the next one |
+| `q_error` | the larger one of estimated / actual and actual / estimated rows, both at least 1 |
 | `milliseconds` | time in this step, without the others |
 | `groups_read`, `groups_skipped` | row groups of 122,880 rows. One is skipped if its zone maps show that no row can fit |
 | `segments_read`, `segments_skipped` | columns of row groups that the query uses. One is also skipped if no row was left for which it was needed |
@@ -60,10 +65,23 @@ The last five are `NULL` for all steps other than the scan of a table in a file.
 neither read nor skipped. For a query on such a table, conditions right above the scan are computed together with it;
 where the segment has a dictionary or runs, once for each different value.
 
+`FORMAT JSON` has all of this and every decision of the optimiser: what each rule changed, with the plan before and
+after it, where the estimates come from, and the orders of the joins. [schema/plan.schema.json](../../schema/plan.schema.json)
+describes it. `version` only changes if an older reader could not use the document any more.
+
 ## Joins
 
-- Joins run in the order in which they are written. The table on the right side is kept in memory; for a
-  `RIGHT JOIN` it is the one on the left side. So the smaller table belongs on the right.
+- The engine chooses the order of the joins and which side it keeps in memory, from statistics.
+  [internals/optimiser.md](../internals/optimiser.md) explains how. `EXPLAIN (ORDERS)` lists the orders, and `--order`,
+  `.order` in the shell and `Connection::set_join_orders` ask for one of them.
+- So a query without `ORDER BY` gives its rows in an order that can change with the data. `LIMIT` without `ORDER BY`, and
+  `ORDER BY` with equal rows at the limit, may give other rows than the query as written would. The same query over
+  the same tables always gives the same ones.
+- Another order of the joins also adds the numbers of a `sum` or `avg` in another order. For whole numbers and
+  decimals this changes nothing: the sum is exact, and it is an error only if the result itself is too large. A sum of
+  `DOUBLE` is rounded after each row, so it can have other last digits, and much larger differences if large numbers
+  cancel each other: `1e16 + 1 - 1e16` is 0, and `1e16 - 1e16 + 1` is 1. It never becomes infinite on the way, only if the
+  total is above the largest `DOUBLE`.
 - Comparisons with `=` between the two sides, in `ON` or in `WHERE`, are looked up in a hash table. Without one,
   every row meets every row.
 - `USING (k)` gives one column `k`, which is the one of the left side, for a `RIGHT JOIN` of the right side, and
@@ -124,6 +142,7 @@ digits, `DOUBLE`, `DATE`, `TIMESTAMP` with microseconds, `VARCHAR` in UTF-8. Yea
 
 | Here | DuckDB | Why |
 |---|---|---|
+| `sum` and `avg` can go above the range on the way to a result that fits | an error for decimals and infinity for `DOUBLE`, depending on the order of the rows | The order is chosen by the engine, so it must not decide between a result and an error. |
 | `sum` of whole numbers and constants above 64 bits are `DECIMAL` | `HUGEINT` | There is no whole number above 64 bits. |
 | Division by zero is an error, also for `DOUBLE` | infinity or `NaN` for `/`, and for `%` an error or, with a `DOUBLE`, `NaN` | A mistake should not hide in a result. `nullif(x, 0)` gives `NULL`. |
 | `CAST('1.5' AS INTEGER)` is an error | 2 | The text is no whole number. |

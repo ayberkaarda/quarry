@@ -5,6 +5,7 @@ add_executable(unit_tests
   api_test.cpp
   csv_test.cpp
   database_file_test.cpp
+  decisions_test.cpp
   encoding_test.cpp
   features_test.cpp
   file_scan_test.cpp
@@ -12,10 +13,12 @@ add_executable(unit_tests
   int128_test.cpp
   kernels_test.cpp
   memory_test.cpp
+  optimiser_test.cpp
   parser_test.cpp
   plan_test.cpp
   random_values.cpp
   statistics_test.cpp
+  sums_test.cpp
   table_file_test.cpp
   values_test.cpp
 )

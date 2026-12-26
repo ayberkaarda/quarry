@@ -241,7 +241,12 @@ std::string print(const Statement& statement) {
                                    quoted(std::string_view(&node.delimiter, 1), '\''));
             },
             [](const Explain& node) {
-                return std::format("EXPLAIN {}{}", node.analyze ? "ANALYZE " : "", print(*node.query));
+                std::string_view options = node.analyze ? "ANALYZE " : "";
+                if (node.output == Explain::Output::orders)
+                    options = "(ORDERS) ";
+                if (node.output == Explain::Output::json)
+                    options = node.analyze ? "(ANALYZE, FORMAT JSON) " : "(FORMAT JSON) ";
+                return std::format("EXPLAIN {}{}", options, print(*node.query));
             },
         },
         statement.node);

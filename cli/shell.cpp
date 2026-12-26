@@ -35,6 +35,8 @@ constexpr std::string_view help = "SQL ends with a semicolon.\n"
                                   ".save [FILE]      write all tables, to a new file or to the open one\n"
                                   ".check            read the whole file and look for damage\n"
                                   ".format NAME      write results as table, csv or json\n"
+                                  ".order ORDER      join in this order, as EXPLAIN (ORDERS) writes it\n"
+                                  ".order            let the engine decide again\n"
                                   ".help             this text\n"
                                   ".quit             end the shell\n";
 
@@ -84,7 +86,7 @@ void write_out(std::string_view text) {
     static_cast<void>(std::fflush(stdout));
 }
 
-int run_shell(Database& database, Format format) {
+int run_shell(Database& database, Format format, const std::vector<std::string>& orders) {
     const bool terminal = is_terminal();
     if (terminal) {
         const std::size_t tables = database.catalogue().tables().size();
@@ -104,6 +106,7 @@ int run_shell(Database& database, Format format) {
         return done.has_value() || terminal;
     };
     Connection connection(database);
+    connection.set_join_orders(orders);
     std::string text;
     std::string line;
     /// Returns whether the shell goes on.
@@ -141,6 +144,10 @@ int run_shell(Database& database, Format format) {
             if (done)
                 write_out("no damage was found\n");
             return report(done, {});
+        } else if (line == ".order") {
+            connection.set_join_orders({});
+        } else if (line.starts_with(".order ")) {
+            connection.set_join_orders({argument});
         } else if (line == ".format table" || line == ".format csv" || line == ".format json") {
             format = line.ends_with("table") ? Format::table
                      : line.ends_with("csv") ? Format::csv

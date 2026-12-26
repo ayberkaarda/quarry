@@ -1,0 +1,31 @@
+#pragma once
+
+#include "engine/exec/trace.hpp"
+#include "engine/opt/optimiser.hpp"
+
+#include <chrono>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace quarry {
+
+/// Changes only with the form of the document. A new part that is optional does not count.
+inline constexpr int plan_json_version = 1;
+
+struct PlanDocument {
+    std::string_view query;
+    const opt::Settings& settings;
+    const opt::Optimised& optimised;
+    /// What the steps have done and how long all of them took, if the query has run.
+    const std::vector<exec::StepTrace>* traces = nullptr;
+    std::chrono::nanoseconds time{};
+};
+
+/// The plan, every decision and the measurements, as schema/plan.schema.json says.
+[[nodiscard]] std::string plan_json(const PlanDocument& document);
+
+/// How far an estimate is from what came out, as a factor of at least 1. Both count as at least one row.
+[[nodiscard]] double q_error(double estimated, double actual);
+
+} // namespace quarry

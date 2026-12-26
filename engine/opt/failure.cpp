@@ -150,4 +150,12 @@ Facts look(const Expression& expression) {
 
 bool can_fail(const Expression& expression) { return look(expression).fails; }
 
+bool sum_can_fail(const bind::AggregateCall& call) {
+    // An average is a DOUBLE, and a DOUBLE has infinity.
+    if (call.function != bind::AggregateFunction::sum || call.type.is(TypeId::real))
+        return false;
+    // No table has 2^63 rows.
+    return call.argument && look(*call.argument).most * 0x1p63 >= power(call.type.width);
+}
+
 } // namespace quarry::opt

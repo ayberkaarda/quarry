@@ -244,8 +244,14 @@ struct CopyFrom {
 };
 
 struct Explain {
+    enum class Output : std::uint8_t {
+        plan,   // the steps as a table
+        orders, // the orders of the joins that were looked at
+        json,   // the plan and all decisions
+    };
     bool analyze;
     QueryPtr query;
+    Output output = Output::plan;
 };
 
 struct Statement {

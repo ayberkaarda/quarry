@@ -1,0 +1,23 @@
+limit 100
+  sort by numwait DESC, s_name, top 100
+    project s_name, numwait
+      aggregate count(*) AS numwait by s_name
+        semi join on l_orderkey = l2.l_orderkey if l2.l_suppkey <> l_suppkey
+          inner join on o_orderkey = l_orderkey
+            project o_orderkey
+              filter o_orderstatus = 'F'
+                scan orders: o_orderkey, o_orderstatus
+            anti join on l_orderkey = l3.l_orderkey if l3.l_suppkey <> l_suppkey
+              inner join on l_suppkey = s_suppkey
+                project l_orderkey, l_suppkey
+                  filter l_receiptdate > l_commitdate
+                    scan lineitem AS l1: l_orderkey, l_suppkey, l_commitdate, l_receiptdate
+                inner join on s_nationkey = n_nationkey
+                  scan supplier: s_suppkey, s_name, s_nationkey
+                  project n_nationkey
+                    filter n_name = 'SAUDI ARABIA'
+                      scan nation: n_nationkey, n_name
+              project l3.l_orderkey, l3.l_suppkey
+                filter l3.l_receiptdate > l3.l_commitdate
+                  scan lineitem AS l3: l3.l_orderkey, l3.l_suppkey, l3.l_commitdate, l3.l_receiptdate
+          scan lineitem AS l2: l2.l_orderkey, l2.l_suppkey

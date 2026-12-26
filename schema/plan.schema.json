@@ -1,0 +1,680 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PlanDocument",
+  "description": "The plan of a query, every decision of the optimiser, and what was measured if the query ran.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "query",
+    "settings",
+    "steps",
+    "decisions",
+    "measured"
+  ],
+  "properties": {
+    "version": {
+      "description": "Changes if an older reader could not use the document any more.",
+      "const": 1
+    },
+    "query": {
+      "description": "The text of the query.",
+      "type": "string"
+    },
+    "settings": {
+      "$ref": "#/$defs/Settings"
+    },
+    "steps": {
+      "description": "The plan that runs. The inputs of a step follow it.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Step"
+      }
+    },
+    "decisions": {
+      "$ref": "#/$defs/Decisions"
+    },
+    "measured": {
+      "description": "Only if the query has run.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Measured"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "RuleName": {
+      "description": "The rules in the order in which they run.",
+      "enum": [
+        "fold-constants",
+        "common-conditions",
+        "move-conditions",
+        "prune-columns",
+        "join-order",
+        "top-rows"
+      ]
+    },
+    "Basis": {
+      "description": "What an estimate relies on, from the best source to the worst one. With several sources it is the worst.",
+      "enum": [
+        "counted",
+        "common values",
+        "histogram",
+        "distinct values",
+        "sample",
+        "spread",
+        "guess"
+      ]
+    },
+    "Algorithm": {
+      "description": "How the order of the joins was found.",
+      "enum": [
+        "dynamic programming",
+        "greedy search",
+        "as written",
+        "forced"
+      ]
+    },
+    "Line": {
+      "description": "One step of a plan as EXPLAIN shows it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operation",
+        "text",
+        "depth"
+      ],
+      "properties": {
+        "operation": {
+          "description": "The kind of the step, such as \"inner join\".",
+          "type": "string"
+        },
+        "text": {
+          "description": "The step with its columns and conditions.",
+          "type": "string"
+        },
+        "depth": {
+          "description": "How far the step is below the last one, which has 0. The inputs of a step follow it.",
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "Condition": {
+      "description": "The estimate for one condition.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "condition",
+        "share",
+        "basis"
+      ],
+      "properties": {
+        "condition": {
+          "description": "The condition as SQL.",
+          "type": "string"
+        },
+        "share": {
+          "description": "The part of the rows, or of the pairs of rows, that is left.",
+          "type": "number",
+          "minimum": 0
+        },
+        "basis": {
+          "$ref": "#/$defs/Basis"
+        }
+      }
+    },
+    "Estimate": {
+      "description": "What the optimiser expects of a step.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rows",
+        "milliseconds",
+        "basis",
+        "conditions"
+      ],
+      "properties": {
+        "rows": {
+          "description": "Rows of the result.",
+          "type": "number",
+          "minimum": 0
+        },
+        "milliseconds": {
+          "description": "The predicted time of the step alone.",
+          "type": "number",
+          "minimum": 0
+        },
+        "basis": {
+          "$ref": "#/$defs/Basis"
+        },
+        "conditions": {
+          "description": "The conditions of the step.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Condition"
+          }
+        }
+      }
+    },
+    "FileRead": {
+      "description": "What a scan took from a file.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "groupsRead",
+        "groupsSkipped",
+        "segmentsRead",
+        "segmentsSkipped",
+        "bytesRead"
+      ],
+      "properties": {
+        "groupsRead": {
+          "description": "Row groups that were read.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "groupsSkipped": {
+          "description": "Row groups in which no row can pass the conditions.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "segmentsRead": {
+          "description": "Segments that were read.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "segmentsSkipped": {
+          "description": "Segments of the skipped row groups.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "bytesRead": {
+          "description": "Bytes that were read.",
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "Actual": {
+      "description": "What a step did.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rows",
+        "inputRows",
+        "chunks",
+        "milliseconds",
+        "file"
+      ],
+      "properties": {
+        "rows": {
+          "description": "Rows of the result.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "inputRows": {
+          "description": "Rows of each input.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "chunks": {
+          "description": "Chunks of the result.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "milliseconds": {
+          "description": "The time of the step alone.",
+          "type": "number",
+          "minimum": 0
+        },
+        "file": {
+          "description": "Only for a scan of a table in a file.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FileRead"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "Step": {
+      "description": "One step of the plan that runs.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "parent",
+        "depth",
+        "operation",
+        "text",
+        "estimate",
+        "actual",
+        "qError"
+      ],
+      "properties": {
+        "id": {
+          "description": "The position in the list.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "parent": {
+          "description": "The step that takes the rows of this one. Nothing for the first step.",
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "depth": {
+          "description": "How far the step is below the first one.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "operation": {
+          "description": "The kind of the step, such as \"inner join\".",
+          "type": "string"
+        },
+        "text": {
+          "description": "The step with its columns and conditions.",
+          "type": "string"
+        },
+        "estimate": {
+          "$ref": "#/$defs/Estimate"
+        },
+        "actual": {
+          "description": "Only if the query has run.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Actual"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "qError": {
+          "description": "How far the estimated rows are from the actual ones, as a factor.",
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "Place": {
+      "description": "A part of the text of the query.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "begin",
+        "end",
+        "line"
+      ],
+      "properties": {
+        "begin": {
+          "description": "The first byte.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "end": {
+          "description": "The byte after the last one.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "line": {
+          "description": "The line of the first byte, beginning with 1.",
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "Change": {
+      "description": "One thing that a rule changed.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "text",
+        "where"
+      ],
+      "properties": {
+        "text": {
+          "description": "What changed.",
+          "type": "string"
+        },
+        "where": {
+          "description": "The part of the query, if there is one.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Place"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "Rule": {
+      "description": "What a rule did.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "title",
+        "description",
+        "enabled",
+        "milliseconds",
+        "changes",
+        "before",
+        "after"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/RuleName"
+        },
+        "title": {
+          "description": "The name for a heading.",
+          "type": "string"
+        },
+        "description": {
+          "description": "What the rule does and why.",
+          "type": "string"
+        },
+        "enabled": {
+          "description": "Whether the rule was on.",
+          "type": "boolean"
+        },
+        "milliseconds": {
+          "description": "The time that the rule took.",
+          "type": "number",
+          "minimum": 0
+        },
+        "changes": {
+          "description": "Empty if the plan is the same as before, and only then.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Change"
+          }
+        },
+        "before": {
+          "description": "The plan before the rule, if it changed something.",
+          "anyOf": [
+            {
+              "description": "The steps.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Line"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "after": {
+          "description": "The plan after the rule, if it changed something.",
+          "anyOf": [
+            {
+              "description": "The steps.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Line"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "Relation": {
+      "description": "One of the inputs whose joins are put in order.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "step",
+        "tableRows",
+        "rows",
+        "dependent",
+        "needs"
+      ],
+      "properties": {
+        "name": {
+          "description": "The name in the orders.",
+          "type": "string"
+        },
+        "step": {
+          "description": "The step that gives the rows.",
+          "type": "string"
+        },
+        "tableRows": {
+          "description": "Rows before the conditions.",
+          "type": "number",
+          "minimum": 0
+        },
+        "rows": {
+          "description": "Rows that are expected.",
+          "type": "number",
+          "minimum": 0
+        },
+        "dependent": {
+          "description": "Whether it is the right side of an outer, semi, anti, single or mark join.",
+          "type": "boolean"
+        },
+        "needs": {
+          "description": "Relations that have to be joined before it.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "Order": {
+      "description": "One order of the joins.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "order",
+        "milliseconds",
+        "mostRows",
+        "chosen",
+        "written",
+        "reason"
+      ],
+      "properties": {
+        "order": {
+          "description": "The order with parentheses. The hash table is built from the right side of each join.",
+          "type": "string"
+        },
+        "milliseconds": {
+          "description": "The predicted time of the joins alone.",
+          "type": "number",
+          "minimum": 0
+        },
+        "mostRows": {
+          "description": "Rows of the largest result between two joins.",
+          "type": "number",
+          "minimum": 0
+        },
+        "chosen": {
+          "description": "Whether the plan has this order.",
+          "type": "boolean"
+        },
+        "written": {
+          "description": "Whether it is the order of the query.",
+          "type": "boolean"
+        },
+        "reason": {
+          "description": "Why it was chosen, or why it was not.",
+          "type": "string"
+        }
+      }
+    },
+    "Joins": {
+      "description": "Joins that were put in order together.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "relations",
+        "conditions",
+        "algorithm",
+        "considered",
+        "orders",
+        "note"
+      ],
+      "properties": {
+        "relations": {
+          "description": "What is joined.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Relation"
+          }
+        },
+        "conditions": {
+          "description": "The conditions between them.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Condition"
+          }
+        },
+        "algorithm": {
+          "$ref": "#/$defs/Algorithm"
+        },
+        "considered": {
+          "description": "How many orders there were to choose from.",
+          "type": "number",
+          "minimum": 0
+        },
+        "orders": {
+          "description": "The chosen order first, then the cheapest others, and the order of the query.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Order"
+          }
+        },
+        "note": {
+          "description": "Why the joins could not be put in any order.",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "Decisions": {
+      "description": "Everything that the optimiser decided.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "milliseconds",
+        "written",
+        "rules",
+        "joins"
+      ],
+      "properties": {
+        "milliseconds": {
+          "description": "The time of the optimiser, without the time to write this down.",
+          "type": "number",
+          "minimum": 0
+        },
+        "written": {
+          "description": "The plan before all rules.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Line"
+          }
+        },
+        "rules": {
+          "description": "All rules in the order in which they run.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Rule"
+          }
+        },
+        "joins": {
+          "description": "Empty if the query has no joins or the rule is off.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Joins"
+          }
+        }
+      }
+    },
+    "Settings": {
+      "description": "What was asked for.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "disabledRules",
+        "statistics",
+        "joinOrders"
+      ],
+      "properties": {
+        "disabledRules": {
+          "description": "Rules that were off.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RuleName"
+          }
+        },
+        "statistics": {
+          "description": "What the optimiser knew about the tables: the real statistics, none, or wrong ones for tests.",
+          "enum": [
+            "real",
+            "none",
+            "wrong"
+          ]
+        },
+        "joinOrders": {
+          "description": "Orders of joins that were asked for.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "Measured": {
+      "description": "Measurements of the whole query.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "milliseconds"
+      ],
+      "properties": {
+        "milliseconds": {
+          "description": "The time from the first row to the last one.",
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}

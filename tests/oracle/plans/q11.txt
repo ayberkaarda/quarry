@@ -1,0 +1,21 @@
+sort by value DESC
+  project ps_partkey, value
+    filter CAST(value AS DECIMAL(38,12)) > sum(ps_supplycost * ps_availqty) * 0.0001000000
+      single join
+        aggregate sum(CAST(ps_supplycost AS DECIMAL(38,2)) * CAST(ps_availqty AS DECIMAL(38,0))) AS value by ps_partkey
+          inner join on ps_suppkey = s_suppkey
+            scan partsupp: ps_partkey, ps_suppkey, ps_availqty, ps_supplycost
+            inner join on s_nationkey = n_nationkey
+              scan supplier: s_suppkey, s_nationkey
+              project n_nationkey
+                filter n_name = 'GERMANY'
+                  scan nation: n_nationkey, n_name
+        project sum(...) * 0.0001000000 AS sum(ps_supplycost * ps_availqty) * 0.0001000000
+          aggregate sum(CAST(partsupp.ps_supplycost AS DECIMAL(38,2)) * CAST(partsupp.ps_availqty AS DECIMAL(38,0)))
+            inner join on partsupp.ps_suppkey = supplier.s_suppkey
+              scan partsupp: partsupp.ps_suppkey, partsupp.ps_availqty, partsupp.ps_supplycost
+              inner join on supplier.s_nationkey = nation.n_nationkey
+                scan supplier: supplier.s_suppkey, supplier.s_nationkey
+                project nation.n_nationkey
+                  filter nation.n_name = 'GERMANY'
+                    scan nation: nation.n_nationkey, nation.n_name

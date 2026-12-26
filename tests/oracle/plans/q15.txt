@@ -1,0 +1,17 @@
+sort by s_suppkey
+  project s_suppkey, s_name, s_address, s_phone, total_revenue
+    inner join on s_suppkey = l_suppkey
+      scan supplier: s_suppkey, s_name, s_address, s_phone
+      project l_suppkey, total_revenue
+        filter total_revenue = max(total_revenue#2)
+          single join
+            project l_suppkey, total_revenue
+              aggregate sum(CAST(l_extendedprice AS DECIMAL(18,2)) * CAST(1 - CAST(l_discount AS DECIMAL(18,2)) AS DECIMAL(18,2))) AS total_revenue by l_suppkey
+                filter (l_shipdate >= DATE '1996-01-01') AND (l_shipdate < DATE '1996-04-01')
+                  scan lineitem: l_suppkey, l_extendedprice, l_discount, l_shipdate
+            project max(total_revenue#2)
+              aggregate max(total_revenue#2)
+                project total_revenue#2
+                  aggregate sum(CAST(lineitem.l_extendedprice AS DECIMAL(18,2)) * CAST(1 - CAST(lineitem.l_discount AS DECIMAL(18,2)) AS DECIMAL(18,2))) AS total_revenue#2 by lineitem.l_suppkey
+                    filter (lineitem.l_shipdate >= DATE '1996-01-01') AND (lineitem.l_shipdate < DATE '1996-04-01')
+                      scan lineitem: lineitem.l_suppkey, lineitem.l_extendedprice, lineitem.l_discount, lineitem.l_shipdate

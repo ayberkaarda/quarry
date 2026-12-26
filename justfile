@@ -56,6 +56,22 @@ oracle:
     {{python}} scripts/dev.py run uv run --project tests/oracle --locked ruff format --check tests/oracle scripts bench
     {{python}} scripts/dev.py run uv run --project tests/oracle --locked pytest -q tests/oracle
 
+# Write the TypeScript types for schema/plan.schema.json.
+types:
+    {{python}} scripts/plan_types.py
+
+# Write the plans of the 22 queries to tests/oracle/plans/. Needs `just engine`.
+plans:
+    {{python}} scripts/dev.py run uv run --project tests/oracle --locked python tests/oracle/plans.py
+
+# Measure the constants of the cost formulas and write engine/opt/cost_constants.hpp. Needs `just engine`.
+calibrate:
+    {{python}} scripts/dev.py run uv run --project tests/oracle --locked python bench/calibrate.py
+
+# Measure what the order of the joins is worth, and write docs/benchmarks/optimiser.md. Needs `just engine`.
+bench-optimiser *scales="0.1 1":
+    {{python}} scripts/dev.py run uv run --project tests/oracle --locked python bench/optimiser.py {{scales}}
+
 # Measure compression and skipped segments, and write docs/benchmarks/storage.md. Needs `just engine`.
 bench-storage scale="0.1":
     {{python}} scripts/dev.py run uv run --project tests/oracle --locked python bench/storage.py {{scale}}

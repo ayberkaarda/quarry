@@ -1,0 +1,16 @@
+sort by n_name, n2.n_name, l_year
+  project n_name, n2.n_name, l_year, revenue
+    aggregate sum(volume) AS revenue by n_name, n2.n_name, l_year
+      project n_name, n2.n_name, EXTRACT(YEAR FROM l_shipdate) AS l_year, CAST(l_extendedprice AS DECIMAL(18,2)) * CAST(1 - CAST(l_discount AS DECIMAL(18,2)) AS DECIMAL(18,2)) AS volume
+        inner join on l_suppkey = s_suppkey AND n_nationkey = s_nationkey
+          inner join on l_orderkey = o_orderkey
+            filter l_shipdate BETWEEN DATE '1995-01-01' AND DATE '1996-12-31'
+              scan lineitem: l_orderkey, l_suppkey, l_extendedprice, l_discount, l_shipdate
+            inner join on o_custkey = c_custkey
+              scan orders: o_orderkey, o_custkey
+              inner join on c_nationkey = n2.n_nationkey
+                scan customer: c_custkey, c_nationkey
+                inner join if ((n_name = 'FRANCE') AND (n2.n_name = 'GERMANY')) OR ((n_name = 'GERMANY') AND (n2.n_name = 'FRANCE'))
+                  scan nation AS n2: n2.n_nationkey, n2.n_name
+                  scan nation AS n1: n_nationkey, n_name
+          scan supplier: s_suppkey, s_nationkey

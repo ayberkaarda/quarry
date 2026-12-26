@@ -53,7 +53,7 @@ constexpr UInt128 multiply_words(std::uint64_t a, std::uint64_t b) {
 
 struct DivisionResult;
 
-/// A signed number of 128 bits in two's complement. No operation wraps: what
+/// A signed number of 128 bits in two's complement. No operator wraps: what
 /// does not fit is an empty result. MSVC has no such type of its own.
 class Int128 {
   public:
@@ -104,15 +104,21 @@ class Int128 {
     std::int64_t high_ = 0;
 };
 
-[[nodiscard]] constexpr std::optional<Int128> checked_add(Int128 a, Int128 b) {
+/// The sum without everything above 128 bits.
+[[nodiscard]] constexpr Int128 wrapping_add(Int128 a, Int128 b) {
     const std::uint64_t low = a.low() + b.low();
     const std::uint64_t carry = low < a.low() ? 1 : 0;
-    const auto high = static_cast<std::int64_t>(static_cast<std::uint64_t>(a.high()) +
-                                                static_cast<std::uint64_t>(b.high()) + carry);
+    const std::uint64_t high =
+        static_cast<std::uint64_t>(a.high()) + static_cast<std::uint64_t>(b.high()) + carry;
+    return {static_cast<std::int64_t>(high), low};
+}
+
+[[nodiscard]] constexpr std::optional<Int128> checked_add(Int128 a, Int128 b) {
+    const Int128 sum = wrapping_add(a, b);
     // Only numbers of the same sign can leave the range, and then the sign changes.
-    if (a.is_negative() == b.is_negative() && (high < 0) != a.is_negative())
+    if (a.is_negative() == b.is_negative() && sum.is_negative() != a.is_negative())
         return std::nullopt;
-    return Int128(high, low);
+    return sum;
 }
 
 [[nodiscard]] constexpr std::optional<Int128> checked_subtract(Int128 a, Int128 b) {
