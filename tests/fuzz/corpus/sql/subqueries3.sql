@@ -1,0 +1,18 @@
+select (select n from i) from o;
+select id, (select n from i where i.k = o.k) from o;
+select id, (select n from i where i.k = o.k) from o where k is null;
+select (select n from i) from nothing;
+select (select k, n from i);
+select 1 where 1 in (select * from i);
+select id from o where id in (select 'a');
+select id from o where exists (select 1 from i left join clean as c on c.k = i.k where i.k = o.k and c.n = 2) order by id;
+select id from o where exists (select 1 from i where i.k = o.k and exists (select 1 from clean as c where c.k = i.k and c.n > i.n)) order by id;
+select id from o where exists (select 1 from i where i.k = o.k and i.n in (select c.n from clean as c where c.k = i.k)) order by id;
+select id from o where v > (select count(*) from i where i.k = o.k and i.n < (select max(n) from i as j where j.k = i.k)) order by id;
+select id from o where k in (select k from i where n in (select id from o as p where p.v = 5));
+select k, count(*) from o group by k having count(*) >= (select count(*) from i where i.k = o.k) order by k;
+select k, (select max(n) from i where i.k = o.k), sum(v) from o group by k order by k;
+select k + 1, (select count(*) from i where i.k + 1 = o.k + 1) from o group by k + 1, k order by 1;
+select sum((select count(*) from i where i.k = o.k)), max(case when exists (select 1 from i where i.k = o.k) then id end) from o;
+select (select count(*) from i where i.k = o.k) as c, count(*) from o group by c order by c;
+select (select count(*) from i where i.k = o.k) as c, count(*) from o group by 1 order by (select max(n) from i) - c;
