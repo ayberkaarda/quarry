@@ -168,6 +168,8 @@ TEST_CASE("a guessed DOUBLE keeps all digits", "[csv]") {
     CHECK(detected("0.10000000000000000000000000000000000000000,") == "DOUBLE");
     CHECK(detected("-1.50e-3,\n0e7,\n0.0,\n100E+2,\n1e22,\n123.456,") == "DOUBLE");
     CHECK(detected("1e-400,") == "VARCHAR");
+    CHECK(detected("1.2345678901234e-320,") == "VARCHAR");
+    CHECK(detected("1.23456789012345e-300,") == "DOUBLE");
     CHECK(detected("1e400,") == "VARCHAR");
     // Without names, the first record is still data.
     const CsvLoad result = load("0.10000000000000000000000000000000000000001\n");

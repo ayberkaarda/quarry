@@ -7,8 +7,10 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cmath>
 #include <format>
 #include <iterator>
+#include <limits>
 #include <optional>
 #include <set>
 #include <utility>
@@ -126,6 +128,11 @@ bool survives_as_double(std::string_view text, const PlainNumber& number) {
     const auto value = read_value<double>(text, type);
     if (!value)
         return false;
+    // Different numbers of so few digits are different DOUBLEs, so nothing can get lost.
+    if (number.whole.size() + number.fraction.size() <= std::numeric_limits<double>::digits10 &&
+        std::isnormal(*value)) {
+        return true;
+    }
     std::string written;
     write_value<double>(written, type, *value);
     const auto again = plain_number(written);
