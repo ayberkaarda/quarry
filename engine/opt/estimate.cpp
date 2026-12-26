@@ -11,6 +11,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <ranges>
 #include <set>
 #include <utility>
 
@@ -202,7 +203,46 @@ void add_parts(const Expression& condition, std::vector<const Expression*>& part
         add_parts(argument, parts);
 }
 
+using Uses = std::unordered_map<std::size_t, std::size_t>;
+
+/// Counts how often the steps use each column. A step that only passes it on does not count.
+// NOLINTNEXTLINE(misc-no-recursion)
+void count_uses(const Plan& plan, Uses& uses) {
+    if (const auto* project = std::get_if<Project>(&plan.node)) {
+        for (std::size_t index = 0; index < project->expressions.size(); ++index) {
+            if (!passes_on(plan, index))
+                for_each_column(project->expressions[index],
+                                [&](const Expression& column) { ++uses[column.index]; });
+        }
+    } else {
+        for_each_expression(plan, [&](const Expression& expression) {
+            for_each_column(expression, [&](const Expression& column) { ++uses[column.index]; });
+        });
+    }
+    if (const auto* sort = std::get_if<Sort>(&plan.node)) {
+        for (const SortKey& key : sort->keys)
+            ++uses[key.column];
+    }
+    const bool by_position = std::holds_alternative<UnionAll>(plan.node);
+    for (const PlanPtr& input : plan.inputs) {
+        if (by_position) {
+            for (const PlanColumn& column : input->columns)
+                ++uses[column.id];
+        }
+        count_uses(*input, uses);
+    }
+}
+
 } // namespace
+
+bool passes_on(const Plan& project, std::size_t index) {
+    const Expression& expression = std::get<Project>(project.node).expressions[index];
+    return expression.operation == Operation::column && expression.index == project.columns[index].id;
+}
+bool only_passes_on(const Plan& project) {
+    return std::ranges::all_of(std::views::iota(std::size_t{0}, project.columns.size()),
+                               [&](std::size_t index) { return passes_on(project, index); });
+}
 
 /// The part of the values of a column that its bounds leave, in shares of all values.
 struct Estimator::Interval {
@@ -249,15 +289,35 @@ const ColumnFacts& Estimator::facts(std::size_t column) const {
     return found == facts_.end() ? nothing : found->second;
 }
 
-void Estimator::begin_side(const Plan& side) {
-    const auto [known, is_new] = sides_.try_emplace(&side);
-    if (is_new) {
-        known->second.reserve(side.columns.size());
-        for (const PlanColumn& column : side.columns)
-            known->second.push_back(facts(column.id));
+void Estimator::begin(const Plan& root) {
+    uses_.clear();
+    count_uses(root, uses_);
+    for (const PlanColumn& column : root.columns)
+        ++uses_[column.id];
+}
+
+std::vector<bool> Estimator::used_above(const Plan& part) const {
+    std::vector<bool> used(part.columns.size(), true);
+    if (uses_.empty())
+        return used;
+    Uses inside;
+    count_uses(part, inside);
+    for (std::size_t index = 0; index < used.size(); ++index) {
+        const auto all = uses_.find(part.columns[index].id);
+        const auto own = inside.find(part.columns[index].id);
+        used[index] = all != uses_.end() && (own == inside.end() || own->second < all->second);
     }
-    for (std::size_t index = 0; index < side.columns.size(); ++index)
-        facts_[side.columns[index].id] = known->second[index];
+    return used;
+}
+
+void Estimator::begin_side(const Plan& side) {
+    // Pruning can put a projection on top.
+    const Plan* step = &side;
+    while (std::holds_alternative<Project>(step->node) && only_passes_on(*step))
+        step = step->inputs[0].get();
+    auto& known = sides_[step];
+    for (const PlanColumn& column : side.columns)
+        facts_[column.id] = known.try_emplace(column.id, facts(column.id)).first->second;
 }
 
 // ---- steps

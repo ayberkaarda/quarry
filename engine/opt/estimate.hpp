@@ -77,12 +77,23 @@ struct Truth {
 /// `distinct` values.
 [[nodiscard]] double drawn(double distinct, double rows, double all_rows);
 
+/// Whether a column of a projection is one of its input.
+[[nodiscard]] bool passes_on(const bind::Plan& project, std::size_t index);
+/// Whether a projection only leaves out columns.
+[[nodiscard]] bool only_passes_on(const bind::Plan& project);
+
 class Estimator {
   public:
     /// With `texts` the estimates say which conditions they come from.
     explicit Estimator(Evaluate evaluate, StatisticsUse use = StatisticsUse::real,
                        const bind::PlanText* texts = nullptr)
         : evaluate_(std::move(evaluate)), use_(use), texts_(texts) {}
+
+    /// Looks at who uses which column in the whole plan. Rules that keep all uses can change it later.
+    void begin(const bind::Plan& root);
+    /// Whether a step above `part`, or the result of the query, uses each of its columns. A filter
+    /// passes on what only its own conditions need. True for all of them without `begin`.
+    [[nodiscard]] std::vector<bool> used_above(const bind::Plan& part) const;
 
     /// The rows that a step gives, at least 1. Estimates the steps below it too. Every
     /// step has to live as long as this object.
@@ -129,8 +140,9 @@ class Estimator {
     StatisticsUse use_;
     const bind::PlanText* texts_;
     std::unordered_map<std::size_t, ColumnFacts> facts_;
+    std::unordered_map<std::size_t, std::size_t> uses_; // of each column in the whole plan
     std::unordered_map<const bind::Plan*, StepEstimate> steps_;
-    std::unordered_map<const bind::Plan*, std::vector<ColumnFacts>> sides_; // one for each column
+    std::unordered_map<const bind::Plan*, std::unordered_map<std::size_t, ColumnFacts>> sides_;
     std::size_t scans_ = 0;
     Basis basis_ = Basis::counted;
 };

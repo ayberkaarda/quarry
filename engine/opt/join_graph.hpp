@@ -93,8 +93,10 @@ class JoinGraph {
 
     /// The rows after joining these relations, in any order. Without the conditions in `later`.
     [[nodiscard]] double rows(const RelationSet& tables, const std::vector<bool>* later = nullptr) const;
-    /// Nanoseconds to copy what later steps need of one row.
-    [[nodiscard]] double copy_cost(const RelationSet& tables) const;
+    /// Nanoseconds to copy what later steps need of one row. `checked` are the relations whose
+    /// predicates are done: a dependent join leaves its own ones to a filter above it.
+    [[nodiscard]] double copy_cost(const RelationSet& tables, const RelationSet& checked) const;
+    [[nodiscard]] double copy_cost(const RelationSet& tables) const { return copy_cost(tables, tables); }
     /// Whether every relation has the ones that it needs.
     [[nodiscard]] bool is_whole(const RelationSet& tables) const;
     /// Whether the right side can be joined to the left one.
@@ -123,8 +125,9 @@ class JoinGraph {
     struct Column {
         std::size_t relation;
         double copy;
-        bool result = false; // steps above the joins need it
-        std::vector<RelationSet> uses;
+        bool result = false;                 // steps above the joins need it
+        std::vector<RelationSet> uses;       // by predicates
+        std::vector<RelationSet> joins_with; // by the conditions of joins that are not inner ones
     };
 
     JoinTree add(const bind::Plan& plan);

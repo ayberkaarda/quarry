@@ -53,6 +53,7 @@ class Orderer {
             QUARRY_TRY(order, WrittenOrder::read(text));
             forced_.push_back({std::move(order), text, false});
         }
+        estimator_.begin(*plan);
         QUARRY_ASSIGN(plan, order_columns(std::move(plan), {}));
         for (const Forced& forced : forced_) {
             if (!forced.used && any_joins_) {
@@ -148,14 +149,23 @@ class Orderer {
         }
         if (settings_.explain)
             report(graph, choice);
-        if (graph.fixed() == nullptr)
-            return build_joins(graph, choice.tree, std::move(plan));
-        if (choice.tree != graph.written()) {
+        std::vector<PlanColumn> needed;
+        const std::vector<bool> used = estimator_.used_above(*plan);
+        for (std::size_t index = 0; index < used.size(); ++index) {
+            if (used[index])
+                needed.push_back(plan->columns[index]);
+        }
+        if (graph.fixed() == nullptr) {
+            plan = build_joins(graph, choice.tree, std::move(plan));
+        } else if (choice.tree != graph.written()) {
             std::swap(plan->inputs[0], plan->inputs[1]);
             for (JoinKey& key : std::get<Join>(plan->node).keys)
                 std::swap(key.left, key.right);
             update_columns(*plan);
         }
+        // Joins above copy what is left.
+        if (settings_.rules.prune_columns)
+            prune_columns(*plan, needed);
         return plan;
     }
 
@@ -454,6 +464,7 @@ class Optimiser {
             texts_->add(*plan_);
             result_.lines = texts_->lines(*plan_);
             Estimator estimator(evaluate_, settings_.statistics, &*texts_);
+            estimator.begin(*plan_);
             add_estimates(*plan_, estimator, result_.estimates);
         }
         result_.plan = std::move(plan_);

@@ -23,15 +23,6 @@ constexpr double least_share = 1e-100;
 /// An anti join is never expected to leave less than this share of its rows.
 constexpr double least_left = 0.01;
 
-bool is_only_columns(const Project& project, const Plan& plan) {
-    for (std::size_t index = 0; index < project.expressions.size(); ++index) {
-        const Expression& expression = project.expressions[index];
-        if (expression.operation != Operation::column || expression.index != plan.columns[index].id)
-            return false;
-    }
-    return true;
-}
-
 // NOLINTNEXTLINE(misc-no-recursion)
 std::size_t count_relations(const Plan& plan) {
     if (!JoinGraph::is_open(plan))
@@ -141,8 +132,8 @@ bool JoinGraph::begins_at(const Plan& plan) {
 bool JoinGraph::is_open(const Plan& plan) {
     if (const auto* filter = std::get_if<Filter>(&plan.node))
         return std::ranges::none_of(filter->conditions, can_fail) && is_open(*plan.inputs[0]);
-    if (const auto* project = std::get_if<Project>(&plan.node))
-        return is_only_columns(*project, plan) && is_open(*plan.inputs[0]);
+    if (std::holds_alternative<Project>(plan.node))
+        return only_passes_on(plan) && is_open(*plan.inputs[0]);
     return std::holds_alternative<Join>(plan.node) && !is_fixed(plan);
 }
 
@@ -172,9 +163,10 @@ JoinGraph::JoinGraph(const Plan& plan, Estimator& estimator) : estimator_(estima
     } else {
         written_ = add(plan);
     }
-    for (const PlanColumn& column : plan.columns) {
-        if (const auto found = columns_.find(column.id); found != columns_.end())
-            found->second.result = true;
+    const std::vector<bool> used = estimator_.used_above(plan);
+    for (std::size_t index = 0; index < used.size(); ++index) {
+        if (const auto found = columns_.find(plan.columns[index].id); found != columns_.end())
+            found->second.result = used[index];
     }
     estimate_predicates();
     if (fixed_ != nullptr && fixed_->kind == JoinKind::full)
@@ -237,7 +229,12 @@ JoinTree JoinGraph::add_relation(const Plan& plan, const Plan* joined_by) {
     const std::string name = relation.name;
     for (std::size_t number = 2; is_used(relation.name); ++number)
         relation.name = std::format("{}#{}", name, number);
-    for (const PlanColumn& column : plan.columns) {
+    // Pruning takes away the columns that only a filter of the relation needs.
+    const std::vector<bool> used = estimator_.used_above(plan);
+    for (std::size_t place = 0; place < used.size(); ++place) {
+        if (!used[place])
+            continue;
+        const PlanColumn& column = plan.columns[place];
         relation.table_rows = std::max(relation.table_rows, estimator_.facts(column.id).table_rows);
         relation.build_copy += cost::copy(column.type);
     }
@@ -255,7 +252,7 @@ JoinTree JoinGraph::add_relation(const Plan& plan, const Plan* joined_by) {
         for_each_expression(*joined_by, [&](const Expression& expression) {
             for_each_column(expression, [&](const Expression& column) {
                 if (const auto found = columns_.find(column.index); found != columns_.end())
-                    found->second.uses.push_back(use);
+                    found->second.joins_with.push_back(use);
             });
         });
         estimate_dependent(relation);
@@ -272,7 +269,7 @@ JoinTree JoinGraph::add_relation(const Plan& plan, const Plan* joined_by) {
 
 void JoinGraph::add_columns(const std::vector<PlanColumn>& columns, std::size_t relation) {
     for (const PlanColumn& column : columns)
-        columns_.emplace(column.id, Column{relation, cost::copy(column.type), false, {}});
+        columns_.emplace(column.id, Column{relation, cost::copy(column.type), false, {}, {}});
 }
 
 RelationSet JoinGraph::tables_of(const Expression& expression) const {
@@ -539,13 +536,16 @@ double JoinGraph::rows(const RelationSet& tables, const std::vector<bool>* later
     return std::max(rows, 1.0);
 }
 
-double JoinGraph::copy_cost(const RelationSet& tables) const {
+double JoinGraph::copy_cost(const RelationSet& tables, const RelationSet& checked) const {
     double cost = 0;
+    const auto outside = [](const RelationSet& done) {
+        return [&](const RelationSet& use) { return !contains(done, use); };
+    };
     for (const auto& [id, column] : columns_) {
-        const bool needed = column.result || std::ranges::any_of(column.uses, [&](const RelationSet& use) {
-                                return !contains(tables, use);
-                            });
-        if (needed && tables.test(column.relation))
+        if (!tables.test(column.relation))
+            continue;
+        if (column.result || std::ranges::any_of(column.uses, outside(checked)) ||
+            std::ranges::any_of(column.joins_with, outside(tables)))
             cost += column.copy;
     }
     return cost;
@@ -640,7 +640,7 @@ void JoinGraph::link_all() {
 
 double JoinGraph::join_cost(const RelationSet& left, const RelationSet& right) const {
     const RelationSet both = left | right;
-    cost::JoinSize size{.probe = rows(left), .output = rows(both), .output_copy = copy_cost(both)};
+    cost::JoinSize size{.probe = rows(left), .output = rows(both)};
     if (const Relation* relation = dependent(right)) {
         const JoinKind kind = std::get<Join>(relation->joined_by->node).kind;
         size.build = relation->rows;
@@ -648,12 +648,12 @@ double JoinGraph::join_cost(const RelationSet& left, const RelationSet& right) c
         size.pairs = size.probe * relation->pairs;
         size.build_copy = relation->build_copy;
         size.condition = relation->condition_cost;
-        if (kind != JoinKind::left && kind != JoinKind::single)
-            size.output_copy = 0;
+        size.output_copy = kind == JoinKind::left || kind == JoinKind::single ? copy_cost(both, left) : 0;
         return cost::join(size);
     }
     size.build = rows(right);
     size.build_copy = copy_cost(right);
+    size.output_copy = copy_cost(both);
     double share = 1;
     for (const Predicate& predicate : predicates_) {
         if (!contains(both, predicate.tables) || contains(left, predicate.tables) ||
