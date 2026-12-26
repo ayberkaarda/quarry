@@ -72,6 +72,10 @@ calibrate:
 bench-optimiser *scales="0.1 1":
     {{python}} scripts/dev.py run uv run --project tests/oracle --locked python bench/optimiser.py {{scales}}
 
+# Measure threads, little memory and CSV files against DuckDB, and write docs/benchmarks/execution.md. Needs `just engine`.
+bench-execution scale="1":
+    {{python}} scripts/dev.py run uv run --project tests/oracle --locked python bench/execution.py {{scale}}
+
 # Measure compression and skipped segments, and write docs/benchmarks/storage.md. Needs `just engine`.
 bench-storage scale="0.1":
     {{python}} scripts/dev.py run uv run --project tests/oracle --locked python bench/storage.py {{scale}}
