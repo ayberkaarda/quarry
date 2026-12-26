@@ -59,24 +59,20 @@ std::vector<bind::JoinKey> keys_of(const bind::Plan& plan) {
 // ---- build
 
 JoinTable::JoinTable(const bind::Plan& plan)
-    : keys_(keys_of(plan)), member_is_key_(key_of_member(plan).has_value()), table_(types_of(keys_)) {
-    for (const bind::PlanColumn& column : plan.inputs[1]->columns)
-        columns_.push_back(std::make_shared<Column>(column.type));
-}
+    : keys_(keys_of(plan)), member_is_key_(key_of_member(plan).has_value()),
+      rows_(types_of(plan.inputs[1]->columns)), table_(types_of(keys_)) {}
 
-Result<bool> JoinTable::push(DataChunk chunk) {
+Result<void> JoinTable::push(DataChunk chunk) {
     const SelectionVector& selection = chunk.selection;
     if (selection.empty())
-        return true;
-    QUARRY_CHECK(check_rows(rows_ + selection.count()));
-    rows_ += selection.count();
+        return {};
+    QUARRY_CHECK(check_rows(rows_.rows() + selection.count()));
+    rows_.append(chunk);
     if (error_)
-        return true; // only whether there are rows still matters
-    for (std::size_t index = 0; index < columns_.size(); ++index)
-        columns_[index]->append(chunk.columns[index], selection);
+        return {}; // there are no keys any more, but a full join still gives the rows
     if (keys_.empty()) {
-        numbers_.resize(rows_, 0);
-        return true;
+        numbers_.resize(rows_.rows(), 0);
+        return {};
     }
     std::vector<Vector> keys;
     keys.reserve(keys_.size());
@@ -84,7 +80,7 @@ Result<bool> JoinTable::push(DataChunk chunk) {
         auto value = evaluate(key.right, chunk, selection);
         if (!value) {
             error_ = std::move(value.error());
-            return true;
+            return {};
         }
         keys.push_back(std::move(*value));
     }
@@ -94,7 +90,7 @@ Result<bool> JoinTable::push(DataChunk chunk) {
     table_.find_or_add(keys, valid, numbers);
     if (valid.count() == selection.count()) {
         numbers_.insert(numbers_.end(), numbers.begin(), numbers.end());
-        return true;
+        return {};
     }
     std::size_t next = 0;
     selection.for_each([&](std::size_t row) {
@@ -102,7 +98,7 @@ Result<bool> JoinTable::push(DataChunk chunk) {
         numbers_.push_back(is_next ? numbers[next] : no_row);
         next += is_next ? 1 : 0;
     });
-    return true;
+    return {};
 }
 
 void JoinTable::finish() {
@@ -129,7 +125,7 @@ void JoinTable::finish() {
 Result<void> JoinTable::find(const DataChunk& chunk, std::vector<std::uint32_t>& numbers) const {
     const SelectionVector& selection = chunk.selection;
     numbers.assign(selection.count(), no_row);
-    if (rows_ == 0)
+    if (rows_.rows() == 0)
         return {};
     if (error_)
         return std::unexpected(*error_);
@@ -192,12 +188,12 @@ JoinProbe::JoinProbe(const bind::Plan& plan, const JoinTable& table, const Execu
         look(*member);
     stops_early_ = !gives_pairs_ && !fails;
     if (node_.kind == JoinKind::full)
-        used_.resize(table.rows());
+        used_.resize(table.rows().rows());
 }
 
-Result<bool> JoinProbe::push(DataChunk chunk) {
+Result<void> JoinProbe::push(DataChunk chunk) {
     if (chunk.selection.empty())
-        return true;
+        return {};
     std::vector<std::uint32_t> numbers;
     QUARRY_CHECK(table_.find(chunk, numbers));
     answers_.assign(chunk.size, Answer::no);
@@ -206,9 +202,9 @@ Result<bool> JoinProbe::push(DataChunk chunk) {
         answer_by_key(chunk, numbers);
         return give_answers(std::move(chunk));
     }
-    QUARRY_TRY_CONST(more, push_pairs(chunk, numbers));
+    QUARRY_CHECK(push_pairs(chunk, numbers));
     if (gives_pairs_)
-        return more;
+        return {};
     return give_answers(std::move(chunk));
 }
 
@@ -224,36 +220,31 @@ void JoinProbe::answer_by_key(const DataChunk& chunk, const std::vector<std::uin
     }
 }
 
-Result<bool> JoinProbe::push_pairs(const DataChunk& chunk, const std::vector<std::uint32_t>& numbers) {
+Result<void> JoinProbe::push_pairs(const DataChunk& chunk, const std::vector<std::uint32_t>& numbers) {
     Pairs pairs;
-    const auto add = [&](std::size_t left, std::uint32_t right) -> Result<bool> {
+    const auto add = [&](std::size_t left, std::uint32_t right) -> Result<void> {
         pairs.left.push_back(static_cast<std::uint32_t>(left));
         pairs.right.push_back(right);
         if (pairs.left.size() < options_.vector_size)
-            return true;
-        QUARRY_TRY_CONST(more, check_pairs(chunk, pairs));
+            return {};
+        QUARRY_CHECK(check_pairs(chunk, pairs));
         pairs.left.clear();
         pairs.right.clear();
-        return more;
+        return {};
     };
-    for (std::size_t index = 0; index < numbers.size(); ++index) {
+    for (std::size_t index = 0; index < numbers.size() && wants_more(); ++index) {
         const std::size_t left = chunk.selection[index];
         if (numbers[index] != no_row) {
             for (const std::uint32_t right : table_.rows_of(numbers[index])) {
-                if (stops_early_ && answers_[left] == Answer::yes)
+                if ((stops_early_ && answers_[left] == Answer::yes) || !wants_more())
                     break;
-                QUARRY_TRY_CONST(more, add(left, right));
-                if (!more)
-                    return false;
+                QUARRY_CHECK(add(left, right));
             }
         }
-        if (keeps_left_) {
-            QUARRY_TRY_CONST(more, add(left, no_row));
-            if (!more)
-                return false;
-        }
+        if (keeps_left_)
+            QUARRY_CHECK(add(left, no_row));
     }
-    return pairs.left.empty() ? Result<bool>(true) : check_pairs(chunk, pairs);
+    return pairs.left.empty() || !wants_more() ? Result<void>() : check_pairs(chunk, pairs);
 }
 
 DataChunk JoinProbe::join_columns(const DataChunk& chunk, const Pairs& pairs, bool result) const {
@@ -264,7 +255,7 @@ DataChunk JoinProbe::join_columns(const DataChunk& chunk, const Pairs& pairs, bo
     const auto column_at = [&](std::size_t position) {
         if (position < width)
             return chunk.columns[position].gather(pairs.left);
-        const auto& column = table_.columns()[position - width];
+        const auto& column = table_.rows().columns()[position - width];
         return keeps_left_ ? Column::gather_or_null(column, pairs.right)
                            : Column::gather(column, pairs.right);
     };
@@ -273,13 +264,13 @@ DataChunk JoinProbe::join_columns(const DataChunk& chunk, const Pairs& pairs, bo
             joined.columns.push_back(column_at(position));
         return joined;
     }
-    joined.columns.resize(width + table_.columns().size());
+    joined.columns.resize(width + table_.rows().columns().size());
     for (const std::size_t position : condition_columns_)
         joined.columns[position] = column_at(position);
     return joined;
 }
 
-Result<bool> JoinProbe::check_pairs(const DataChunk& chunk, const Pairs& pairs) {
+Result<void> JoinProbe::check_pairs(const DataChunk& chunk, const Pairs& pairs) {
     SelectionVector selection = SelectionVector::all(pairs.left.size());
     if (keeps_left_)
         selection = selection.where([&](std::size_t pair) { return pairs.right[pair] != no_row; });
@@ -301,7 +292,7 @@ Result<bool> JoinProbe::check_pairs(const DataChunk& chunk, const Pairs& pairs) 
                 answer = Answer::yes;
             }
         });
-        return true;
+        return {};
     }
 
     Pairs kept;
@@ -326,15 +317,15 @@ Result<bool> JoinProbe::check_pairs(const DataChunk& chunk, const Pairs& pairs) 
         kept.left.push_back(left);
         kept.right.push_back(right);
     }
-    return kept.left.empty() ? Result<bool>(true) : next_.push(join_columns(chunk, kept, true));
+    return kept.left.empty() ? Result<void>() : next_.push(join_columns(chunk, kept, true));
 }
 
-Result<bool> JoinProbe::give_answers(DataChunk chunk) {
+Result<void> JoinProbe::give_answers(DataChunk chunk) {
     if (node_.kind != JoinKind::mark) {
         const Answer wanted = node_.kind == JoinKind::semi ? Answer::yes : Answer::no;
         chunk.selection = chunk.selection.where([&](std::size_t row) { return answers_[row] == wanted; });
         if (chunk.selection.empty())
-            return true;
+            return {};
     }
     std::vector<Vector> columns;
     columns.reserve(output_.size() + 1);
@@ -355,14 +346,14 @@ Result<bool> JoinProbe::give_answers(DataChunk chunk) {
     return next_.push(std::move(chunk));
 }
 
-Result<bool> JoinProbe::finish() {
+Result<void> JoinProbe::finish() {
     std::vector<std::uint32_t> rows;
     for (std::size_t row = 0; row < used_.size(); ++row) {
         if (used_[row] == 0)
             rows.push_back(static_cast<std::uint32_t>(row));
     }
     const std::size_t width = left_types_.size();
-    for (std::size_t begin = 0; begin < rows.size(); begin += options_.vector_size) {
+    for (std::size_t begin = 0; begin < rows.size() && wants_more(); begin += options_.vector_size) {
         DataChunk chunk;
         chunk.size = std::min(options_.vector_size, rows.size() - begin);
         chunk.selection = SelectionVector::all(chunk.size);
@@ -370,13 +361,11 @@ Result<bool> JoinProbe::finish() {
         for (const std::size_t position : output_) {
             chunk.columns.push_back(position < width
                                         ? Vector::null(left_types_[position])
-                                        : Column::gather(table_.columns()[position - width], part));
+                                        : Column::gather(table_.rows().columns()[position - width], part));
         }
-        QUARRY_TRY_CONST(more, next_.push(std::move(chunk)));
-        if (!more)
-            return false;
+        QUARRY_CHECK(next_.push(std::move(chunk)));
     }
-    return true;
+    return {};
 }
 
 } // namespace quarry::exec

@@ -20,31 +20,22 @@ namespace {
 /// Keeps all rows.
 class CollectSink : public exec::Sink {
   public:
-    CollectSink(const std::vector<ColumnInfo>& columns, std::size_t most) : most_(most) {
-        for (const ColumnInfo& column : columns)
-            columns_.push_back(std::make_shared<Column>(column.type));
-    }
+    CollectSink(const std::vector<Type>& types, std::size_t most) : rows_(types), most_(most) {}
 
-    Result<bool> push(DataChunk chunk) override {
-        rows_ += chunk.selection.count();
-        if (rows_ > most_) {
+    Result<void> push(DataChunk chunk) override {
+        if (rows_.rows() + chunk.selection.count() > most_) {
             return fail(ErrorCode::limit,
                         std::format("the result has more than {} rows and was stopped", most_),
                         "use LIMIT, or write the result to a table with CREATE TABLE AS");
         }
-        for (std::size_t index = 0; index < columns_.size(); ++index) {
-            columns_[index]->append(chunk.columns[index], chunk.selection);
-        }
-        return true;
+        rows_.append(chunk);
+        return {};
     }
-    [[nodiscard]] std::vector<std::shared_ptr<const Column>> columns() const {
-        return {columns_.begin(), columns_.end()};
-    }
-    [[nodiscard]] std::size_t rows() const { return rows_; }
+    [[nodiscard]] bool wants_more() const override { return true; }
+    [[nodiscard]] const RowStore& rows() const { return rows_; }
 
   private:
-    std::vector<std::shared_ptr<Column>> columns_;
-    std::size_t rows_ = 0;
+    RowStore rows_;
     std::size_t most_;
 };
 
@@ -68,11 +59,11 @@ struct Runner {
         columns.reserve(plan->columns.size());
         for (const bind::PlanColumn& column : plan->columns)
             columns.push_back({column.name, column.type});
-        CollectSink sink(columns, most);
+        CollectSink sink(exec::types_of(plan->columns), most);
         const exec::ExecuteOptions options{
             std::clamp<std::size_t>(database.options().vector_size, 1, default_vector_size)};
         QUARRY_CHECK(exec::execute(*plan, options, sink));
-        return storage::Table{"", std::move(columns), sink.columns(), sink.rows()};
+        return storage::Table{"", std::move(columns), sink.rows().columns(), sink.rows().rows()};
     }
 
     [[nodiscard]] Result<QueryResult> execute(const sql::QueryPtr& query) const {

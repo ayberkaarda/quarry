@@ -565,6 +565,66 @@ INTEGER | VARCHAR
 4 | x
 4 | y
 
+# a key that fails, and no row on the other side that would need it
+statement
+create table zero_to_three as select 0 as x union all select 1 union all select 2 union all select 3
+
+query
+select k, x from empty_r full join zero_to_three on 10 / x = k order by x
+----
+INTEGER | INTEGER
+NULL | 0
+NULL | 1
+NULL | 2
+NULL | 3
+
+query
+select k, x from empty_r right join zero_to_three on 10 / x = k order by x
+----
+INTEGER | INTEGER
+NULL | 0
+NULL | 1
+NULL | 2
+NULL | 3
+
+query
+select k, x from zero_to_three full join empty_r on 10 / x = k order by x
+----
+INTEGER | INTEGER
+NULL | 0
+NULL | 1
+NULL | 2
+NULL | 3
+
+query
+select k, x from zero_to_three left join empty_r on 10 / x = k order by x
+----
+INTEGER | INTEGER
+NULL | 0
+NULL | 1
+NULL | 2
+NULL | 3
+
+query
+select k, x from empty_r left join zero_to_three on 10 / x = k
+----
+INTEGER | INTEGER
+
+query
+select k from empty_r where exists (select 1 from zero_to_three where 10 / x = k)
+----
+INTEGER
+
+query
+select k from empty_r where k not in (select x from zero_to_three where 10 / x = k)
+----
+INTEGER
+
+error
+select id, x from l full join zero_to_three on 10 / x = l.k
+----
+division by zero
+
 # one column under two names
 query
 select b from (select a, b from (select id as a, id as b from l) as q) as p order by b
@@ -583,6 +643,99 @@ INTEGER | INTEGER | VARCHAR
 10 | 10 | NULL
 20 | 20 | x
 20 | 20 | y
+
+# a LIMIT that is full ends only what is below it
+query
+select id, k from (select id from l order by id limit 1) as q full join (select k from r) as r on id = k order by id, k
+----
+INTEGER | INTEGER
+1 | NULL
+NULL | 10
+NULL | 20
+NULL | 20
+NULL | 30
+NULL | NULL
+
+query
+select id, k from (select id from l limit 1) as q full join (select k from r) as r on id = k order by id, k
+----
+INTEGER | INTEGER
+1 | NULL
+NULL | 10
+NULL | 20
+NULL | 20
+NULL | 30
+NULL | NULL
+
+query
+select id, k from (select id from l limit 0) as q full join (select k from r) as r on id = k order by id, k
+----
+INTEGER | INTEGER
+NULL | 10
+NULL | 20
+NULL | 20
+NULL | 30
+NULL | NULL
+
+query
+select id, k from (select k from r) as r full join (select id from l limit 1) as q on id = k order by id, k
+----
+INTEGER | INTEGER
+1 | NULL
+NULL | 10
+NULL | 20
+NULL | 20
+NULL | 30
+NULL | NULL
+
+query
+select id from (select id from l limit 1) as q union all select k from r
+----
+INTEGER
+1
+20
+20
+NULL
+10
+30
+
+query
+select id from (select id from l limit 2) as q union all select id from (select id from l limit 1 offset 3) as p union all select k from r
+----
+INTEGER
+1
+2
+4
+20
+20
+NULL
+10
+30
+
+query
+select * from (select id from (select id from l limit 1) as q union all select k from r limit 3) as p union all select 7
+----
+INTEGER
+1
+20
+20
+7
+
+query
+select count(*), sum(id) from (select id from (select id from l limit 2) as q union all select id from l) as p
+----
+BIGINT | DECIMAL(38,0)
+7 | 18
+
+query
+select id from (select id from (select id from l limit 1) as q full join (select k from r) as r on id = k limit 4) as p union all select 7
+----
+INTEGER
+1
+NULL
+NULL
+NULL
+7
 
 # HAVING, DISTINCT and UNION ALL over joins
 query

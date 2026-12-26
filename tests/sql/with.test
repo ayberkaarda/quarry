@@ -24,6 +24,22 @@ x | 1
 y | 2
 z | NULL
 
+# a table with a LIMIT gives its rows each time
+query
+with w as (select a from t limit 1) select a from w union all select a from w
+----
+INTEGER
+1
+1
+
+query
+with w as (select a from t limit 1) select x.a, y.a from w as x full join t as y on x.a = y.a order by 2
+----
+INTEGER | INTEGER
+1 | 1
+NULL | 2
+NULL | NULL
+
 # a table can use those before it, and be used many times
 query
 with w as (select a from t), v as (select a + 1 as b from w) select a, b from w, v where a = b

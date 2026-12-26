@@ -23,12 +23,13 @@ class JoinTable : public Sink {
   public:
     explicit JoinTable(const bind::Plan& plan);
 
-    Result<bool> push(DataChunk chunk) override;
+    Result<void> push(DataChunk chunk) override;
+    [[nodiscard]] bool wants_more() const override { return true; }
     /// Has to be called after the last row and before the first probe.
     void finish();
 
-    [[nodiscard]] std::size_t rows() const { return rows_; }
-    [[nodiscard]] const std::vector<std::shared_ptr<Column>>& columns() const { return columns_; }
+    /// All rows, also if a key had an error.
+    [[nodiscard]] const RowStore& rows() const { return rows_; }
 
     /// For each selected row of the left side the number of its key, or `no_row`
     /// or `null_key`. An error in a key of the build side comes up here, because without a row on
@@ -49,12 +50,11 @@ class JoinTable : public Sink {
     bool member_is_key_ = false;
     bool has_null_ = false;
     std::optional<Error> error_;
-    std::vector<std::shared_ptr<Column>> columns_;
+    RowStore rows_;
     RowTable table_;
     std::vector<std::uint32_t> numbers_; // the key of each row, or no_row if one of its values is null
     std::vector<std::uint32_t> begins_;
     std::vector<std::uint32_t> ordered_;
-    std::size_t rows_ = 0;
 };
 
 /// The probe side. Its rows keep their order, and the partners of one row have the
@@ -63,9 +63,10 @@ class JoinProbe : public Sink {
   public:
     JoinProbe(const bind::Plan& plan, const JoinTable& table, const ExecuteOptions& options, Sink& next);
 
-    Result<bool> push(DataChunk chunk) override;
+    Result<void> push(DataChunk chunk) override;
+    [[nodiscard]] bool wants_more() const override { return next_.wants_more(); }
     /// The rows of the build side without a partner, for a full join.
-    Result<bool> finish();
+    Result<void> finish();
 
   private:
     /// Rows that could be partners. The right one can be `no_row`: then the left row
@@ -76,9 +77,9 @@ class JoinProbe : public Sink {
     };
     enum class Answer : std::uint8_t { no, unknown, yes };
 
-    [[nodiscard]] Result<bool> push_pairs(const DataChunk& chunk, const std::vector<std::uint32_t>& numbers);
-    [[nodiscard]] Result<bool> check_pairs(const DataChunk& chunk, const Pairs& pairs);
-    [[nodiscard]] Result<bool> give_answers(DataChunk chunk);
+    [[nodiscard]] Result<void> push_pairs(const DataChunk& chunk, const std::vector<std::uint32_t>& numbers);
+    [[nodiscard]] Result<void> check_pairs(const DataChunk& chunk, const Pairs& pairs);
+    [[nodiscard]] Result<void> give_answers(DataChunk chunk);
     /// The columns for the conditions, or those of the result.
     [[nodiscard]] DataChunk join_columns(const DataChunk& chunk, const Pairs& pairs, bool result) const;
     void answer_by_key(const DataChunk& chunk, const std::vector<std::uint32_t>& numbers);
