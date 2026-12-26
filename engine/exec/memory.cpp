@@ -54,6 +54,10 @@ std::uint64_t OperatorMemory::available() const {
     return budget_.is_limited() ? free_for_this() : UINT64_MAX / 4;
 }
 
+std::uint64_t OperatorMemory::used() const {
+    const std::scoped_lock lock(budget_.mutex_);
+    return used_;
+}
 std::uint64_t OperatorMemory::peak() const {
     const std::scoped_lock lock(budget_.mutex_);
     return step_->peak;

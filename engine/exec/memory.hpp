@@ -81,6 +81,8 @@ class OperatorMemory {
     void give_back(std::uint64_t bytes);
     /// How much `take` would give now.
     [[nodiscard]] std::uint64_t available() const;
+    /// What it has now.
+    [[nodiscard]] std::uint64_t used() const;
     /// The most that the step had at once.
     [[nodiscard]] std::uint64_t peak() const;
     /// The error if even a file does not help.

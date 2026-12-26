@@ -52,6 +52,11 @@ class Partitions {
     /// So many workers write to it at the same time.
     Partitions(const Execution& execution, OperatorMemory& memory, const RowLayout& layout,
                PartitionBits bits, std::size_t writers);
+    ~Partitions();
+    Partitions(const Partitions&) = delete;
+    Partitions(Partitions&&) = delete;
+    Partitions& operator=(const Partitions&) = delete;
+    Partitions& operator=(Partitions&&) = delete;
 
     [[nodiscard]] const RowLayout& layout() const { return layout_; }
     [[nodiscard]] OperatorMemory& memory() const { return memory_; }

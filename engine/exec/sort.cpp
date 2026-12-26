@@ -616,7 +616,9 @@ SortStage::SortStage(Execution& execution, std::string_view name, std::vector<So
                                               memory_.promise() / (8 * execution.threads()), 1'024, 262'144)
                                         : 0) {}
 
-SortStage::~SortStage() = default;
+SortStage::~SortStage() {
+    execution_.free_parts(memory_.used(), runs_.size(), [this](std::size_t run) { runs_[run] = Run(); });
+}
 
 Result<SinkPtr> SortStage::open(Worker& worker) { return std::make_unique<SortSink>(*this, worker); }
 

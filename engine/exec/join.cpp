@@ -1133,7 +1133,9 @@ HashJoin::HashJoin(Execution& execution, const bind::Plan& plan, std::optional<s
              {0, shape_.keys.empty() ? 0 : PartitionBits::usual(memory_)}, execution.threads()),
       right_stage_(std::make_unique<RightStage>(*this)), unused_claim_(memory_) {}
 
-HashJoin::~HashJoin() = default;
+HashJoin::~HashJoin() {
+    execution_.free_parts(memory_.used(), parts_.size(), [this](std::size_t part) { parts_[part].reset(); });
+}
 
 Stage& HashJoin::right() { return *right_stage_; }
 

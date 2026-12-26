@@ -264,4 +264,19 @@ Result<void> Execution::run_tasks(std::optional<std::size_t> step, std::uint64_t
                        });
 }
 
+void Execution::free_parts(std::uint64_t bytes, std::size_t count,
+                           const std::function<void(std::size_t)>& free) const noexcept {
+    static constexpr std::uint64_t many = std::uint64_t{16} << 20U;
+    if (threads_ == 1 || bytes < many)
+        return;
+    const auto done = guarded([&] {
+        return quarry::run_tasks(options_.workers, count, [&](std::size_t index) -> Result<void> {
+            free(index);
+            return {};
+        });
+    });
+    if (!done)
+        return; // the destructor frees what is left
+}
+
 } // namespace quarry::exec

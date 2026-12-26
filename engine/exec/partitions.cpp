@@ -45,6 +45,11 @@ Partitions::Partitions(const Execution& execution, OperatorMemory& memory, const
     : execution_(execution), memory_(memory), layout_(layout), bits_(bits), writers_(writers),
       partitions_(bits.partitions()) {}
 
+Partitions::~Partitions() {
+    execution_.free_parts(memory_.used(), partitions_.size(),
+                          [this](std::size_t partition) { partitions_[partition].rows.clear(); });
+}
+
 Result<storage::SpillFile*> Partitions::take_file() {
     if (free_files_.empty()) {
         free_files_.reserve(files_.size() + 1); // so that it can be given back in any case

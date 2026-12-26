@@ -253,6 +253,11 @@ class Execution {
     [[nodiscard]] Result<void> run_tasks(std::optional<std::size_t> step, std::uint64_t count,
                                          std::size_t most_workers,
                                          const std::function<Result<void>(Worker&, std::uint64_t)>& task);
+    /// Before a destructor: lets all workers call `free` with the numbers from 0 to `count` - 1 if they
+    /// have many bytes. Giving many blocks back to the system takes as long as filling them. What is
+    /// still there afterwards is left to the destructor.
+    void free_parts(std::uint64_t bytes, std::size_t count,
+                    const std::function<void(std::size_t)>& free) const noexcept;
 
     /// A worker for the thread of the caller, outside of pipelines.
     [[nodiscard]] Worker own_worker(WorkerTrace* trace = nullptr) const {
