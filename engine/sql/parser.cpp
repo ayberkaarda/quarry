@@ -90,7 +90,18 @@ SourceRange join(SourceRange first, SourceRange last) {
 
 class Parser {
   public:
-    explicit Parser(std::vector<Token> tokens) : tokens_(std::move(tokens)) {}
+    explicit Parser(std::vector<Token> tokens) : tokens_(std::move(tokens)), closing_(tokens_.size()) {
+        std::vector<std::size_t> open;
+        for (std::size_t index = 0; index < tokens_.size(); ++index) {
+            closing_[index] = tokens_.size() - 1; // if it is never closed
+            if (tokens_[index].is_symbol("(")) {
+                open.push_back(index);
+            } else if (tokens_[index].is_symbol(")") && !open.empty()) {
+                closing_[open.back()] = index;
+                open.pop_back();
+            }
+        }
+    }
 
     Result<std::vector<Statement>> statements() {
         std::vector<Statement> all;
@@ -493,6 +504,22 @@ class Parser {
 
     // ---- tables
 
+    /// Whether the parenthesis here begins a query and not a join. Both can begin
+    /// with more parentheses: ((SELECT ...) UNION ALL ...) and ((SELECT ...) AS t JOIN ...).
+    [[nodiscard]] bool opens_query() const {
+        std::size_t open = at_;
+        while (tokens_[open + 1].is_symbol("(")) {
+            ++open;
+            const Token& next = tokens_[std::min(closing_[open] + 1, tokens_.size() - 1)];
+            const bool goes_on = next.kind == TokenKind::end || next.is_symbol(")") ||
+                                 next.is_word("union") || next.is_word("order") || next.is_word("limit") ||
+                                 next.is_word("offset");
+            if (!goes_on)
+                return false;
+        }
+        return tokens_[open + 1].is_word("select") || tokens_[open + 1].is_word("with");
+    }
+
     Result<TableReferencePtr> table_with_joins() {
         const SourceRange begin = peek().where;
         QUARRY_TRY(left, table());
@@ -538,11 +565,7 @@ class Parser {
         }
         auto result = std::make_unique<TableReference>();
         if (peek().is_symbol("(")) {
-            // ( SELECT ..., ( WITH ... and (( ... are queries, anything else is a join.
-            std::size_t ahead = 1;
-            while (peek(ahead).is_symbol("("))
-                ++ahead;
-            if (!peek(ahead).is_word("select") && !peek(ahead).is_word("with")) {
+            if (!opens_query()) {
                 const Nesting nesting(nesting_);
                 QUARRY_CHECK(check_nesting());
                 advance();
@@ -1003,6 +1026,7 @@ class Parser {
     }
 
     std::vector<Token> tokens_;
+    std::vector<std::size_t> closing_; // for each ( the place of its )
     std::size_t at_ = 0;
     std::uint32_t nesting_ = 0;
     std::size_t tables_ = 0;

@@ -92,6 +92,10 @@ TEST_CASE("queries", "[parser]") {
         tree("with a as (select 1), b (c) as (select 2) select 1 union all (select 2 union all select 3) "
              "limit 1") ==
         R"(WITH "a" AS (SELECT 1), "b" ("c") AS (SELECT 2) SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 LIMIT 1)");
+    CHECK(tree("select 1 from ((select 2) a join b on 1)") ==
+          R"(SELECT 1 FROM ((SELECT 2) AS "a" INNER JOIN "b" ON 1))");
+    CHECK(tree("select 1 from (((select 2) a) join ((select 3) union all (select 4)) b on 1)") ==
+          R"(SELECT 1 FROM ((SELECT 2) AS "a" INNER JOIN (SELECT 3 UNION ALL SELECT 4) AS "b" ON 1))");
     CHECK(tree("select /* two\nlines */ 1 -- the end") == "SELECT 1");
 }
 
