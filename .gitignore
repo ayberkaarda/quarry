@@ -1,0 +1,13 @@
+/build/
+/tools/
+/data/
+node_modules/
+/studio/dist/
+/studio/public/engine/
+/studio/test-results/
+/studio/playwright-report/
+.venv/
+__pycache__/
+.pytest_cache/
+*.log
+.env
