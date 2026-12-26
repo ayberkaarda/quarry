@@ -68,6 +68,10 @@ plans:
 calibrate:
     {{python}} scripts/dev.py run uv run --project tests/oracle --locked python bench/calibrate.py
 
+# Measure what the order of the joins is worth, and write docs/benchmarks/optimiser.md. Needs `just engine`.
+bench-optimiser *scales="0.1 1":
+    {{python}} scripts/dev.py run uv run --project tests/oracle --locked python bench/optimiser.py {{scales}}
+
 # Measure compression and skipped segments, and write docs/benchmarks/storage.md. Needs `just engine`.
 bench-storage scale="0.1":
     {{python}} scripts/dev.py run uv run --project tests/oracle --locked python bench/storage.py {{scale}}
