@@ -21,3 +21,12 @@ Small decisions that are cheap to change. Larger ones are in [adr](adr).
 | 2026-12-26 | The CSV loader takes `DECIMAL(18,s)` or `DECIMAL(38,s)` and not the exact number of digits of the sample. | 18 digits need as much memory as 3, and a later row with a larger number still fits. |
 | 2026-12-26 | `COPY` loads all rows or none. Only `quarry load --skip-bad` leaves rows out. | Nothing is left out without being asked for. |
 | 2026-12-26 | Results of `DOUBLE` are compared with DuckDB with a relative tolerance of 1e-12, everything else exactly. | The order of additions changes the last digits. |
+| 2026-12-26 | Columns of a plan have numbers, and become positions right before the plan runs. | A rule can move a condition or a side of a join without changing any expression. |
+| 2026-12-26 | Every subquery becomes a join, and one that cannot is an error. | Running it again for each row would be correct but slow, and a second way to run a query would have to be tested as well. |
+| 2026-12-26 | Correlated conditions are moved up into the join. There is no general rule with a join of all outer values. | It covers `=` below aggregates and every condition elsewhere, which is all that the 22 queries need, and the plans stay readable. |
+| 2026-12-26 | A table of `WITH` is planned again each time it is used. | Conditions can be moved into each copy. Keeping its rows is a choice for the optimiser with costs. |
+| 2026-12-26 | Conditions only move if they cannot fail. The range of the types decides, so `a + b > 3` stays where it is for `INTEGER`. | No rule may cause an error that the query as written does not have. |
+| 2026-12-26 | The rules of the planner can be switched off one by one, with `--without` in the command line. | Tests compare the results with and without them. |
+| 2026-12-26 | A join gives its rows in the order of the left side, and then of the right side. | The result of `LIMIT` without `ORDER BY` does not depend on the size of a chunk. |
+| 2026-12-26 | `NOT IN` without other conditions looks its value up in the hash table and remembers whether there was a null. | Comparing all pairs would take the product of both sizes. |
+| 2026-12-26 | `ORDER BY` with `LIMIT` sorts now and then and keeps the best rows. | Memory stays small, and rows that are equal keep their order without more code. |

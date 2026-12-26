@@ -1,14 +1,17 @@
 # The SQL that works
 
-A query reads one table. Joins, subqueries, `WITH` and `EXPLAIN` are read by the parser but answered with
-"not supported yet". The proof for each line here is in [tests/sql](../../tests/sql), and
-[tests/oracle](../../tests/oracle) compares the results with DuckDB.
+The proof for each line here is in [tests/sql](../../tests/sql), and [tests/oracle](../../tests/oracle) compares
+the results with DuckDB: the 22 queries that are derived from TPC-H, and random joins and subqueries.
 
 ## Statements
 
 | | |
 |---|---|
 | `SELECT [DISTINCT] ... FROM table [AS name (columns)]` | also without `FROM` |
+| `[INNER] JOIN`, `LEFT`, `RIGHT` and `FULL JOIN` with `ON` or `USING`, `CROSS JOIN`, `FROM a, b` | see below |
+| `FROM (SELECT ...) AS name (columns)` | |
+| `WITH name (columns) AS (SELECT ...), ...` | a table sees those before it; not `RECURSIVE` |
+| `EXISTS (...)`, `x [NOT] IN (SELECT ...)`, `(SELECT ...)` as a value | see below |
 | `WHERE`, `GROUP BY`, `HAVING` | `GROUP BY` takes expressions, positions and names from the `SELECT` list |
 | `ORDER BY ... [ASC\|DESC] [NULLS FIRST\|LAST]` | nulls are last unless the query says something else |
 | `LIMIT`, `OFFSET` | whole numbers |
@@ -16,6 +19,35 @@ A query reads one table. Joins, subqueries, `WITH` and `EXPLAIN` are read by the
 | `CREATE TABLE name (column type, ...)`, `CREATE TABLE name AS SELECT ...` | |
 | `DROP TABLE [IF EXISTS] name` | |
 | `COPY table FROM 'file.csv' (HEADER, DELIMITER ',')` | all rows or none |
+| `EXPLAIN SELECT ...` | the plan as text, without running it |
+
+## Joins
+
+- Joins run in the order in which they are written. The table on the right side is kept in memory; for a
+  `RIGHT JOIN` it is the one on the left side. So the smaller table belongs on the right.
+- Comparisons with `=` between the two sides, in `ON` or in `WHERE`, are looked up in a hash table. Without one,
+  every row meets every row.
+- `USING (k)` gives one column `k`, which is the one of the left side, for a `RIGHT JOIN` of the right side, and
+  for a `FULL JOIN` the one that is not null. `a.k` and `b.k` still work.
+- `ON` sees the two sides of its join, and not the tables before a comma.
+
+## Subqueries
+
+- A subquery can use the columns of the queries around it. It is not run for each row, but becomes a join.
+- `x NOT IN (...)` is unknown, and so not true, if `x` or one of the values is null. `NOT EXISTS` has no such case.
+- A subquery as a value gives `NULL` if it has no row, and an error if it has more than one. `count(*)` of no rows
+  is 0, also in a correlated subquery.
+- What cannot become a join is answered with "not supported" and the place of the column. This is a column of the
+  query around
+  - in a comparison other than `=` below an aggregate function, or in the aggregate function itself,
+  - below `LIMIT`, inside of `UNION ALL`, or in the `ON` of an outer join,
+  - in an `EXISTS`, an `IN` or a value inside of the subquery, which would be a query two levels further out,
+  - on both sides at once in a subquery in the `ON` of an outer join.
+
+## Limits
+
+One query has at most 64 tables and subqueries in its text, 250 if a table of `WITH` counts each time it is used,
+and about 50 queries inside of each other.
 
 ## Types
 
@@ -56,6 +88,10 @@ digits, `DOUBLE`, `DATE`, `TIMESTAMP` with microseconds, `VARCHAR` in UTF-8. Yea
 | `floor` and `ceil` of whole numbers keep the type | `DOUBLE` | Nothing has to change, and large numbers stay exact. |
 | `upper` and `lower` change the letters A to Z | all letters | The other letters need tables of Unicode. |
 | A column that is only `NULL` is `INTEGER`, and `NULL \|\| 'a'` is `VARCHAR` | a type `NULL` | Every result has a type that a table can have. |
+| Two tables of one `FROM` with the same name are an error | only if a column is used | The names of the result would not say where a column is from. |
+| Mistakes in a `WITH` table are found if nobody uses it | they are not | A mistake is a mistake. |
+| `ON` cannot use a table before a comma | it can | The standard says so, and `CROSS JOIN` does it. |
+| A name that two columns of a subquery in `FROM` have cannot be used | it is one of them | It could mean either. |
 | Texts and whole numbers are never compared without `CAST` | the text is cast | The error is found before the query runs. |
 
 ## CSV files
@@ -74,9 +110,24 @@ the first 2,048 records. Each can be set: `--delimiter`, `--header`, `--no-heade
 - A quote that is never closed hides the rest of the file. That is always an error, also with `--skip-bad`.
 - Blank lines are skipped and counted. In a file with one column they are `NULL`.
 
-## An error after the last row
+## Which rows can cause an error
+
+An expression is computed for the rows that the query as it is written would look at, or for fewer. A condition
+moves in front of others or below a join only if it can never fail. The division in
+`WHERE a.k = b.k AND 10 / a.x > 1` only sees rows that have a partner. So a rule of the planner never adds an
+error, but it can take away the rows that would have caused one.
+
+Subqueries are the exception. A subquery, a table in `FROM` and a table of `WITH` are computed once and completely:
+
+- An error inside of a subquery counts even if no row needs its value, as in
+  `CASE WHEN false THEN (SELECT 1 / 0) END`, or if a condition of the subquery on the row around it would have
+  left out the row with the error.
+- More than one row in a subquery that is used as a value is an error as soon as a row reaches it, also if `CASE`,
+  `AND` or `OR` would not have needed the value. Without any row it is no error.
+
+### After the last row
 
 `LIMIT` without `ORDER BY` stops early. Rows that it or `OFFSET` leaves out are not computed, so they cause no
-error, also in the parts of a `UNION ALL`. Conditions are the exception: if `WHERE` or `HAVING` fails for a row
-that the result would not have needed, the query may stop with that error or not. The rows that a query gives
+error, also in the parts of a `UNION ALL`. Conditions and joins are the exception: if `WHERE`, `HAVING`, `ON` or a
+subquery fails for a row that the result would not have needed, the query may stop with that error or not. The rows that a query gives
 never depend on this.
