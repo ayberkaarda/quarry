@@ -116,5 +116,9 @@ struct ExpressionBinder {
 /// Gives the expressions their common type. A constant text becomes whatever the
 /// others are, so that a date can be compared with '2026-12-31'.
 [[nodiscard]] Result<Type> unify(std::span<Expression> expressions, std::string_view purpose);
+/// Prepares the first expression to be compared with each of the others. No number is
+/// too large for that, although 38 digits are not enough for a common type of a
+/// DECIMAL(38,0) and a DECIMAL(38,38).
+[[nodiscard]] Result<void> unify_to_compare(std::span<Expression> expressions);
 
 } // namespace quarry::bind

@@ -52,6 +52,10 @@ e2e:
 
 # Compare with DuckDB.
 oracle:
-    {{python}} scripts/dev.py run uv run --project tests/oracle --locked ruff check tests/oracle scripts
-    {{python}} scripts/dev.py run uv run --project tests/oracle --locked ruff format --check tests/oracle scripts
+    {{python}} scripts/dev.py run uv run --project tests/oracle --locked ruff check tests/oracle scripts bench
+    {{python}} scripts/dev.py run uv run --project tests/oracle --locked ruff format --check tests/oracle scripts bench
     {{python}} scripts/dev.py run uv run --project tests/oracle --locked pytest -q tests/oracle
+
+# Measure compression and skipped segments, and write docs/benchmarks/storage.md. Needs `just engine`.
+bench-storage scale="0.1":
+    {{python}} scripts/dev.py run uv run --project tests/oracle --locked python bench/storage.py {{scale}}

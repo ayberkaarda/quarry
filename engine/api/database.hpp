@@ -3,6 +3,7 @@
 #include "engine/common/column.hpp"
 #include "engine/common/error.hpp"
 #include "engine/common/types.hpp"
+#include "engine/exec/trace.hpp"
 #include "engine/opt/rewrite.hpp"
 #include "engine/storage/catalogue.hpp"
 #include "engine/storage/csv.hpp"
@@ -15,7 +16,9 @@
 #include <string_view>
 #include <vector>
 
-/// The way into the engine. No function throws; errors are values.
+/// The way into the engine. Errors are values, also if there is not enough memory for a
+/// statement or a save: then everything is as it was before. In the browser, where
+/// there are no exceptions, running out of memory ends the program.
 namespace quarry {
 
 struct Options {
@@ -25,6 +28,15 @@ struct Options {
     std::size_t max_result_rows = 1'000'000;
     /// What may be changed in a plan to make it faster. It never changes a result.
     opt::Rules rules{};
+    /// Measure the steps of every query, for QueryResult::steps().
+    bool trace = false;
+};
+
+/// A step of a plan and what it has done.
+struct TracedStep {
+    std::string text;      // as in EXPLAIN, without the indent
+    std::size_t depth = 0; // the inputs of a step follow it and are one deeper
+    exec::StepTrace trace;
 };
 
 /// The rows of a query, handed out in chunks.
@@ -42,6 +54,9 @@ class QueryResult {
     [[nodiscard]] const std::string& message() const { return message_; }
     [[nodiscard]] const std::vector<ColumnInfo>& columns() const { return columns_; }
     [[nodiscard]] std::size_t rows() const { return rows_; }
+    /// The steps of the query, if Options::trace is set, and of EXPLAIN ANALYZE.
+    [[nodiscard]] const std::vector<TracedStep>& steps() const { return steps_; }
+    void set_steps(std::vector<TracedStep> steps) { steps_ = std::move(steps); }
 
     /// The next rows, all of them selected, or nothing at the end.
     [[nodiscard]] std::optional<DataChunk> next();
@@ -54,12 +69,27 @@ class QueryResult {
     std::size_t rows_ = 0;
     std::size_t chunk_size_ = default_vector_size;
     std::size_t given_ = 0;
+    std::vector<TracedStep> steps_;
 };
 
-/// Tables in memory. Copies are the same database, and may be used from several threads.
+/// Tables in memory, or in a file that `save` writes. Copies are the same database, and
+/// may be used from several threads.
 class Database {
   public:
     explicit Database(Options options = {});
+    /// The tables of a `.qry` file. If there is none, `save` creates it.
+    [[nodiscard]] static Result<Database> open(const std::string& path, Options options = {});
+
+    /// Writes all tables to the file if something has changed since the last time.
+    /// Without a file it does nothing. If it fails, the file is as it was before, and
+    /// the changes stay in memory. Refuses if somebody else has changed the file. If it
+    /// succeeds, the file is complete, and the rows are read from it from then on; when
+    /// it cannot be opened, they stay in memory until an access can open it.
+    [[nodiscard]] Result<void> save();
+    /// Writes all tables to a new file, which is the file of the database from then on.
+    [[nodiscard]] Result<void> save_as(const std::string& path);
+    /// The path of the file, or empty.
+    [[nodiscard]] std::string path() const;
 
     [[nodiscard]] const Options& options() const;
     /// The tables as they are now. Later changes do not reach them.

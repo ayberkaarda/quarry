@@ -6,10 +6,12 @@ differs. The tests run a fixed number of queries with a fixed seed.
 
 import random
 import sys
+import tempfile
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from itertools import count
+from pathlib import Path
 
 import duckdb
 
@@ -252,12 +254,13 @@ class Generator:
         return f"with w(a, b) as ({inner}) {query}"
 
 
-def attempt(text: str, vector_size: int, without) -> dict | str:
-    """The rows of the last statement or the message of the error."""
-    try:
-        return run(text, vector_size, without)[-1]
-    except RuntimeError as error:
-        return str(error)
+def attempt(text: str, vector_size: int, without, stored: bool) -> dict | str:
+    """The rows of the last statement or the message of the error. Perhaps with all tables in a file."""
+    with tempfile.TemporaryDirectory() as folder:
+        try:
+            return run(text, vector_size, without, Path(folder) / "t.qry" if stored else None)[-1]
+        except RuntimeError as error:
+            return str(error)
 
 
 def check(seed: int, number: int) -> tuple[str, str]:
@@ -269,7 +272,7 @@ def check(seed: int, number: int) -> tuple[str, str]:
     query = generator.query()
     text = "".join(f"{statement};\n" for statement in [*setup, query])
     without = source.choice([(), RULES, (source.choice(RULES),)])
-    ours, other = (attempt(text, *how) for how in ((2048, ()), (source.choice([1, 3]), without)))
+    ours, other = (attempt(text, *how) for how in ((2048, (), False), (source.choice([1, 3]), without, True)))
     # Two errors can be met in another order, and a rule can take away the rows that cause one.
     if ours != other and not (isinstance(other, str) and (isinstance(ours, str) or without)):
         return "the engine disagrees with itself", f"{text}{ours}\n{without} {other}"

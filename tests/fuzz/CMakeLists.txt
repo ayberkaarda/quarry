@@ -1,4 +1,4 @@
-foreach(target IN ITEMS sql csv)
+foreach(target IN ITEMS sql csv table)
   add_executable(fuzz_${target} ${target}.cpp)
   target_link_libraries(fuzz_${target} PRIVATE quarry_engine)
   # The libFuzzer in the packages for Ubuntu was compiled with libstdc++. The driver

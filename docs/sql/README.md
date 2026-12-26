@@ -20,6 +20,45 @@ the results with DuckDB: the 22 queries that are derived from TPC-H, and random 
 | `DROP TABLE [IF EXISTS] name` | |
 | `COPY table FROM 'file.csv' (HEADER, DELIMITER ',')` | all rows or none |
 | `EXPLAIN SELECT ...` | the plan as text, without running it |
+| `EXPLAIN ANALYZE SELECT ...` | runs the query and shows what each step has done instead of the rows, see below |
+
+## Files
+
+`quarry music.qry` opens the tables of a file, or begins a new one. `quarry music.qry load plays.csv` adds a table from a
+CSV file, and `quarry music.qry -c "SELECT ..."` runs a query. The shell also knows
+
+| | |
+|---|---|
+| `.save` | writes the changes again, if that has failed before |
+| `.save FILE` | writes all tables to a new file and goes on with it; never over a file that exists |
+| `.check` | reads everything and looks for damage |
+| `.columns TABLE` | how each column is stored, and why |
+
+- Changes are written after each input: a `-c`, or what was typed until a semicolon at the end of a line. What worked
+  before an error is written too. Nothing is written if nothing has changed.
+- Every time the whole file is written under another name and then replaces the old one. If that fails, the old file is as
+  it was, and the changes are still in memory.
+- `COPY` into a table that is in the file reads all of its rows into memory first.
+- Damage is an error of the queries that need the damaged part, and of no others. A file with a damaged part is not
+  written again before the table is dropped.
+
+[internals/file-format.md](../internals/file-format.md) describes the format.
+
+## `EXPLAIN ANALYZE`
+
+One row for each step of the plan, the inputs below it:
+
+| Column | |
+|---|---|
+| `rows`, `chunks` | what the step has given to the next one |
+| `milliseconds` | time in this step, without the others |
+| `groups_read`, `groups_skipped` | row groups of 122,880 rows. One is skipped if its zone maps show that no row can fit |
+| `segments_read`, `segments_skipped` | columns of row groups that the query uses. One is also skipped if no row was left for which it was needed |
+| `bytes_read` | size of these segments in the file |
+
+The last five are `NULL` for all steps other than the scan of a table in a file. If a `LIMIT` is full, the rest is
+neither read nor skipped. For a query on such a table, conditions right above the scan are computed together with it;
+where the segment has a dictionary or runs, once for each different value.
 
 ## Joins
 
@@ -62,6 +101,8 @@ digits, `DOUBLE`, `DATE`, `TIMESTAMP` with microseconds, `VARCHAR` in UTF-8. Yea
   that type, so `price = '1.234'` is true for a `DECIMAL(15,2)` of 1.23, as in DuckDB.
 - A `CAST` that fails is an error only if a row needs its value. A text constant that takes the type of the other
   side is read before the query runs.
+- Whole numbers and decimals are compared exactly, also if 38 digits are not enough for a type that holds both
+  sides, as with a `DECIMAL(38,5)` and `0.000001`.
 - `/` always gives a `DOUBLE`. `%` keeps the type and the sign of the left side.
 - Sums and products of decimals grow. If both sides of a product have at most 18 digits, the result stays at 18,
   so that it fits in 64 bits. A result that does not fit is an error that shows the operator and both values.
@@ -89,6 +130,7 @@ digits, `DOUBLE`, `DATE`, `TIMESTAMP` with microseconds, `VARCHAR` in UTF-8. Yea
 | `CAST('1e3' AS INTEGER)` and `CAST('1e3' AS DECIMAL)` are errors | 1000 | Only a `DOUBLE` is read with an exponent. |
 | `CAST('1e400' AS DOUBLE)` is an error | infinity | The number does not fit. `'inf'` is read. |
 | `CAST('2026-12-31 24:00:00' AS TIMESTAMP)` is an error | the next day | The last second of a day is 23:59:59. |
+| Comparing a `DECIMAL(38,5)` with 33 digits before the point and `0.000001` works | an error in most cases, because the number is cast to `DECIMAL(38,6)` | The answer is known without the cast. |
 | `floor` and `ceil` of whole numbers keep the type | `DOUBLE` | Nothing has to change, and large numbers stay exact. |
 | `upper` and `lower` change the letters A to Z | all letters | The other letters need tables of Unicode. |
 | A column that is only `NULL` is `INTEGER`, and `NULL \|\| 'a'` is `VARCHAR` | a type `NULL` | Every result has a type that a table can have. |
@@ -120,6 +162,9 @@ An expression is computed for the rows that the query as it is written would loo
 moves in front of others or below a join only if it can never fail. The division in
 `WHERE a.k = b.k AND 10 / a.x > 1` only sees rows that have a partner. So a rule of the planner never adds an
 error, but it can take away the rows that would have caused one.
+
+Reading from a file changes nothing about this. A row group is only skipped because of a condition if none of the
+conditions in front of it can fail, so a query has the same errors as over tables in memory.
 
 Subqueries are the exception. A subquery, a table in `FROM` and a table of `WITH` are computed once and completely:
 

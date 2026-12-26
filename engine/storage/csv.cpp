@@ -347,6 +347,7 @@ class Loader {
         table->columns = shape_.columns;
         table->data.assign(columns_.begin(), columns_.end());
         table->rows = rows_;
+        collect_statistics(*table);
         return table;
     }
 

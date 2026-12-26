@@ -28,9 +28,13 @@ def binary() -> Path:
     return path
 
 
-def run(statements: str, vector_size: int = 2048, without: Iterable[str] = ()) -> list[dict]:
+def run(
+    statements: str, vector_size: int = 2048, without: Iterable[str] = (), file: Path | None = None
+) -> list[dict]:
     """Every statement gives one dictionary. `without` are rules of the planner to leave out."""
     command = [binary(), "--format", "json", "--vector-size", str(vector_size)]
+    if file:
+        command.append(file)
     for rule in without:
         command += ["--without", rule]
     done = subprocess.run(command, input=statements, capture_output=True, encoding="utf-8", timeout=100)

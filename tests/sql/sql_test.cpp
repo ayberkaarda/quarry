@@ -5,9 +5,11 @@
 //   error          SQL, ----, a part of the message
 //
 // An empty text is written as (empty). Lines with # are comments. Every file runs
-// with several sizes of a chunk, and the results have to be the same.
+// with several sizes of a chunk, from memory and from files, and the results have to be
+// the same.
 #include "engine/api/database.hpp"
 #include "engine/common/text.hpp"
+#include "engine/storage/table_file.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -88,20 +90,47 @@ std::vector<std::filesystem::path> files() {
     return result;
 }
 
+class TextSink : public storage::ByteSink {
+  public:
+    Result<void> write(std::string_view bytes) override {
+        text += bytes;
+        return {};
+    }
+    std::string text;
+};
+
+/// Puts every table into a file, from which the next queries read it.
+void store_tables(Database& database) {
+    for (const storage::TablePtr& table : database.catalogue().tables()) {
+        if (table->stored)
+            continue;
+        TextSink file;
+        storage::TableWriter writer(file);
+        REQUIRE(writer.write(*table));
+        REQUIRE(writer.finish());
+        const auto stored = storage::open_tables(storage::memory_source(std::move(file.text)));
+        REQUIRE(stored);
+        REQUIRE(database.drop(table->name));
+        REQUIRE(database.create(stored->front()));
+    }
+}
+
 } // namespace
 
 TEST_CASE("SQL files", "[sql]") {
     const std::filesystem::path path = GENERATE(from_range(files()));
     const std::size_t vector_size = GENERATE(std::size_t{1}, std::size_t{3}, default_vector_size);
     const bool with_rules = GENERATE(true, false);
+    const bool from_file = GENERATE(false, true);
     Options options{.vector_size = vector_size};
     if (!with_rules)
         options.rules = {false, false, false, false};
-    const Database database(options);
+    Database database(options);
     Connection connection(database);
     for (const Block& block : read_blocks(path)) {
         INFO(path.filename().string() << ":" << block.line << " with chunks of " << vector_size
-                                      << (with_rules ? "\n" : " and without rules\n") << block.sql);
+                                      << (with_rules ? "" : " and without rules")
+                                      << (from_file ? ", from a file\n" : "\n") << block.sql);
         if (!with_rules && block.sql.starts_with("explain"))
             continue; // the plans differ, but not the results
         auto result = connection.query(block.sql);
@@ -120,6 +149,8 @@ TEST_CASE("SQL files", "[sql]") {
             CHECK(render(*result) == block.expected);
         } else {
             CHECK(block.kind == "statement");
+            if (from_file)
+                store_tables(database);
         }
     }
 }

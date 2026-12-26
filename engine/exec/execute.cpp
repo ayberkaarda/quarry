@@ -2,8 +2,10 @@
 
 #include "engine/exec/aggregates.hpp"
 #include "engine/exec/evaluate.hpp"
+#include "engine/exec/file_scan.hpp"
 #include "engine/exec/join.hpp"
 #include "engine/exec/row_table.hpp"
+#include "engine/exec/trace.hpp"
 
 #include <algorithm>
 #include <numeric>
@@ -249,17 +251,32 @@ class Executor {
 
     /// Each kind of step has its own function, so that deep plans need little of the stack.
     Result<void> run(const bind::Plan& plan, Sink& next) const {
-        return std::visit([&](const auto& node) { return run(node, plan, next); }, plan.node);
+        return traced(plan, next, [&](Sink& sink) {
+            return std::visit([&](const auto& node) { return run(node, plan, sink); }, plan.node);
+        });
     }
 
   private:
+    /// Runs a step with a sink that counts, if somebody wants to know.
+    template <class Run>
+    Result<void> traced(const bind::Plan& plan, Sink& next, Run run) const {
+        if (options_.tracer == nullptr)
+            return run(next);
+        StepTrace& step = options_.tracer->step(plan);
+        const Tracer::Timer timer(options_.tracer, &step);
+        TraceSink sink(*options_.tracer, step, timer.before(), next);
+        return run(sink);
+    }
+
     static Result<void> run(const bind::OneRow& /*node*/, const bind::Plan& /*plan*/, Sink& next) {
         DataChunk chunk;
         chunk.size = 1;
         chunk.selection = SelectionVector::all(1);
         return next.push(std::move(chunk));
     }
-    Result<void> run(const bind::Scan& scan, const bind::Plan& /*plan*/, Sink& next) const {
+    Result<void> run(const bind::Scan& scan, const bind::Plan& plan, Sink& next) const {
+        if (scan.table->stored)
+            return scan_file(plan, {}, options_, next);
         std::vector<ColumnPtr> columns;
         columns.reserve(scan.columns.size());
         for (const std::size_t column : scan.columns)
@@ -267,6 +284,9 @@ class Executor {
         return emit(columns, scan.table->rows, options_, next);
     }
     Result<void> run(const bind::Filter& filter, const bind::Plan& plan, Sink& next) const {
+        const auto* scan = std::get_if<bind::Scan>(&plan.inputs[0]->node);
+        if (scan != nullptr && scan->table->stored)
+            return scan_file(*plan.inputs[0], filter.conditions, options_, next);
         FilterSink step(filter, next);
         return run(*plan.inputs[0], step);
     }
@@ -312,16 +332,20 @@ class Executor {
         if (budget.used_up())
             return {};
         if (const auto* project = std::get_if<bind::Project>(&plan.node)) {
-            ProjectSink last(*project, next);
-            return run_limited(*plan.inputs[0], budget, last);
+            return traced(plan, next, [&](Sink& sink) {
+                ProjectSink last(*project, sink);
+                return run_limited(*plan.inputs[0], budget, last);
+            });
         }
         if (std::holds_alternative<bind::UnionAll>(plan.node)) {
-            for (const bind::PlanPtr& part : plan.inputs) {
-                if (!next.wants_more())
-                    break;
-                QUARRY_CHECK(run_limited(*part, budget, next));
-            }
-            return {};
+            return traced(plan, next, [&](Sink& sink) -> Result<void> {
+                for (const bind::PlanPtr& part : plan.inputs) {
+                    if (!sink.wants_more())
+                        break;
+                    QUARRY_CHECK(run_limited(*part, budget, sink));
+                }
+                return {};
+            });
         }
         LimitSink step(budget, next);
         return run(plan, step);

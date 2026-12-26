@@ -192,6 +192,24 @@ TEST_CASE("columns grow and give parts of themselves", "[vector]") {
     CHECK_FALSE(picked.is_valid(1));
 }
 
+TEST_CASE("texts that are equal are in memory once", "[vector]") {
+    TextArena arena;
+    std::vector<std::string> texts;
+    for (char letter = 'a'; letter <= 'z'; ++letter)
+        texts.push_back(std::string(5'000, 'x') + letter);
+    for (std::size_t row = 0; row < 26'000; ++row)
+        REQUIRE(arena.add(texts[row % 26]) == texts[row % 26]);
+    CHECK(arena.bytes() == 130'026); // the same ones in any order
+    for (std::size_t row = 0; row < 1'000; ++row)
+        CHECK(arena.add("short") == "short");
+    CHECK(arena.bytes() == 130'031); // neighbours
+    std::vector<std::string_view> added;
+    for (std::size_t row = 0; row < 5'000; ++row)
+        added.push_back(arena.add(std::string(100, 'y') + std::to_string(row)));
+    for (std::size_t row = 0; row < 5'000; ++row)
+        REQUIRE(added[row] == std::string(100, 'y') + std::to_string(row));
+}
+
 TEST_CASE("selections", "[vector]") {
     const SelectionVector all = SelectionVector::all(5);
     CHECK(all.where([](std::size_t) { return true; }).is_all());

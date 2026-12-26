@@ -109,6 +109,8 @@ Facts of_operation(const Expression& expression, const std::vector<Facts>& input
     case Operation::constant:
         return {false, of_constant(expression)};
     case Operation::cast:
+        if (expression.count != 0)
+            return {false, largest};
         return of_cast(expression.arguments[0].type, type, inputs[0].most);
     case Operation::add:
     case Operation::subtract:
@@ -126,9 +128,6 @@ Facts of_operation(const Expression& expression, const std::vector<Facts>& input
     case Operation::add_days:
     case Operation::add_interval:
         return {true, largest};
-    case Operation::null_if:
-        return {of_cast(expression.arguments[0].type, expression.arguments[1].type, inputs[0].most).fails,
-                largest};
     default:
         return {false, largest};
     }

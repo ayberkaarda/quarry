@@ -44,6 +44,21 @@ std::string_view symbol(Operation operation) {
     }
 }
 
+/// Two sides of a comparison after their decimals have got the same type.
+struct Aligned {
+    Vector left;
+    Vector right;
+};
+Result<Aligned> same_type(const Vector& left, const Vector& right, const DataChunk& chunk,
+                          const SelectionVector& selection) {
+    if (left.type() == right.type())
+        return Aligned{left, right};
+    const Type type = bind::common_type(left.type(), right.type()).value_or(left.type());
+    QUARRY_TRY(a, cast_to_compare(left, type, chunk, selection));
+    QUARRY_TRY(b, cast_to_compare(right, type, chunk, selection));
+    return Aligned{std::move(a), std::move(b)};
+}
+
 /// One node of an expression with its arguments already computed.
 class Node {
   public:
@@ -54,6 +69,8 @@ class Node {
     Result<Vector> run() {
         switch (expression_.operation) {
         case Operation::cast:
+            if (expression_.count != 0)
+                return cast_to_compare(first(), type(), chunk_, selection_);
             return cast_vector(first(), type(), chunk_, selection_, expression_.where);
         case Operation::add:
         case Operation::subtract:
@@ -87,9 +104,9 @@ class Node {
         case Operation::is_null:
             return is_null();
         case Operation::between:
-            return between();
+            return has_one_type() ? between() : compare_each();
         case Operation::in_list:
-            return in_list();
+            return has_one_type() ? in_list() : compare_each();
         case Operation::like:
             return like_pattern();
         case Operation::null_if:
@@ -391,13 +408,49 @@ class Node {
     }
 
     template <class Function>
-    Result<Vector> compare(Function function) {
-        return dispatch(first().type().physical(), [&]<class T>() -> Result<Vector> {
+    Result<Vector> compare(Function function) const {
+        return compare(first(), second(), function);
+    }
+    template <class Function>
+    Result<Vector> compare(const Vector& left, const Vector& right, Function function) const {
+        QUARRY_TRY_CONST(sides, same_type(left, right, chunk_, selection_));
+        return dispatch(sides.left.type().physical(), [&]<class T>() -> Result<Vector> {
             return map<std::uint8_t, T, T>(
                 boolean, chunk_, selection_,
-                [function](const T& a, const T& b) { return truth(function(order<T>(a, b))); }, first(),
-                second());
+                [function](const T& a, const T& b) { return truth(function(order<T>(a, b))); }, sides.left,
+                sides.right);
         });
+    }
+
+    [[nodiscard]] bool has_one_type() const {
+        return std::ranges::all_of(inputs_,
+                                   [&](const Vector& input) { return input.type() == first().type(); });
+    }
+
+    /// `between` and `in_list` for sides with different types, one comparison after the other.
+    Result<Vector> compare_each() const {
+        const bool range = expression_.operation == Operation::between;
+        const std::uint8_t decisive = range ? 0 : 1; // the answer that one comparison alone can give
+        Vector result = Vector::create(boolean, chunk_.size);
+        auto* const values = result.mutable_values<std::uint8_t>();
+        std::uint8_t* const validity = result.mutable_validity();
+        selection_.for_each([&](std::size_t row) { values[row] = decisive == 1 ? 0 : 1; });
+        for (std::size_t index = 1; index < inputs_.size(); ++index) {
+            QUARRY_TRY_CONST(answer, compare(first(), inputs_[index], [&](std::weak_ordering order) {
+                                 return range ? (index == 1 ? order >= 0 : order <= 0) : order == 0;
+                             }));
+            selection_.for_each([&](std::size_t row) {
+                if (validity[row] != 0 && values[row] == decisive)
+                    return;
+                if (!answer.is_valid(row)) {
+                    validity[row] = 0;
+                } else if (answer.at<std::uint8_t>(row) == decisive) {
+                    values[row] = decisive;
+                    validity[row] = 1;
+                }
+            });
+        }
+        return result;
     }
 
     Vector is_null() {
@@ -478,7 +531,7 @@ class Node {
     }
 
     Result<Vector> null_if() {
-        QUARRY_TRY(left, cast_vector(first(), second().type(), chunk_, selection_, expression_.where));
+        QUARRY_TRY(left, cast_to_compare(first(), second().type(), chunk_, selection_));
         Vector result = Vector::create(type(), chunk_.size);
         std::uint8_t* const validity = result.mutable_validity();
         dispatch(left.type().physical(), [&]<class T>() {
@@ -692,10 +745,12 @@ Result<Vector> choose(const Expression& expression, const DataChunk& chunk,
         SelectionVector chosen = rest;
         if (operand) {
             QUARRY_TRY_CONST(value, evaluate(expression.arguments[next], chunk, rest));
+            QUARRY_TRY_CONST(sides, same_type(*operand, value, chunk, rest));
             chosen = rest.where([&](std::size_t row) {
-                return value.is_valid(row) && operand->is_valid(row) &&
-                       dispatch(operand->type().physical(),
-                                [&]<class T>() { return equal<T>(operand->at<T>(row), value.at<T>(row)); });
+                return sides.left.is_valid(row) && sides.right.is_valid(row) &&
+                       dispatch(sides.left.type().physical(), [&]<class T>() {
+                           return equal<T>(sides.left.at<T>(row), sides.right.at<T>(row));
+                       });
             });
         } else {
             QUARRY_ASSIGN(chosen, select_rows(expression.arguments[next], chunk, rest));

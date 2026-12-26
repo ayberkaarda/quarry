@@ -42,3 +42,5 @@ add_test(NAME cli_shell_bytes
 add_test(NAME cli_shell_not_utf8
          COMMAND ${CMAKE_COMMAND} ${shell} -DINPUT=${files}/invalid.sql -DOUTPUT=invalid.out "-DPROBLEM=line 1: SELECT 'open \\xff"
                  -P ${files}/shell.cmake)
+
+add_test(NAME cli_file COMMAND ${CMAKE_COMMAND} ${shell} -DPLAYS=${plays} -P ${files}/file.cmake)

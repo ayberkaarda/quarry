@@ -25,9 +25,13 @@ class Sink {
     [[nodiscard]] virtual bool wants_more() const = 0;
 };
 
+class Tracer;
+
 struct ExecuteOptions {
     /// Rows in a chunk, at least 1. It never changes a result.
     std::size_t vector_size = default_vector_size;
+    /// Measures the steps, if there is one. It is made for the same plan.
+    Tracer* tracer = nullptr;
 };
 
 [[nodiscard]] std::vector<Type> types_of(const std::vector<bind::PlanColumn>& columns);

@@ -217,7 +217,9 @@ Expression make(Operation operation, Type type, SourceRange where, Expression le
     return result;
 }
 
-Result<Type> unify(std::span<Expression> expressions, std::string_view purpose) {
+namespace {
+
+Result<Type> common_type_of(std::span<const Expression> expressions, std::string_view purpose) {
     Type type;
     bool any_text = false;
     for (const Expression& expression : expressions) {
@@ -235,11 +237,39 @@ Result<Type> unify(std::span<Expression> expressions, std::string_view purpose) 
     }
     if (any_text && type.is(TypeId::null))
         type = varchar;
-    for (Expression& expression : expressions) {
-        const SourceRange where = expression.where;
-        QUARRY_ASSIGN(expression, cast(std::move(expression), type, where));
-    }
     return type;
+}
+
+} // namespace
+
+Result<Type> unify(std::span<Expression> expressions, std::string_view purpose) {
+    QUARRY_TRY_CONST(type, common_type_of(expressions, purpose));
+    for (Expression& expression : expressions)
+        QUARRY_ASSIGN(expression, cast(std::move(expression), type));
+    return type;
+}
+
+Result<void> unify_to_compare(std::span<Expression> expressions) {
+    QUARRY_TRY_CONST(type, common_type_of(expressions, "cannot be compared"));
+    const auto exact = [](const Type& side) { return side.is_whole() || side.is(TypeId::decimal); };
+    const auto too_large = [&](const Expression& expression) {
+        const Type side = as_decimal(expression.type);
+        return side.is(TypeId::decimal) && side.width - side.scale > type.width - type.scale;
+    };
+    const bool wide = type.is(TypeId::decimal) && std::ranges::any_of(expressions, too_large);
+    for (Expression& expression : expressions) {
+        const bool changes = exact(expression.type) && expression.type != type;
+        // With more than two, the first one needs another type for each of the others.
+        if (wide && changes && expressions.size() > 2)
+            continue;
+        QUARRY_ASSIGN(expression, cast(std::move(expression), type));
+        // Of two sides, one has as many digits after the point as the common type, so it
+        // always fits. If the other one does not fit, it is further from zero than every
+        // value of that side, and so is the largest number.
+        if (wide && changes && expression.operation == Operation::cast)
+            expression.count = 1;
+    }
+    return {};
 }
 
 Result<std::optional<Expression>> Scope::find(const sql::ColumnName& name, SourceRange where) const {
@@ -340,7 +370,7 @@ Result<Expression> ExpressionBinder::bind_node(const sql::Expression& expression
                     QUARRY_TRY(argument, bind(**part));
                     arguments.push_back(std::move(argument));
                 }
-                QUARRY_CHECK(unify(arguments, "cannot be compared"));
+                QUARRY_CHECK(unify_to_compare(arguments));
                 Expression result = make(Operation::between, boolean, where, std::move(arguments));
                 if (!node.negated)
                     return result;
@@ -354,7 +384,7 @@ Result<Expression> ExpressionBinder::bind_node(const sql::Expression& expression
                     QUARRY_TRY(argument, bind(*item));
                     arguments.push_back(std::move(argument));
                 }
-                QUARRY_CHECK(unify(arguments, "cannot be compared"));
+                QUARRY_CHECK(unify_to_compare(arguments));
                 Expression result = make(Operation::in_list, boolean, where, std::move(arguments));
                 if (!node.negated)
                     return result;
@@ -516,10 +546,10 @@ Result<Expression> ExpressionBinder::combine(sql::BinaryOperator op, Expression 
         std::vector<Expression> sides;
         sides.push_back(std::move(left));
         sides.push_back(std::move(right));
-        if (auto type = unify(sides, "cannot be compared"); !type) {
-            if (type.error().code == ErrorCode::binding)
-                type.error().where = where;
-            return std::unexpected(std::move(type.error()));
+        if (auto done = unify_to_compare(sides); !done) {
+            if (done.error().code == ErrorCode::binding)
+                done.error().where = where;
+            return std::unexpected(std::move(done.error()));
         }
         const Operation operation = op == equal        ? Operation::equal
                                     : op == not_equal  ? Operation::not_equal
@@ -592,7 +622,7 @@ Result<Expression> ExpressionBinder::choose(const sql::Case& node, SourceRange w
         results.push_back(make_constant(Vector::null(Type{}), where));
     }
     if (node.operand)
-        QUARRY_CHECK(unify(conditions, "cannot be compared"));
+        QUARRY_CHECK(unify_to_compare(conditions));
     QUARRY_TRY_CONST(type, unify(results, "cannot be results of the same CASE"));
     // The order is: value to compare, condition, result, condition, result, ..., else.
     std::vector<Expression> arguments;
@@ -702,7 +732,7 @@ Result<Expression> ExpressionBinder::call(const sql::Call& node, SourceRange whe
     if (name == "nullif") {
         // The first value keeps its type. It is cast for the comparison only.
         std::vector<Expression> sides = arguments;
-        QUARRY_CHECK(unify(sides, "cannot be compared"));
+        QUARRY_CHECK(unify_to_compare(sides));
         if (is_text_constant(first))
             first = std::move(sides[0]);
         const Type type = first.type;

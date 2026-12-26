@@ -15,7 +15,7 @@ namespace quarry::bind {
 enum class Operation : std::uint8_t {
     constant, // `value`
     column,   // the column with the number `index`; when the plan runs, its position in the input
-    cast,
+    cast,     // with `count` 1 a number that is too large becomes the largest one, see unify_to_compare
     // Both sides have the same type, but decimals keep their own digits after the point.
     // So an error can show the values as they are in the query.
     add,
@@ -39,7 +39,7 @@ enum class Operation : std::uint8_t {
     logical_or,
     logical_not,
     is_null,
-    between, // value, low, high
+    between, // value, low, high; like in_list and match, its decimals can have different types
     in_list, // value, items
     like,
     choose, // CASE: conditions and results in turn, then the result of ELSE

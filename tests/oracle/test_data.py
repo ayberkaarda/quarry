@@ -2,7 +2,7 @@ import csv
 
 import pytest
 
-from data import TABLES, generate
+from data import TPCH, generate
 
 ROWS = {
     "region": 5,
@@ -16,7 +16,7 @@ ROWS = {
 }
 
 
-@pytest.mark.parametrize("table", TABLES)
+@pytest.mark.parametrize("table", TPCH)
 def test_the_generator_writes_the_known_number_of_rows(table):
     with (generate("0.01") / f"{table}.csv").open(encoding="utf-8", newline="") as file:
         assert sum(1 for _ in csv.reader(file)) - 1 == ROWS[table]

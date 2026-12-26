@@ -1,7 +1,9 @@
 #pragma once
 
 #include "engine/common/column.hpp"
+#include "engine/common/error.hpp"
 #include "engine/common/types.hpp"
+#include "engine/storage/statistics.hpp"
 
 #include <map>
 #include <memory>
@@ -11,18 +13,28 @@
 
 namespace quarry::storage {
 
-/// Rows in memory. A table never changes: adding rows makes a new one, so a
-/// running query keeps what it has begun to read.
+struct StoredTable;
+
+/// Rows in memory or in a file. A table never changes: adding rows makes a new
+/// one, so a running query keeps what it has begun to read.
 struct Table {
     std::string name;
     std::vector<ColumnInfo> columns;
-    std::vector<std::shared_ptr<const Column>> data;
+    std::vector<std::shared_ptr<const Column>> data; // empty if the rows are in a file
     std::size_t rows = 0;
+    std::shared_ptr<const StoredTable> stored; // null if the rows are in memory
+    StatisticsPtr statistics;                  // null if nobody has collected them
 };
 using TablePtr = std::shared_ptr<const Table>;
 
-/// The rows of `first` and then those of `second`, under the name of `first`.
-[[nodiscard]] TablePtr append(const TablePtr& first, const Table& second);
+/// Collects the statistics of a table in memory that has none yet.
+void collect_statistics(Table& table);
+
+/// The table itself, or a copy in memory if its rows are in a file.
+[[nodiscard]] Result<TablePtr> in_memory(const TablePtr& table);
+
+/// The rows of `first` and then those of `second`, under the name of `first`, in memory.
+[[nodiscard]] Result<TablePtr> append(const TablePtr& first, const Table& second);
 
 /// The tables by name. The case of letters does not matter.
 class Catalogue {

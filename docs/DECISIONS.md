@@ -30,3 +30,15 @@ Small decisions that are cheap to change. Larger ones are in [adr](adr).
 | 2026-12-26 | A join gives its rows in the order of the left side, and then of the right side. | The result of `LIMIT` without `ORDER BY` does not depend on the size of a chunk. |
 | 2026-12-26 | `NOT IN` without other conditions looks its value up in the hash table and remembers whether there was a null. | Comparing all pairs would take the product of both sizes. |
 | 2026-12-26 | `ORDER BY` with `LIMIT` sorts now and then and keeps the best rows. | Memory stays small, and rows that are equal keep their order without more code. |
+| 2026-12-26 | The shell saves after each input, and the command line at the end. There is no `BEGIN` or `COMMIT`. | Nothing is lost if the program is closed, and a script with many statements in one input writes the file once. |
+| 2026-12-26 | `quarry FILE` with a name that does not exist begins a new file, which appears with the first change. | It is how other tools of this kind work, and a wrong name leaves nothing behind. |
+| 2026-12-26 | `.save FILE` never replaces a file. A file that somebody else has changed is not written either. | Losing data takes no confirmation here, so it must not happen by accident. |
+| 2026-12-26 | A `.qry` file cannot be created by SQL. | `COPY ... TO` and `ATTACH` need rules of their own for names and types, and nothing needs them yet. |
+| 2026-12-26 | Statistics are collected by every way to load rows, also for tables in memory. | The optimiser needs them in the browser too. It costs one more look at each value while loading. |
+| 2026-12-26 | Conditions right above a scan of a file run inside of the scan. | It is the only place that knows the zone maps and the codes. `EXPLAIN ANALYZE` still shows both steps. |
+| 2026-12-26 | Zone maps are used for comparisons with constants, `BETWEEN`, `IN` with up to 64 values, `IS NULL`, `AND`, `OR` and `NOT`, also through casts that keep the order. Not for `LIKE`. | This covers the conditions on dates and numbers, for which sorted tables are common. |
+| 2026-12-26 | Fused multiplications are switched off for the compiler. | A sum of `DOUBLE` has the same digits on every processor. |
+| 2026-12-26 | A number that does not fit into the common type of a comparison becomes the largest number in memory. | The other side always fits, so the answer is exact, and a hash join still has keys of one type. `BETWEEN`, `IN` and `CASE x` compare pair by pair then. |
+| 2026-12-26 | Running out of memory is an error of the API and not an exception. | `std::bad_alloc` is caught where the API begins. The tests let every single allocation fail. |
+| 2026-12-26 | A save is a success as soon as the file has its name, also if it cannot be opened again. | The data is stored. An error would make people save again or look for a loss that did not happen. |
+| 2026-12-26 | Memory for texts keeps equal ones once if they are neighbours or have at least 64 bytes. | A file of a few KB must not need a GB. Looking up short texts would cost more than it saves. |

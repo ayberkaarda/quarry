@@ -1,5 +1,7 @@
 #include "engine/common/vector.hpp"
 
+#include "engine/common/values.hpp"
+
 #include <algorithm>
 #include <iterator>
 
@@ -61,6 +63,23 @@ Vector Vector::as(Type type) const {
     return result;
 }
 
+Vector Vector::with_validity(const std::uint8_t* validity, Owner owner) const {
+    Vector result = *this;
+    result.validity_ = validity;
+    result.keep(std::move(owner));
+    return result;
+}
+
+Vector Vector::from(std::size_t begin) const {
+    Vector result = *this;
+    if (constant_ || begin == 0)
+        return result;
+    dispatch(type_.physical(), [&]<class T>() { result.values_ = values<T>() + begin; });
+    if (validity_ != nullptr)
+        result.validity_ = validity_ + begin;
+    return result;
+}
+
 Vector Vector::gather(std::span<const std::uint32_t> rows) const {
     if (constant_)
         return *this;
@@ -82,8 +101,9 @@ Vector Vector::gather(std::span<const std::uint32_t> rows) const {
 char* TextArena::allocate(std::size_t size) {
     static constexpr std::size_t block_size = std::size_t{64} * 1'024;
     if (capacity_ - used_ < size) {
-        capacity_ = std::max(size, blocks_.empty() ? std::size_t{256} : block_size);
-        blocks_.push_back(std::make_unique<char[]>(capacity_)); // NOLINT(modernize-avoid-c-arrays)
+        const std::size_t next = std::max(size, blocks_.empty() ? std::size_t{256} : block_size);
+        blocks_.push_back(std::make_unique<char[]>(next)); // NOLINT(modernize-avoid-c-arrays)
+        capacity_ = next;
         used_ = 0;
     }
     char* const place = blocks_.empty() ? nullptr : blocks_.back().get() + used_;
@@ -92,12 +112,53 @@ char* TextArena::allocate(std::size_t size) {
     return place;
 }
 
-std::string_view TextArena::add(std::string_view text) {
-    if (text.empty())
-        return {};
+std::string_view TextArena::copy(std::string_view text) {
     char* const place = allocate(text.size());
     std::ranges::copy(text, place);
     return {place, text.size()};
+}
+
+std::string_view TextArena::add(std::string_view text) {
+    if (text.empty())
+        return {};
+    if (text != last_)
+        last_ = text.size() < long_text ? copy(text) : add_long(text);
+    return last_;
+}
+
+std::string_view TextArena::add_long(std::string_view text) {
+    if (known_count_ * 2 >= known_.size())
+        grow_known();
+    const std::uint64_t hash = quarry::hash(text);
+    // Somebody can choose texts whose hashes are alike. Then some are copied twice,
+    // but no search takes long.
+    static constexpr std::size_t most_steps = 16;
+    const std::size_t mask = known_.size() - 1;
+    for (std::size_t step = 0; step < most_steps; ++step) {
+        Known& slot = known_[(static_cast<std::size_t>(hash) + step) & mask];
+        if (slot.text.empty()) {
+            slot = {hash, copy(text)};
+            ++known_count_;
+            return slot.text;
+        }
+        if (slot.hash == hash && slot.text == text)
+            return slot.text;
+    }
+    return copy(text);
+}
+
+void TextArena::grow_known() {
+    std::vector<Known> larger(std::max<std::size_t>(known_.size() * 2, 16));
+    const std::size_t mask = larger.size() - 1;
+    for (const Known& known : known_) {
+        if (known.text.empty())
+            continue;
+        std::size_t at = static_cast<std::size_t>(known.hash) & mask;
+        while (!larger[at].text.empty())
+            at = (at + 1) & mask;
+        larger[at] = known;
+    }
+    known_ = std::move(larger);
 }
 
 } // namespace quarry

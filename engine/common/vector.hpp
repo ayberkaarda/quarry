@@ -128,6 +128,10 @@ class Vector {
     void keep_texts_of(const Vector& other);
     /// The same values under another type with the same physical type.
     [[nodiscard]] Vector as(Type type) const;
+    /// The same values with nulls, one byte for each value. Not for a constant.
+    [[nodiscard]] Vector with_validity(const std::uint8_t* validity, Owner owner) const;
+    /// The values from `begin` on, without copying them.
+    [[nodiscard]] Vector from(std::size_t begin) const;
     /// The rows in the given order. Texts stay where they are.
     [[nodiscard]] Vector gather(std::span<const std::uint32_t> rows) const;
 
@@ -143,13 +147,30 @@ class Vector {
 /// Memory for texts. A text never moves.
 class TextArena {
   public:
+    /// The text in this memory. A text that equals the one before, or a long one that
+    /// was added at any time, is not copied again. So a few long texts in many rows
+    /// need as little memory as in the file they come from.
     [[nodiscard]] std::string_view add(std::string_view text);
     /// Room for a text of this size, to be filled by the caller.
     [[nodiscard]] char* allocate(std::size_t size);
     [[nodiscard]] std::size_t bytes() const { return bytes_; }
 
   private:
+    /// Shorter texts are not looked up. A copy needs little more than its string_view.
+    static constexpr std::size_t long_text = 64;
+
+    struct Known {
+        std::uint64_t hash = 0;
+        std::string_view text; // empty if there is none
+    };
+    [[nodiscard]] std::string_view copy(std::string_view text);
+    [[nodiscard]] std::string_view add_long(std::string_view text);
+    void grow_known();
+
     std::vector<std::unique_ptr<char[]>> blocks_; // NOLINT(modernize-avoid-c-arrays)
+    std::string_view last_;
+    std::vector<Known> known_; // a hash table of the long texts
+    std::size_t known_count_ = 0;
     std::size_t used_ = 0;
     std::size_t capacity_ = 0;
     std::size_t bytes_ = 0;

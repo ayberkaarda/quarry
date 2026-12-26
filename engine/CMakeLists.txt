@@ -2,6 +2,7 @@ configure_file(api/version.hpp.in ${CMAKE_CURRENT_BINARY_DIR}/generated/quarry/v
 
 add_library(quarry_engine STATIC
   api/database.cpp
+  api/storage_report.cpp
   bind/binder.cpp
   bind/describe.cpp
   bind/expression.cpp
@@ -17,18 +18,26 @@ add_library(quarry_engine STATIC
   exec/cast.cpp
   exec/evaluate.cpp
   exec/execute.cpp
+  exec/file_scan.cpp
   exec/join.cpp
   exec/row_table.cpp
   exec/text_functions.cpp
+  exec/trace.cpp
+  exec/zones.cpp
   opt/failure.cpp
   opt/rewrite.cpp
   sql/lexer.cpp
   sql/parser.cpp
   sql/print.cpp
   storage/catalogue.cpp
+  storage/checksum.cpp
   storage/csv.cpp
   storage/csv_reader.cpp
+  storage/encoding.cpp
   storage/file.cpp
+  storage/statistics.cpp
+  storage/table_reader.cpp
+  storage/table_writer.cpp
 )
 target_link_libraries(quarry_engine PUBLIC quarry_options)
 target_include_directories(quarry_engine PUBLIC ${CMAKE_CURRENT_BINARY_DIR}/generated)
