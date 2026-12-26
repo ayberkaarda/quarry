@@ -135,3 +135,14 @@ select small from wide where small in (select big from wide)
 ----
 DECIMAL(7,6)
 0.500000
+
+# A common part of an OR that can fail stays behind the conditions in front of it
+statement
+create table zeros as select 1 as k, 2 as x union all select 2, 3 union all select 3, 0
+
+query
+select k from zeros where (k = 1 and 12 / x > 1) or (k = 2 and 12 / x > 1) order by k
+----
+INTEGER
+1
+2
