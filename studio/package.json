@@ -12,10 +12,20 @@
     "lint": "eslint . --max-warnings 0",
     "test": "vitest run",
     "e2e": "playwright test",
-    "engine": "node scripts/engine.ts"
+    "engine": "node scripts/engine.ts",
+    "examples": "node scripts/examples.ts"
   },
   "dependencies": {
-    "comlink": "4.4.2",
+    "@codemirror/autocomplete": "6.20.4",
+    "@codemirror/commands": "6.11.2",
+    "@codemirror/lang-sql": "6.10.0",
+    "@codemirror/language": "6.13.1",
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.44.4",
+    "@fontsource-variable/instrument-sans": "6.0.0",
+    "@fontsource-variable/sofia-sans-condensed": "6.0.0",
+    "@fontsource-variable/spline-sans-mono": "6.0.0",
+    "@lezer/highlight": "1.2.5",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
