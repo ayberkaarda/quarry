@@ -142,6 +142,27 @@ TEST_CASE("the next start removes what a crash has left, and nothing else") {
 }
 
 #ifndef _WIN32
+TEST_CASE("a folder is made while others look for old ones") {
+    const Folder folder("spill-race");
+    std::atomic<bool> stop = false;
+    std::vector<std::thread> threads;
+    for (int number = 0; number < 3; ++number) {
+        threads.emplace_back([&] {
+            while (!stop)
+                static_cast<void>(SpillFiles::remove_old(folder.file("")));
+        });
+    }
+    int failed = 0;
+    for (int round = 0; round < 400; ++round) {
+        const auto files = SpillFiles::in_folder(folder.file(""));
+        failed += files->create() ? 0 : 1;
+    }
+    stop = true;
+    for (std::thread& thread : threads)
+        thread.join();
+    CHECK(failed == 0);
+}
+
 TEST_CASE("only the owner can read spill files") {
     const Folder folder("spill-rights");
     const auto files = SpillFiles::in_folder(folder.file(""));

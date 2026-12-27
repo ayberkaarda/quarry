@@ -21,6 +21,7 @@
 #ifdef _WIN32
 #include <sddl.h>
 #else
+#include <cerrno>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -121,12 +122,18 @@ Handle create_file(const std::filesystem::path& path) {
 }
 /// These systems choose the places on the disk only when they write to it.
 void take_room(const Handle& /*file*/, std::uint64_t /*size*/) {}
-/// Opens the lock file for this program alone. While it runs, nobody else gets the lock.
+/// Opens the lock file for this program alone. While it runs, nobody else gets the lock. Another program
+/// that looks for old folders can have the lock of a new one for a moment, before it sees that nothing is
+/// written in it. The folder is waited for then.
 Handle take_lock(const std::filesystem::path& path, bool is_new) {
     const int how = is_new ? O_CREAT | O_EXCL : 0;
     Handle file(::open(path.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW | how, 0600));
 #ifndef __EMSCRIPTEN__
-    if (file && ::flock(file.get(), LOCK_EX | LOCK_NB) != 0)
+    int done = -1;
+    do {
+        done = file ? ::flock(file.get(), is_new ? LOCK_EX : LOCK_EX | LOCK_NB) : 0;
+    } while (done != 0 && errno == EINTR);
+    if (done != 0)
         file.reset();
 #endif
     return file;
