@@ -121,10 +121,13 @@ Result<storage::TablePtr> tracks(const WorkOptions& work) {
                   {{"track_id", integer}, {"title", text}, {"genre", text}, {"release_year", integer}},
                   track_count);
     for (std::uint64_t id = 0; id < track_count; ++id) {
-        const std::string title =
-            std::string(random.one_of(adjectives)) + " " + std::string(random.one_of(nouns));
+        // One after the other: inside of one expression each compiler has its own order.
+        std::string title(random.one_of(adjectives));
+        title += ' ';
+        title += random.one_of(nouns);
         const std::int32_t year = is_new(id) ? last_year : last_year - 1 - whole(random.often_small(60));
-        table.add(whole(id + 1), std::string_view(title), random.one_of(genres), year);
+        const std::string_view genre = random.one_of(genres);
+        table.add(whole(id + 1), std::string_view(title), genre, year);
     }
     return table.finish(work);
 }

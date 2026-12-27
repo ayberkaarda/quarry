@@ -19,7 +19,7 @@ TABLES = {
     "tracks": (
         "track_id integer, title varchar, genre varchar, release_year integer",
         30_000,
-        "470e8971f414daa4",
+        "5174b6b034b5fd46",
     ),
     "credits": ("track_id integer, musician varchar, instrument varchar", 120_265, "0bbcdbb59ad29195"),
     "plays": (
