@@ -72,3 +72,6 @@ Small decisions that are cheap to change. Larger ones are in [adr](adr).
 | 2026-12-27 | The engine in the browser gets at most 2 GB. | More needs unsigned addresses everywhere in JavaScript, and a tab with more is in danger on most computers. |
 | 2026-12-27 | The sample is made by the engine itself, and `--sample` makes it natively. | Nothing has to be downloaded, and traces of the native engine fit the tables of the studio. |
 | 2026-12-27 | Without files for rows that have no room, the error of a small limit says only that the step needs more than it can have. | Nobody knows how much would have been enough without running the query to its end. |
+| 2026-12-27 | One cancel in the browser also ends the requests that wait, but not the short ones that read or tidy up. | The page asks for a plan and a run at once. A cancel between the two would have stopped only the plan. |
+| 2026-12-27 | A script that fails in the studio says how many statements have worked, and which tables there are. | They are not taken back, as in the command line, so the page must not say that nothing has changed. |
+| 2026-12-27 | The plan document says which steps a `LIMIT` has ended. It follows from the plan and from which steps had a worker. | A reader cannot know which side of a join is read completely, and the executor needs no code for it. |

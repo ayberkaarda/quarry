@@ -91,7 +91,8 @@ neither read nor skipped. For a query on such a table, conditions right above th
 where the segment has a dictionary or runs, once for each different value.
 
 `FORMAT JSON` has all of this, the syntax tree, and every decision of the optimiser: what each rule changed, with the plan before and
-after it, where the estimates come from, and the orders of the joins. Each part names the places in the query that it comes from. [schema/plan.schema.json](../../schema/plan.schema.json)
+after it, where the estimates come from, and the orders of the joins. Each part names the places in the query that it comes from. If a `LIMIT` had enough rows, `ending` says which steps it stopped, because their rows say nothing
+about the estimate then. [schema/plan.schema.json](../../schema/plan.schema.json)
 describes it. `version` only changes if an older reader could not use the document any more.
 
 ## Joins

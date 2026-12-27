@@ -31,7 +31,10 @@ engine would have to be written for; or to let the running engine ask somebody. 
    20 ms: the worker loads the address with a synchronous request. This takes about half a millisecond, and nothing
    leaves the browser.
 3. To cancel, the page takes the address back. The next request for it fails, and the query ends with the error
-   `cancelled`, as it does natively after Ctrl+C. All tables are as they were.
+   `cancelled`, as it does natively after Ctrl+C. The statement that was stopped has changed no table. What earlier
+   statements of the same text have done stays, and the answer says what that is.
+4. Requests that wait behind it are cancelled too, so one cancel ends a plan and the run after it. Only short ones that
+   read rows or tidy up are still done.
 
 If a request does not end within five seconds after that, the client ends the worker and says which tables are lost.
 No request that we know needs this. [ADR 0009](../adr/0009-cancel-in-the-browser.md) has the reasons.
@@ -65,9 +68,14 @@ The times are those of headless Chromium, build 1260 of Playwright. Firefox and 
 ## Plans from files
 
 The page also opens documents that the command line has written with `EXPLAIN (ANALYZE, FORMAT JSON)`. Nobody knows who has
-made such a file. [document.ts](../../studio/src/engine/document.ts) takes at most 16 MB and 2,000 steps, compares
-everything with [the schema](../../schema/plan.schema.json), and then looks at what a schema cannot say: that the depths of the
-steps make a tree, that numbers of steps and workers exist, and that every place lies inside of the query.
+made such a file. [document.ts](../../studio/src/engine/document.ts) compares everything with
+[the schema](../../schema/plan.schema.json), and then looks at what a schema cannot say:
+
+- The page draws one row for each worker, line, step and part, so their numbers have limits: 16 MB for the file, 1,024
+  threads, 2,000 steps in a plan, 20,000 nodes in the syntax tree, and 10,000 lines in the query.
+- The depths of the steps make a tree, and every step that something names exists.
+- Every place lies inside of the query, on the line that it names.
+- Workers, morsels and times fit into their pipeline, and the pipelines into the time of the query.
 
 ## The sample
 
