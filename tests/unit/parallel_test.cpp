@@ -542,6 +542,30 @@ TEST_CASE("a large step asks for every part of its work") {
     CHECK(questions(little, full) > 9'500);
 }
 
+TEST_CASE("steps whose rows have no order give the same error with any number of threads") {
+    const std::vector<std::string> queries = {
+        "select max(cast(m as integer)) from (select k, min(s) as m from t group by k) x",
+        "select max(1 / (n - 3)), max(cast(m as integer)) from (select k, count(*) as n, min(s) as m from t "
+        "group by k) x",
+        "select max(cast(t.s as integer)) from u left join t on u.k = t.k",
+        "select max(cast(t.s as integer)) from u full join t on u.k = t.k and t.g < 3",
+        "select count(*) from u where exists (select 1 from t where t.g = u.g and cast(t.s as integer) > "
+        "u.id)",
+        "select max((select t.id from t where t.k = u.k)) from u",
+        "select id from u where exists (select 1 from t where t.g = u.g and cast(t.s as integer) > u.id)",
+    };
+    for (const std::string& sql : queries) {
+        const std::string expected = text_of(Connection(with_tables({.threads = 1})).query(sql));
+        INFO(sql);
+        REQUIRE(expected.starts_with("error"));
+        for (int round = 0; round < 12; ++round) {
+            const Database database =
+                with_tables({.threads = round < 6 ? std::size_t{3} : std::size_t{16}, .morsel_rows = 100});
+            CHECK(text_of(Connection(database).query(sql)) == expected);
+        }
+    }
+}
+
 TEST_CASE("the first error is the one of the query") {
     // The row with it is the last one of its part, and the next part begins with another one.
     const Database database = with_tables({.vector_size = 1, .threads = 4, .morsel_rows = 100});
@@ -665,8 +689,7 @@ TEST_CASE("the next query waits until the memory of a cancelled one is free") {
         const Database database = with_tables({.threads = threads, .memory_limit = 64'000'000});
         make_wide(database);
         const std::string sql = "select count(*) from (select s, count(*) as c from wide group by s) x";
-        const std::string fails =
-            "select sum(1 / (c - 1)) from (select s, count(*) as c from wide group by s) x";
+        const std::string fails = "select 1 / (c - 1) from (select s, count(*) as c from wide group by s) x";
         const auto stop = [&](const std::string& query, std::int64_t questions) {
             Connection connection(database);
             const CancelToken token;

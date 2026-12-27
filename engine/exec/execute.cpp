@@ -125,9 +125,10 @@ using ProjectStage = ComputeStage<bind::Project, project>;
 
 /// How many operators ask for memory, in the same way in which the executor goes through the plan.
 // NOLINTNEXTLINE(misc-no-recursion)
-std::size_t count_operators(const bind::Plan& plan, bool ordered) {
+std::size_t count_operators(const bind::Plan& plan, bool ordered, bool all_ordered) {
     std::size_t count = 0;
     bool inputs_ordered = ordered;
+    bool right_ordered = false;
     if (const auto* aggregate = std::get_if<bind::Aggregate>(&plan.node)) {
         count = AggregateStage::operators(*aggregate);
         inputs_ordered = false;
@@ -136,18 +137,27 @@ std::size_t count_operators(const bind::Plan& plan, bool ordered) {
         inputs_ordered = true;
     } else if (std::holds_alternative<bind::Limit>(plan.node)) {
         inputs_ordered = true;
-    } else if (std::holds_alternative<bind::Join>(plan.node)) {
+    } else if (const auto* join = std::get_if<bind::Join>(&plan.node)) {
         count = HashJoin::operators(ordered);
+        right_ordered = HashJoin::orders_right(*join, ordered);
     }
-    for (const bind::PlanPtr& input : plan.inputs)
-        count += count_operators(*input, inputs_ordered);
+    for (std::size_t index = 0; index < plan.inputs.size(); ++index) {
+        const bool is_right = index == 1 && std::holds_alternative<bind::Join>(plan.node);
+        count += count_operators(*plan.inputs[index],
+                                 all_ordered || (is_right ? right_ordered : inputs_ordered), all_ordered);
+    }
     return count;
 }
 
 class Executor {
   public:
-    Executor(const bind::Plan& plan, const ExecuteOptions& options)
-        : execution_(options, count_operators(plan, true)) {}
+    /// `all_ordered`: every step keeps the order of its rows, also if nobody sees it.
+    Executor(const bind::Plan& plan, const ExecuteOptions& options, bool all_ordered)
+        : execution_(options, count_operators(plan, true, all_ordered)), all_ordered_(all_ordered) {}
+
+    /// Whether an error came from a step whose rows had no order, or from one above it. Then another
+    /// one can come first the next time.
+    [[nodiscard]] bool failed_without_order() const { return failed_without_order_; }
 
     /// Runs a step and everything below it. `ordered` says whether somebody sees the order of its
     /// rows. Each kind of step has its own function, so that deep plans need little of the stack.
@@ -214,8 +224,8 @@ class Executor {
     }
     Result<void> run(const bind::Aggregate& aggregate, const bind::Plan& plan, Stage& next, bool ordered) {
         AggregateStage stage(execution_, aggregate, number(plan));
-        QUARRY_CHECK(run(*plan.inputs[0], stage, false));
-        return stage.finish(next, ordered);
+        QUARRY_CHECK(run(*plan.inputs[0], stage, all_ordered_));
+        return note(stage.finish(next, ordered), ordered);
     }
     Result<void> run(const bind::Sort& sort, const bind::Plan& plan, Stage& next, bool /*ordered*/) {
         std::vector<SortColumn> columns;
@@ -230,10 +240,14 @@ class Executor {
     }
     Result<void> run(const bind::Join& /*node*/, const bind::Plan& plan, Stage& next, bool ordered) {
         HashJoin join(execution_, plan, number(plan), ordered);
-        QUARRY_CHECK(run(*plan.inputs[1], join.right(), join.right_is_ordered()));
+        QUARRY_CHECK(run(*plan.inputs[1], join.right(), join.right_is_ordered() || all_ordered_));
         QUARRY_TRY_CONST(left, join.left(next));
-        QUARRY_CHECK(run(*plan.inputs[0], *left, ordered));
-        return join.finish();
+        QUARRY_CHECK(note(run(*plan.inputs[0], *left, ordered), ordered));
+        return note(join.finish(), ordered);
+    }
+    Result<void> note(Result<void> done, bool ordered) {
+        failed_without_order_ = failed_without_order_ || (!done && !ordered);
+        return done;
     }
     Result<void> run(const bind::UnionAll& /*node*/, const bind::Plan& plan, Stage& next, bool ordered) {
         for (const bind::PlanPtr& part : plan.inputs) {
@@ -272,7 +286,34 @@ class Executor {
     }
 
     Execution execution_;
+    bool all_ordered_;
+    bool failed_without_order_ = false;
 };
+
+/// Forgets all rows.
+class NoStage : public Stage {
+  public:
+    [[nodiscard]] Result<SinkPtr> open(Worker& /*worker*/) override { return std::make_unique<NoSink>(); }
+
+  private:
+    class NoSink : public Sink {
+        Result<void> push(DataChunk /*chunk*/) override { return {}; }
+    };
+};
+
+/// Whether it is about the values of rows, and not about the system or the wish of the user.
+bool is_about_rows(const Error& error) {
+    switch (error.code) {
+    case ErrorCode::memory:
+    case ErrorCode::cancelled:
+    case ErrorCode::file:
+    case ErrorCode::damaged:
+    case ErrorCode::limit:
+        return false;
+    default:
+        return true;
+    }
+}
 
 } // namespace
 
@@ -286,9 +327,27 @@ std::vector<Type> types_of(const std::vector<bind::PlanColumn>& columns) {
 
 Result<void> execute(const bind::Plan& plan, const ExecuteOptions& options, Stage& stage) {
     // Its budget is about the memory of the system, so what an earlier query has left has to be free.
-    if (options.workers != nullptr && count_operators(plan, true) > 0)
+    const bool keeps_rows = options.workers != nullptr && count_operators(plan, true, false) > 0;
+    if (keeps_rows)
         QUARRY_CHECK(options.workers->wait_for_discarded(options.cancel));
-    return Executor(plan, options).run(plan, stage, true);
+    Result<void> done;
+    {
+        Executor executor(plan, options, false);
+        done = executor.run(plan, stage, true);
+        if (done || !executor.failed_without_order() || !is_about_rows(done.error()))
+            return done;
+    }
+    // Which error came first was a matter of luck. With an order of all rows it is always the same one,
+    // so the query looks for it again.
+    if (keeps_rows)
+        QUARRY_CHECK(options.workers->wait_for_discarded(options.cancel));
+    ExecuteOptions again = options;
+    again.tracer = nullptr;
+    NoStage nowhere;
+    auto same = Executor(plan, again, true).run(plan, nowhere, true);
+    if (same || (!is_about_rows(same.error()) && same.error().code != ErrorCode::cancelled))
+        return done;
+    return same;
 }
 
 } // namespace quarry::exec
