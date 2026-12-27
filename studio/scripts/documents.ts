@@ -9,6 +9,9 @@ import { middleOf, withSample } from "./native.ts";
 const query = (id: string) => samples.find((sample) => sample.id === id)?.sql ?? "";
 const main = query(firstSample);
 
+/** More tables than can be tried in all orders. */
+const tables = Array.from({ length: 13 }, (_, index) => `s${String(index)}`);
+
 /** Every kind of join and of step, and where estimates and limits meet. */
 const steps = {
   "inner join": "SELECT count(*) FROM tracks t JOIN plays p ON p.track_id = t.track_id",
@@ -41,6 +44,12 @@ JOIN (SELECT t.track_id, k.musician FROM tracks t JOIN credits k ON k.track_id =
   "limit, nothing": "SELECT * FROM stations LIMIT 0",
   "limit, offset": "SELECT * FROM stations LIMIT 10 OFFSET 5",
   "offset": "SELECT * FROM stations OFFSET 5",
+  "offset, behind the end": "SELECT * FROM stations OFFSET 100",
+  "limit, all rows": "SELECT * FROM stations LIMIT 40",
+  "limit, one part whole": "SELECT name FROM stations UNION ALL SELECT title FROM tracks LIMIT 50",
+  "too many orders": `SELECT count(*) FROM plays p, ${tables.map((table) => `stations ${table}`).join(", ")}
+WHERE s0.region = 'Coast' AND s12.name = 'x' AND p.station_id = s0.station_id
+  AND ${tables.slice(1).map((table, index) => `s${String(index)}.station_id = ${table}.station_id`).join(" AND ")}`,
   "top": "SELECT * FROM stations ORDER BY name LIMIT 10",
   "top, offset": "SELECT * FROM stations ORDER BY name LIMIT 10 OFFSET 5",
   "no rows": `SELECT count(*) FROM tracks t JOIN credits k ON k.track_id = t.track_id

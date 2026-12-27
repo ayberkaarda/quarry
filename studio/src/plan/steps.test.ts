@@ -97,7 +97,7 @@ test("a step that a limit has ended is not judged, and it says how it ended", ()
   let stopped = 0;
   for (const [, plan] of everything) {
     for (const block of createModel(plan).blocks) {
-      const ending = block.steps[0]?.actual?.ending;
+      const ending = block.steps.find((step) => step.operation !== "project")?.actual?.ending;
       expect(block.ending).toBe(ending);
       if (ending === "complete") {
         expect(verdict(block, texts)).not.toMatch(/not run|stopped/);
@@ -113,6 +113,24 @@ test("a step that a limit has ended is not judged, and it says how it ended", ()
   const large = modelOf("limit, large side");
   expect(find(large, "Scan plays").ending).toBe("stopped");
   expect(find(large, "Join credits").ending).toBe("complete");
+});
+
+test("rows that an OFFSET leaves out were read, and a scan is not blamed for them", () => {
+  const behind = modelOf("offset, behind the end");
+  const scan = find(behind, "Scan stations");
+  expect([scan.expected, scan.came, scan.mark, verdict(scan, texts)]).toEqual([40, 40, "fine", "as expected"]);
+  expect(explain(scan, texts)).toMatch(/^All 40 rows are read/);
+  const skip = find(behind, "Skip 100");
+  expect([skip.came, skip.read, skip.empty, skip.mark]).toEqual([0, 40, null, "fine"]);
+  expect(explain(skip, texts)).toBe("The first 100 rows are left out.");
+  expect(find(modelOf("offset"), "Scan stations").came).toBe(40);
+});
+
+test("a scan that was at its end before the limit had enough is not told to have stopped", () => {
+  expect(find(modelOf("limit, all rows"), "Scan stations").ending).toBe("complete");
+  const parts = modelOf("limit, one part whole");
+  expect([find(parts, "Scan stations").ending, find(parts, "Scan stations").came]).toEqual(["complete", 40]);
+  expect(find(parts, "Scan tracks").ending).toBe("stopped");
 });
 
 test("an error begins where the estimate is off by a factor of two", () => {
@@ -185,8 +203,8 @@ test("the width of each edge is its rows, and its core the rows that were expect
 
 test("a plan that fits the screen has no name below its end", () => {
   for (const [name, plan] of Object.entries({ main: documents.main, ...stepDocuments })) {
-    // These have lanes.
-    if (plan.steps.some((step) => step.operation === "union all")) continue;
+    // These have lanes, or more joins than there is room for.
+    if (plan.steps.some((step) => step.operation === "union all") || name === "too many orders") continue;
     for (const one of [plan, notRun(plan)]) {
       const { height } = layoutRoomy(createModel(one), { width: 996, height: 780, clear: 464 });
       expect(height, name).toBe(780);
