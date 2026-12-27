@@ -15,6 +15,7 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <string>
 #include <string_view>
@@ -473,6 +474,41 @@ TEST_CASE("a join counts all that it needs at once in its error") {
     CHECK(errors > 20); // so the limits begin low enough
 }
 
+TEST_CASE("the error of a join does not count what is free again") {
+    // The table of the right side is sorted, because there is no key, and only then the long left row is
+    // read. Both together are never in memory.
+    const Database made({.threads = 1});
+    REQUIRE(Connection(made).run(
+        "create table d as select 0 as n union all select 1 union all select 2 union all select 3 union all "
+        "select 4 union all select 5 union all select 6 union all select 7 union all select 8 union all "
+        "select 9; create table b as select 7 as k, a.n + 10 * b.n + 100 * c.n as n from d a, d b, d c;"
+        "create table a as select 7 as k, '" +
+            std::string(60'000, 'a') + "' as s",
+        [](const QueryResult&) {}));
+    std::optional<MemoryNeed> before;
+    bool changed = false;
+    // Not much is missing for the longest row.
+    for (std::uint64_t limit = 75'000; !changed; limit += 100) {
+        Database database(
+            {.threads = 1, .memory_limit = limit, .spill_files = std::make_shared<TestFiles>()});
+        for (const TablePtr& table : made.catalogue().tables())
+            REQUIRE(database.create(table));
+        const auto result =
+            Connection(database).query("select b.n, length(a.s) from a left join b on a.k <= b.k");
+        INFO(limit << (result ? "" : ": " + result.error().message));
+        REQUIRE_FALSE(result);
+        REQUIRE(result.error().details);
+        const auto need = result.error().details->memory;
+        REQUIRE(need);
+        // Where an error goes away, there is as much as it said.
+        if (before && before->needed != need->needed) {
+            changed = true;
+            CHECK(need->available >= before->needed);
+        }
+        before = need;
+    }
+}
+
 TEST_CASE("a file that fails at any place gives its error and leaves nothing") {
     for (const Case& query : cases) {
         if (!query.keeps_rows)
@@ -647,26 +683,46 @@ TEST_CASE("the plan counts what a worker did before an error that a LIMIT does n
                        "select 4 union all select 5 union all select 6 union all select 7 union all "
                        "select 8 union all select 9) f order by n",
                        [](const QueryResult&) {}));
+    // The fourth morsel takes long, so the error is there before the LIMIT has its rows.
+    std::string slow = "n";
+    for (int step = 0; step < 90; ++step)
+        slow = "abs(" + slow + ")";
+    const std::string sql = "select n + 0 from t where (n < 100 or n >= 300) and "
+                            "case when n between 300 and 399 then " +
+                            slow + " >= 0 else true end and 10 / (n - 400) < 1 limit 150";
+    // A number in the document after some text.
+    const auto number_after = [](std::string_view document, std::string_view step, std::string_view key) {
+        const std::size_t begin = document.find(key, document.find(step));
+        REQUIRE(begin != std::string_view::npos);
+        std::uint64_t number = 0;
+        const char* const first = document.data() + begin + key.size();
+        REQUIRE(std::from_chars(first, document.data() + document.size(), number).ec == std::errc());
+        return number;
+    };
+    int errors = 0;
     for (int round = 0; round < 300; ++round) {
-        const auto result = connection.query(
-            "select n + 0 from t where (n < 100 or n >= 300) and 10 / (n - 400) < 1 limit 150");
+        const auto result = connection.query(sql);
+        INFO((result ? "" : result.error().message));
         REQUIRE(result);
         REQUIRE(result->rows() == 150);
         const std::string document = result->document().value_or("");
-        // The numbers of the filter: the rows that it gave, or more if a morsel after them was at an end.
-        std::uint64_t rows = 0;
-        const std::size_t step = document.find("\"operation\":\"filter\"");
-        REQUIRE(step != std::string::npos);
-        const std::size_t place = document.find("\"actual\":{\"rows\":", step) + 17;
-        std::from_chars(document.data() + place, document.data() + document.size(), rows);
         INFO(round);
-        CHECK(rows >= 150);
-        std::uint64_t left_out = 0;
-        const std::size_t project =
-            document.find("\"leftOut\":", document.find("\"operation\":\"project\"")) + 10;
-        std::from_chars(document.data() + project, document.data() + document.size(), left_out);
-        CHECK(left_out <= 600);
+        // The rows that the filter gave, or more if a morsel after them was at an end.
+        CHECK(number_after(document, "\"operation\":\"filter\"", "\"actual\":{\"rows\":") >= 150);
+        CHECK(number_after(document, "\"operation\":\"project\"", "\"leftOut\":") <= 600);
+        // Only an error can stop the filter if the scan has given all rows.
+        const auto ending = [&](std::string_view step) {
+            const std::string_view key = "\"ending\":\"";
+            const std::size_t begin = document.find(key, document.find(step));
+            REQUIRE(begin != std::string::npos);
+            return std::string_view(document).substr(begin + key.size(), 8);
+        };
+        if (ending("\"operation\":\"filter\"") == "stopped\"" &&
+            ending("\"operation\":\"scan\"") == "complete")
+            ++errors;
     }
+    INFO(errors << " rounds had the error");
+    CHECK(errors > 0);
 }
 
 TEST_CASE("an error of rows without an order is looked for once more") {
@@ -1020,6 +1076,8 @@ TEST_CASE("how long a cancel takes", "[.clock]") {
             WARN((where == &small ? "with 64 MB, " : "")
                  << name << ": " << usual << " ms, stopped " << stopped << " times, at most after " << worst
                  << " ms, then " << most_left / 1'000'000 << " MB were free after " << freed << " ms");
+            // Without a cancel in time nothing was measured.
+            CHECK(stopped >= 5);
             CHECK(worst <= 100);
         }
     }
