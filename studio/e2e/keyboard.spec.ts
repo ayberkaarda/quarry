@@ -54,12 +54,15 @@ test("the focus can be seen on everything that has it", async ({ page }) => {
   for (const view of ["studio", "why", "stages", "timeline", "csv", "errors", "marks"] as const) {
     await studio.go(view);
     let seen = 0;
-    for (let press = 0; press < 60; press += 1) {
+    // A new view leaves the starting point where it was, so the way goes once past the end of the page.
+    let ends = 0;
+    for (let press = 0; press < 80 && ends < 2; press += 1) {
       await page.keyboard.press("Tab");
       const found = await page.evaluate((view) => {
         let element = document.activeElement;
         while (element?.shadowRoot?.activeElement) element = element.shadowRoot.activeElement;
-        if (!(element instanceof HTMLElement) || element === document.body || element.dataset["seen"] === view) return null;
+        if (!(element instanceof HTMLElement) || element === document.body) return "end";
+        if (element.dataset["seen"] === view) return null;
         element.dataset["seen"] = view;
         // The frame of the editor is around it, because its text has no box of its own.
         const framed = element.closest(".cm-editor") ? document.querySelector("[data-editor]") : element;
@@ -68,12 +71,16 @@ test("the focus can be seen on everything that has it", async ({ page }) => {
         const { width, height } = element.getBoundingClientRect();
         return { name: element.outerHTML.slice(0, 140), ring, big: width >= 24 && height >= 24, link: element.tagName === "A" };
       }, view);
+      if (found === "end") {
+        ends += 1;
+        continue;
+      }
       if (!found) break;
       seen += 1;
       expect(found.ring, `${view}: ${found.name}`).toBe(true);
       if (!found.link) expect(found.big, `${view}: ${found.name}`).toBe(true);
     }
-    expect(seen, view).toBeGreaterThan(0);
+    expect(seen, view).toBeGreaterThan(5);
   }
 });
 
