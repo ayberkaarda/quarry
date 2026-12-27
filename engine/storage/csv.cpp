@@ -489,6 +489,19 @@ class Cutter {
     std::vector<std::size_t> quotes_; // in each part
 };
 
+/// About how many lines a text has, from small pieces of all of it.
+std::size_t rough_lines(std::string_view text) {
+    static constexpr std::size_t pieces = 256;
+    static constexpr std::size_t size = 1'024;
+    const std::size_t distance = text.size() / pieces;
+    if (distance <= size)
+        return static_cast<std::size_t>(std::ranges::count(text, '\n'));
+    std::size_t lines = 0;
+    for (std::size_t index = 0; index < pieces; ++index)
+        lines += static_cast<std::size_t>(std::ranges::count(text.substr(index * distance, size), '\n'));
+    return lines * (distance / size + 1);
+}
+
 /// Puts the parts of the text together again.
 class CsvLoading {
   public:
@@ -529,7 +542,7 @@ class CsvLoading {
             const bool all_good = open == parts.end() && !parts.empty();
             if (open != parts.end())
                 parts.erase(open + 1, parts.end());
-            QUARRY_CHECK(append(parts, whole));
+            QUARRY_CHECK(append(parts, text));
             text.remove_prefix(bytes_ - (whole - text.size()));
             most = std::min(2 * most, 4 * threads);
             if (all_good)
@@ -542,7 +555,7 @@ class CsvLoading {
             QUARRY_CHECK(next[0]->read(text, size, shape_, options_.work));
             if (const auto& line = next[0]->open_quote)
                 return never_closed(line_ + *line);
-            QUARRY_CHECK(append(next, whole));
+            QUARRY_CHECK(append(next, text));
             text.remove_prefix(bytes_ - (whole - text.size()));
         }
         return {};
@@ -560,8 +573,10 @@ class CsvLoading {
     }
 
   private:
-    Result<void> append(const std::vector<std::unique_ptr<Part>>& parts, std::size_t whole) {
-        const std::size_t before = rows_;
+    /// The parts are the begin of `text`, which is all that was left.
+    Result<void> append(const std::vector<std::unique_ptr<Part>>& parts, std::string_view text) {
+        const std::size_t rows_before = rows_;
+        const std::size_t bytes_before = bytes_;
         for (const auto& part : parts) {
             for (BadRow& bad : part->bad) {
                 bad.line += line_;
@@ -572,15 +587,21 @@ class CsvLoading {
             bytes_ += part->bytes;
             rows_ += part->loader.rows();
         }
+        std::size_t expected = 0;
+        if (rows_before == 0 && rows_ != 0 && bytes_ - bytes_before < text.size()) {
+            // As many rows as the text will have if they stay as long. Later ones can be much longer, but a
+            // row has at least one line.
+            const std::string_view rest = text.substr(bytes_ - bytes_before);
+            const double more = static_cast<double>(rows_) * static_cast<double>(rest.size()) /
+                                static_cast<double>(bytes_ - bytes_before);
+            expected = rows_ + static_cast<std::size_t>(
+                                   std::min(more, static_cast<double>(rough_lines(rest))) * 1.02);
+        }
         return run_tasks(options_.work.workers, columns_.size(), [&](std::size_t index) -> Result<void> {
             QUARRY_CHECK(options_.work.check());
             Column& column = *columns_[index];
-            if (before == 0 && rows_ != 0 && bytes_ < whole) {
-                // As many rows as the text will have if they stay as long.
-                const double rows =
-                    static_cast<double>(rows_) * static_cast<double>(whole) / static_cast<double>(bytes_);
-                column.reserve(static_cast<std::size_t>(rows * 1.02));
-            }
+            if (expected != 0)
+                column.reserve(expected);
             for (const auto& part : parts)
                 column.append(std::move(part->loader.column(index)));
             return {};
