@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <optional>
 #include <utility>
+#include <vector>
 
 using namespace quarry;
 using namespace quarry::exec;
@@ -72,6 +73,38 @@ TEST_CASE("a claim gives everything back at its end") {
         CHECK(other.bytes() == 300);
     }
     CHECK(budget.used() == 0);
+}
+
+TEST_CASE("the memory of a query that is given up stays in use until it is free") {
+    Workers workers(1);
+    workers.hold_discarded(true);
+    const CancelToken cancel;
+    GivenUp given_up(&workers, cancel);
+    MemoryBudget budget(100'000, 1, &given_up);
+    {
+        OperatorMemory memory(budget, "a");
+        const auto take = [](OperatorMemory& from) {
+            MemoryClaim claim(from);
+            REQUIRE(claim.grow(20'000));
+            claim.free(std::vector<char>(20'000));
+        };
+        take(memory);
+        CHECK(memory.used() == 0);
+        SECTION("after a cancel") { cancel.cancel(); }
+        SECTION("after an error") { given_up.set(); }
+        const std::uint64_t left = Workers::has_threads() ? 20'000 : 0;
+        take(memory);
+        CHECK(memory.used() == left);
+        CHECK(workers.discarded_bytes() == left);
+        {
+            // The part of one worker is as good as in use, because some of it is.
+            Workspace space(memory, 30'000);
+            take(space.memory());
+        }
+        CHECK(memory.used() == left + left * 3 / 2);
+        CHECK(memory.available() == 100'000 - memory.used());
+    }
+    CHECK(budget.used() == (Workers::has_threads() ? 50'000 : 0));
 }
 
 TEST_CASE("sizes are written so that a limit of this size is enough") {

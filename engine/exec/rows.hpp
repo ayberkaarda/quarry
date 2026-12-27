@@ -12,6 +12,7 @@
 #include <memory>
 #include <span>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #ifdef _MSC_VER
@@ -83,6 +84,11 @@ class RowLayout {
 class Rows {
   public:
     Rows(const RowLayout& layout, OperatorMemory& memory) : layout_(&layout), claim_(memory) {}
+    ~Rows() { free(); }
+    Rows(Rows&& other) noexcept = default;
+    Rows& operator=(Rows&& other) noexcept;
+    Rows(const Rows&) = delete;
+    Rows& operator=(const Rows&) = delete;
 
     /// Makes room for this many more rows with this many bytes of texts. False if the
     /// limit for the memory does not allow it. Then nothing has changed.
@@ -139,6 +145,7 @@ class Rows {
 
     [[nodiscard]] std::size_t next_capacity(std::size_t rows) const;
     void add_block(std::size_t rows);
+    void free() noexcept { claim_.free(std::pair(std::move(blocks_), std::move(texts_))); }
 
     const RowLayout* layout_;
     MemoryClaim claim_;
@@ -180,6 +187,11 @@ inline constexpr std::size_t hash_offset = 0;
 class RowDirectory {
   public:
     explicit RowDirectory(OperatorMemory& memory) : claim_(memory) {}
+    ~RowDirectory() { claim_.free(std::move(entries_)); }
+    RowDirectory(RowDirectory&& other) noexcept = default;
+    RowDirectory& operator=(RowDirectory&& other) noexcept;
+    RowDirectory(const RowDirectory&) = delete;
+    RowDirectory& operator=(const RowDirectory&) = delete;
 
     /// Makes an empty table for so many rows. False if the limit for the memory does not allow it.
     [[nodiscard]] bool reset(std::size_t rows);

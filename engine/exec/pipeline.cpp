@@ -67,7 +67,8 @@ Result<std::unique_ptr<MorselWork>> ColumnSource::open(Worker& worker, Sink& nex
 // ---- execution
 
 Execution::Execution(const ExecuteOptions& options, std::size_t operators)
-    : options_(options), budget_(options.memory_limit, operators) {
+    : options_(options), given_up_(options.workers, options.cancel),
+      budget_(options.memory_limit, operators, &given_up_) {
     if (options.workers == nullptr)
         return;
     threads_ = options.workers->count();
@@ -196,8 +197,10 @@ Result<void> Execution::run_morsels(std::uint64_t count, std::size_t most_worker
     else
         options_.workers->run(workers, [&](std::size_t number) { run.work(number); });
     // Whoever cancels does not want to know what else went wrong.
-    if (auto error = run.take_error(); error && (stage == nullptr || stage->wants_more()))
+    if (auto error = run.take_error(); error && (stage == nullptr || stage->wants_more())) {
+        given_up_.set();
         return options_.cancel.is_cancelled() ? cancelled() : std::unexpected(std::move(*error));
+    }
     if (tracer() != nullptr) {
         trace.steps = std::move(steps);
         trace.end = tracer()->now();
@@ -267,7 +270,7 @@ Result<void> Execution::run_tasks(std::optional<std::size_t> step, std::uint64_t
 void Execution::free_parts(std::uint64_t bytes, std::size_t count,
                            const std::function<void(std::size_t)>& free) const noexcept {
     static constexpr std::uint64_t many = std::uint64_t{16} << 20U;
-    if (threads_ == 1 || bytes < many)
+    if (threads_ == 1 || bytes < many || given_up_)
         return;
     const auto done = guarded([&] {
         return quarry::run_tasks(options_.workers, count, [&](std::size_t index) -> Result<void> {

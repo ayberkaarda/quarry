@@ -126,12 +126,11 @@ Result<void> GroupBy::compact(std::vector<Rows>& rows) {
     for (const Rows& part : rows)
         count += part.count();
     RowDirectory directory(memory_);
-    MemoryClaim claim(memory_);
-    if (rows.size() < 2 || !claim.grow(std::uint64_t{count} * 2 * sizeof(std::byte*)) ||
+    Claimed<std::pair<std::vector<std::byte*>, std::vector<std::byte*>>> places(memory_);
+    if (rows.size() < 2 || !places.claim.grow(std::uint64_t{count} * 2 * sizeof(std::byte*)) ||
         !directory.reset(count))
         return {};
-    std::vector<std::byte*> all;
-    std::vector<std::byte*> into;
+    auto& [all, into] = places.value;
     all.reserve(count);
     into.reserve(count);
     QUARRY_TRY_CONST(groups, match(rows, directory, all, into));
@@ -435,10 +434,9 @@ class GroupBy::GroupSource::Work : public MorselWork {
   private:
     /// The rows of a partition, and one for each group.
     struct Merged {
-        explicit Merged(OperatorMemory& memory) : claim(memory) {}
+        explicit Merged(OperatorMemory& memory) : groups(memory) {}
         std::vector<Rows> rows;
-        std::vector<const std::byte*> groups;
-        MemoryClaim claim;
+        Claimed<std::vector<const std::byte*>> groups;
     };
 
     // NOLINTNEXTLINE(misc-no-recursion)
@@ -451,7 +449,7 @@ class GroupBy::GroupSource::Work : public MorselWork {
         // One part comes from one table, so its keys are different.
         const bool different = partition.rows.size() + partition.spilled.size() == 1;
         const bool fits = space_.memory().available() >= source_.cost_of(partition) &&
-                          merged.claim.grow(std::uint64_t{count} * sizeof(const std::byte*)) &&
+                          merged.groups.claim.grow(std::uint64_t{count} * sizeof(const std::byte*)) &&
                           (different || directory.reset(count));
         if (!fits)
             return split(partition, bits);
@@ -463,7 +461,7 @@ class GroupBy::GroupSource::Work : public MorselWork {
                 return space_.memory().too_small(Rows::cost_of(part));
             QUARRY_CHECK(rows.read(part));
         }
-        merged.groups.reserve(different ? count : 0);
+        merged.groups.value.reserve(different ? count : 0);
         QUARRY_CHECK(combine(merged, directory, different));
         if (source_.ordered_) {
             const auto before = [&](const std::byte* a, const std::byte* b) {
@@ -471,7 +469,7 @@ class GroupBy::GroupSource::Work : public MorselWork {
                     return hash_of(a) < hash_of(b);
                 return groups_.layout_.order(a, b, groups_.keys_) < 0;
             };
-            QUARRY_CHECK(sort_checked(merged.groups, before, [&] { return worker_.check(); }));
+            QUARRY_CHECK(sort_checked(merged.groups.value, before, [&] { return worker_.check(); }));
         }
         return push(merged);
     }
@@ -480,7 +478,7 @@ class GroupBy::GroupSource::Work : public MorselWork {
         for (const Rows& part : merged.rows) {
             QUARRY_CHECK(for_each_batch(part, worker_, [&](std::span<std::byte* const> rows) -> Result<void> {
                 if (different) {
-                    merged.groups.insert(merged.groups.end(), rows.begin(), rows.end());
+                    merged.groups.value.insert(merged.groups.value.end(), rows.begin(), rows.end());
                     return {};
                 }
                 into_.clear();
@@ -496,7 +494,7 @@ class GroupBy::GroupSource::Work : public MorselWork {
                     }
                     if (found == nullptr) {
                         directory.put(slot, hash, row);
-                        merged.groups.push_back(row);
+                        merged.groups.value.push_back(row);
                     } else {
                         into_.push_back(found);
                         from_.push_back(row);
@@ -558,7 +556,7 @@ class GroupBy::GroupSource::Work : public MorselWork {
     }
 
     Result<void> push(const Merged& merged) {
-        const std::span<const std::byte* const> groups = merged.groups;
+        const std::span<const std::byte* const> groups = merged.groups.value;
         const std::size_t vector_size = groups_.execution_.options().vector_size;
         for (std::size_t begin = 0; begin < groups.size() && stage_.wants_more(); begin += vector_size) {
             QUARRY_CHECK(worker_.check());

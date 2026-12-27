@@ -210,10 +210,10 @@ Result<void> HashJoin::make_table(JoinPart& part, OperatorMemory& memory, const 
     if (different)
         return {};
     // The last row of a key comes in front of the others, so the first one has to be added last.
-    MemoryClaim claim(memory);
-    if (!claim.grow(std::uint64_t{count} * sizeof(std::byte*)))
+    Claimed<std::vector<std::byte*>> places(memory);
+    if (!places.claim.grow(std::uint64_t{count} * sizeof(std::byte*)))
         return memory.too_small(std::uint64_t{count} * sizeof(std::byte*));
-    std::vector<std::byte*> sorted;
+    std::vector<std::byte*>& sorted = places.value;
     sorted.reserve(count);
     for (const Rows& rows : part.rows)
         rows.for_each([&](std::byte* row) { sorted.push_back(row); });

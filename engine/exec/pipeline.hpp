@@ -255,7 +255,7 @@ class Execution {
                                          const std::function<Result<void>(Worker&, std::uint64_t)>& task);
     /// Before a destructor: lets all workers call `free` with the numbers from 0 to `count` - 1 if they
     /// have many bytes. Giving many blocks back to the system takes as long as filling them. What is
-    /// still there afterwards is left to the destructor.
+    /// still there afterwards is left to the destructor, as everything is if the query is given up.
     void free_parts(std::uint64_t bytes, std::size_t count,
                     const std::function<void(std::size_t)>& free) const noexcept;
 
@@ -274,6 +274,7 @@ class Execution {
                                            const Open& open);
 
     const ExecuteOptions& options_;
+    GivenUp given_up_;
     MemoryBudget budget_;
     std::size_t threads_ = 1;
     std::uint64_t next_morsel_ = 0;

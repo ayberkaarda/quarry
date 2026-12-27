@@ -18,7 +18,7 @@ OperatorMemory::~OperatorMemory() {
     const std::scoped_lock lock(budget_.mutex_);
     // Everybody else may have what was promised to this one.
     budget_.promised_ -= promise_ - std::min(promise_, used_);
-    budget_.used_ -= used_;
+    budget_.used_ -= used_ - left_;
     step_->used -= used_;
 }
 
@@ -49,6 +49,11 @@ void OperatorMemory::give_back(std::uint64_t bytes) {
     budget_.promised_ += before - std::min(promise_, used_);
 }
 
+void OperatorMemory::leave(std::uint64_t bytes) {
+    const std::scoped_lock lock(budget_.mutex_);
+    left_ += bytes;
+}
+
 std::uint64_t OperatorMemory::available() const {
     const std::scoped_lock lock(budget_.mutex_);
     return budget_.is_limited() ? free_for_this() : UINT64_MAX / 4;
@@ -76,8 +81,20 @@ Workspace::Workspace(OperatorMemory& whole, std::uint64_t bytes) : whole_(whole)
     // Somebody else could have taken some of it in the meantime.
     while (!claim_.grow(bytes))
         bytes = std::min(bytes / 2, whole.available());
-    budget_.emplace(std::max<std::uint64_t>(bytes, 1), 1, whole.limit());
+    budget_.emplace(std::max<std::uint64_t>(bytes, 1), 1, whole.limit(), whole.given_up());
     part_.emplace(*budget_, whole.name());
+}
+
+Workspace::~Workspace() {
+    part_.reset();
+    release();
+}
+
+void Workspace::release() {
+    if (budget_ && budget_->used() > 0)
+        claim_.leave(); // the query is given up, and some of it is not free yet
+    else
+        claim_.clear();
 }
 
 std::vector<std::unique_ptr<Workspace>> Workspace::for_workers(OperatorMemory& whole, std::uint64_t largest,

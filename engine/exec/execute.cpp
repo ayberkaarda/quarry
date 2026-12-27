@@ -285,6 +285,9 @@ std::vector<Type> types_of(const std::vector<bind::PlanColumn>& columns) {
 }
 
 Result<void> execute(const bind::Plan& plan, const ExecuteOptions& options, Stage& stage) {
+    // Its budget is about the memory of the system, so what an earlier query has left has to be free.
+    if (options.workers != nullptr && count_operators(plan, true) > 0)
+        QUARRY_CHECK(options.workers->wait_for_discarded(options.cancel));
     return Executor(plan, options).run(plan, stage, true);
 }
 

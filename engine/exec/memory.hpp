@@ -1,8 +1,11 @@
 #pragma once
 
+#include "engine/common/cancel.hpp"
 #include "engine/common/error.hpp"
+#include "engine/common/workers.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -19,16 +22,38 @@ namespace quarry::exec {
 
 class OperatorMemory;
 
+/// Whether a query is given up, because it was cancelled or has an error. Then all that it holds
+/// is freed later by the workers, so that nobody has to wait for that. It stays counted in the
+/// budget, because the query takes nothing more, and the next query waits until it is free.
+class GivenUp {
+  public:
+    GivenUp(Workers* workers, CancelToken cancel) : workers_(workers), cancel_(std::move(cancel)) {}
+
+    /// After an error, when no worker does anything for the query any more.
+    void set() { failed_.store(true, std::memory_order_relaxed); }
+    explicit operator bool() const {
+        return workers_ != nullptr && (failed_.load(std::memory_order_relaxed) || cancel_.is_cancelled());
+    }
+    [[nodiscard]] Workers* workers() const { return workers_; }
+
+  private:
+    Workers* workers_;
+    CancelToken cancel_;
+    std::atomic<bool> failed_ = false;
+};
+
 /// The memory of one query. Every operator is promised a part of it, which the others
 /// leave alone. So an operator that begins late has enough to move its rows to a file.
 class MemoryBudget {
   public:
     /// Without a limit the memory is only counted. `operators` is how many of them will come.
-    MemoryBudget(std::uint64_t limit, std::size_t operators) : MemoryBudget(limit, operators, limit) {}
+    MemoryBudget(std::uint64_t limit, std::size_t operators, const GivenUp* given_up = nullptr)
+        : MemoryBudget(limit, operators, limit, given_up) {}
     /// `whole` is the limit that messages name, if this one is only a part of it.
-    MemoryBudget(std::uint64_t limit, std::size_t operators, std::uint64_t whole)
-        : limit_(limit), whole_(whole), promise_(limit / (2 * std::uint64_t{operators} + 1)),
-          to_come_(operators), promised_(promise_ * operators) {}
+    MemoryBudget(std::uint64_t limit, std::size_t operators, std::uint64_t whole, const GivenUp* given_up)
+        : given_up_(given_up), limit_(limit), whole_(whole),
+          promise_(limit / (2 * std::uint64_t{operators} + 1)), to_come_(operators),
+          promised_(promise_ * operators) {}
 
     [[nodiscard]] bool is_limited() const { return limit_ != 0; }
     [[nodiscard]] std::uint64_t limit() const { return whole_; }
@@ -43,6 +68,7 @@ class MemoryBudget {
   private:
     friend class OperatorMemory;
 
+    const GivenUp* given_up_;
     std::uint64_t limit_;
     std::uint64_t whole_;
     std::uint64_t promise_;
@@ -79,6 +105,10 @@ class OperatorMemory {
     /// False if the limit does not allow it. Nobody waits for memory here.
     [[nodiscard]] bool take(std::uint64_t bytes);
     void give_back(std::uint64_t bytes);
+    /// The same if it is not free yet, because the query is given up. Nobody gets it.
+    void leave(std::uint64_t bytes);
+    /// Null if nobody can give the query up.
+    [[nodiscard]] const GivenUp* given_up() const { return budget_.given_up_; }
     /// How much `take` would give now.
     [[nodiscard]] std::uint64_t available() const;
     /// What it has now.
@@ -100,6 +130,7 @@ class OperatorMemory {
     std::string name_;
     std::uint64_t promise_ = 0;
     std::uint64_t used_ = 0;
+    std::uint64_t left_ = 0; // of that
     std::shared_ptr<Step> step_;
 };
 
@@ -126,16 +157,51 @@ class MemoryClaim {
         return true;
     }
     void shrink(std::uint64_t bytes) {
-        if (bytes != 0)
+        if (memory_ != nullptr && bytes != 0)
             memory_->give_back(bytes);
         bytes_ -= bytes;
     }
     void clear() { shrink(bytes_); }
+    /// Destroys what has the memory, and gives the memory back. If the query is given up, the
+    /// workers do it later.
+    template <class T>
+    void free(T value) noexcept {
+        if (memory_ == nullptr)
+            return; // it was moved away, and the value with it
+        const GivenUp* const given_up = memory_->given_up();
+        if (given_up != nullptr && *given_up && bytes_ >= Workers::worth_it) {
+            given_up->workers()->discard(std::move(value), bytes_);
+            leave();
+            return;
+        }
+        static_cast<void>(T(std::move(value))); // before somebody else may take its memory
+        clear();
+    }
+    /// See `OperatorMemory::leave`.
+    void leave() {
+        if (memory_ != nullptr && bytes_ != 0)
+            memory_->leave(bytes_);
+        bytes_ = 0;
+    }
     [[nodiscard]] std::uint64_t bytes() const { return bytes_; }
 
   private:
     OperatorMemory* memory_ = nullptr;
     std::uint64_t bytes_ = 0;
+};
+
+/// A value and its memory, which `claim` has to take before the value does.
+template <class T>
+struct Claimed {
+    explicit Claimed(OperatorMemory& memory) : claim(memory) {}
+    ~Claimed() { claim.free(std::move(value)); }
+    Claimed(const Claimed&) = delete;
+    Claimed(Claimed&&) = delete;
+    Claimed& operator=(const Claimed&) = delete;
+    Claimed& operator=(Claimed&&) = delete;
+
+    T value;
+    MemoryClaim claim;
 };
 
 /// A part of the memory of an operator for one worker, taken all at once. So workers that
@@ -144,9 +210,14 @@ class MemoryClaim {
 class Workspace {
   public:
     Workspace(OperatorMemory& whole, std::uint64_t bytes);
+    ~Workspace();
+    Workspace(const Workspace&) = delete;
+    Workspace(Workspace&&) = delete;
+    Workspace& operator=(const Workspace&) = delete;
+    Workspace& operator=(Workspace&&) = delete;
     [[nodiscard]] OperatorMemory& memory() { return part_ ? *part_ : whole_; }
     /// Gives it back, when nothing of it is in use any more.
-    void release() { claim_.clear(); }
+    void release();
 
     /// One for each worker, as many as can have what the largest partition needs. If there is not even
     /// enough for one, that one gets all that is left.

@@ -95,10 +95,21 @@ std::uint64_t RowDirectory::cost_of(std::size_t rows) {
     return std::uint64_t{std::bit_ceil(std::max<std::size_t>(rows * 2, 16))} * sizeof(std::uint64_t);
 }
 
+RowDirectory& RowDirectory::operator=(RowDirectory&& other) noexcept {
+    if (this == &other)
+        return *this;
+    claim_.free(std::move(entries_));
+    entries_ = std::move(other.entries_);
+    mask_ = other.mask_;
+    count_ = other.count_;
+    claim_ = std::move(other.claim_);
+    return *this;
+}
+
 bool RowDirectory::reset(std::size_t rows) {
+    claim_.free(std::move(entries_));
     entries_ = {};
     count_ = 0;
-    claim_.clear();
     if (!claim_.grow(cost_of(rows)))
         return false;
     entries_.resize(std::bit_ceil(std::max<std::size_t>(rows * 2, 16)));
@@ -132,6 +143,21 @@ void RowDirectory::clear() {
 }
 
 // ---- rows
+
+Rows& Rows::operator=(Rows&& other) noexcept {
+    if (this == &other)
+        return *this;
+    free();
+    layout_ = other.layout_;
+    claim_ = std::move(other.claim_);
+    blocks_ = std::move(other.blocks_);
+    open_ = other.open_;
+    room_ = other.room_;
+    count_ = other.count_;
+    block_bytes_ = other.block_bytes_;
+    texts_ = std::move(other.texts_);
+    return *this;
+}
 
 std::size_t Rows::next_capacity(std::size_t rows) const {
     const std::size_t largest = std::max<std::size_t>(largest_block / layout_->width(), 1);
