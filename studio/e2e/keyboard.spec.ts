@@ -17,8 +17,11 @@ test("a query is written, run and looked at without a mouse", async ({ page }) =
   await expect(studio.button("run.run")).toBeFocused();
 
   const tree = page.getByRole("tree");
-  await tree.getByRole("treeitem", { selected: true }).focus();
-  await expect(studio.step("Join tracks")).toHaveAttribute("aria-selected", "true");
+  // Which step is the slowest, and so the selected one, depends on the machine.
+  const selected = tree.getByRole("treeitem", { selected: true });
+  await expect(selected).toHaveCount(1);
+  await selected.focus();
+  await expect(selected).toBeFocused();
   await page.keyboard.press("Home");
   await expect(studio.step("Top 8")).toBeFocused();
   await page.keyboard.press("ArrowRight");
