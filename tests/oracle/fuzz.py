@@ -4,6 +4,7 @@
 The number of a query and the seed make the same query again: `check(SEED, NUMBER)` in its file.
 """
 
+import subprocess
 import sys
 import time
 from collections import Counter
@@ -24,6 +25,13 @@ PARTS = {
 WORKERS = 6
 
 
+def try_one(check, seed: int, number: int) -> tuple[str, str]:
+    try:
+        return check(seed, number)
+    except subprocess.TimeoutExpired as error:
+        return "no answer in time", str(error)
+
+
 def main() -> int:
     seconds, seed = float(sys.argv[1]), int(sys.argv[2])
     failed = False
@@ -35,7 +43,7 @@ def main() -> int:
                 if time.monotonic() - begin > seconds * share:
                     break
                 for number, (kind, text) in enumerate(
-                    pool.map(partial(check, seed), range(first, first + 60)), first
+                    pool.map(partial(try_one, check, seed), range(first, first + 60)), first
                 ):
                     counts[kind] += 1
                     if kind not in good:
