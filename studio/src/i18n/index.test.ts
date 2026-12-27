@@ -61,6 +61,14 @@ test("numbers and dates are written the way the language does it", () => {
   ]);
 });
 
+test("numbers that nobody can read are short", () => {
+  const { count, time, factor, bytes, milliseconds } = createTexts("en");
+  expect([count(1e300), time(1e300), factor(1e300)]).toEqual(["1E300", "1E300\u00a0ms", "1E300×"]);
+  expect(count(123_456_789_012_345)).toBe("123,456,789,012,345");
+  expect(createTexts("tr").count(2.54e24)).toBe("2,5E24");
+  for (const write of [count, time, factor, bytes, milliseconds]) expect(write(Number.MAX_VALUE).length).toBeLessThan(12);
+});
+
 test("a stored language wins over the one of the browser", () => {
   expect(initialLanguage("en", "tr-TR")).toBe("en");
   expect(initialLanguage(null, "tr-TR")).toBe("tr");
