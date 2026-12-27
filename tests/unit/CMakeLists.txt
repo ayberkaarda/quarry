@@ -17,6 +17,7 @@ add_executable(unit_tests
   optimiser_test.cpp
   parallel_test.cpp
   parser_test.cpp
+  partitions_test.cpp
   plan_test.cpp
   random_values.cpp
   rows_test.cpp

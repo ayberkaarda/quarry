@@ -4,6 +4,7 @@
 #include "engine/exec/kernels.hpp"
 #include "engine/exec/partitions.hpp"
 #include "engine/exec/sorting.hpp"
+#include "engine/exec/spill_rows.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -21,7 +22,7 @@ constexpr std::size_t run_rows = 65'536;
 /// The rows that one worker merges at once.
 constexpr std::size_t merge_rows = 65'536;
 /// With a limit, room is made for so many rows at once.
-constexpr std::size_t careful_rows = 256;
+constexpr std::size_t careful_rows = PassingMemory::rows;
 /// Nobody merges more runs from files at once, because each of them reads somewhere else.
 constexpr std::size_t most_readers = 256;
 
@@ -156,8 +157,7 @@ bool SortOrder::before_behind_prefix(const std::byte* a, const std::byte* b) con
 
 class SortStage::SortSink : public Sink {
   public:
-    SortSink(SortStage& stage, Worker& worker)
-        : stage_(stage), worker_(worker), claim_(stage.memory_), space_(stage.memory_, stage.writer_bytes()) {
+    SortSink(SortStage& stage, Worker& worker) : stage_(stage), worker_(worker), claim_(stage.memory_) {
         if (stage.memory_.is_limited())
             enough_bytes_ = stage.memory_.promise() / (2 * stage.execution_.threads());
         if (stage.most_ && *stage.most_ <= run_rows / 4)
@@ -175,18 +175,18 @@ class SortStage::SortSink : public Sink {
         const std::size_t most = stage_.memory_.is_limited() ? careful_rows : run_rows / 4;
         for (std::size_t begin = 0; begin < selection.count(); begin += most) {
             const std::size_t part = std::min(most, selection.count() - begin);
-            QUARRY_CHECK(add_in_parts(part, stage_.memory_, stage_.order_.layout().width(),
-                                      [&](std::size_t from, std::size_t count) {
-                                          return add(chunk, selection.part(begin + from, count),
-                                                     std::span<const std::uint64_t>(places).subspan(
-                                                         begin + from, count));
-                                      }));
+            QUARRY_CHECK(add(chunk, selection.part(begin, part),
+                             std::span<const std::uint64_t>(places).subspan(begin, part)));
         }
         return {};
     }
     Result<void> finish() override { return seal(); }
 
   private:
+    [[nodiscard]] auto less() const {
+        return [&order = stage_.order_](const Entry& a, const Entry& b) { return order.before(a, b); };
+    }
+
     /// Only the rows that could be among the best ones.
     void leave_out(const DataChunk& chunk, SelectionVector& selection, std::vector<std::uint64_t>& places) {
         const std::uint64_t bound = stage_.bound_.load(std::memory_order_relaxed);
@@ -210,42 +210,65 @@ class SortStage::SortSink : public Sink {
         selection = SelectionVector::of(std::move(kept));
     }
 
-    Result<bool> add(const DataChunk& chunk, const SelectionVector& selection,
+    Result<void> add(const DataChunk& chunk, const SelectionVector& selection,
                      std::span<const std::uint64_t> places) {
-        const RowLayout& layout = stage_.order_.layout();
-        std::size_t text_bytes = 0;
-        if (stage_.memory_.is_limited() && !layout.texts().empty()) {
-            std::vector<std::size_t> sizes(selection.count());
+        std::vector<std::size_t> sizes;
+        if (stage_.memory_.is_limited() && !stage_.order_.layout().texts().empty()) {
+            sizes.resize(selection.count());
             for (const Vector& column : chunk.columns)
                 add_text_sizes(column, selection, sizes);
-            text_bytes = std::reduce(sizes.begin(), sizes.end());
         }
-        QUARRY_TRY_CONST(room, make_room(selection.count(), text_bytes));
-        if (!room)
-            return false;
+        QUARRY_TRY_CONST(room, make_room(selection.count(), std::reduce(sizes.begin(), sizes.end())));
+        if (room) {
+            fill(*rows_, entries_, chunk, selection, places);
+            return {};
+        }
+        return PassingMemory::for_each_part(
+            selection.count(), sizes, [&](std::size_t begin, std::size_t count) {
+                return write(chunk, selection.part(begin, count), places.subspan(begin, count));
+            });
+    }
+
+    void fill(Rows& into, std::vector<Entry>& entries, const DataChunk& chunk,
+              const SelectionVector& selection, std::span<const std::uint64_t> places) const {
+        const RowLayout& layout = stage_.order_.layout();
         std::vector<std::byte*> rows(selection.count());
         for (std::size_t index = 0; index < rows.size(); ++index) {
-            rows[index] = rows_->add();
+            rows[index] = into.add();
             set(rows[index], stage_.order_.place_offset(), places[index]);
         }
         stage_.order_.write_keys(chunk, selection, rows);
         for (std::size_t column = 0; column < layout.fields().size(); ++column) {
             scatter(layout.field(column), chunk.columns[column], selection, rows,
-                    [&](std::size_t /*index*/) -> TextArena& { return rows_->texts(); });
+                    [&](std::size_t /*index*/) -> TextArena& { return into.texts(); });
         }
         for (std::byte* const row : rows)
-            entries_.push_back(SortOrder::entry(row));
-        return true;
+            entries.push_back(SortOrder::entry(row));
+    }
+
+    /// Rows without room are a run of their own in a file.
+    Result<void> write(const DataChunk& chunk, const SelectionVector& selection,
+                       std::span<const std::uint64_t> places) {
+        QUARRY_CHECK(worker_.check());
+        PassingMemory memory(stage_.memory_.name());
+        Run run;
+        run.rows = std::make_shared<Rows>(stage_.order_.layout(), memory.memory());
+        fill(*run.rows, run.entries, chunk, selection, places);
+        std::ranges::sort(run.entries, less());
+        run.count = run.entries.size();
+        QUARRY_CHECK(stage_.write(run));
+        stage_.add(std::move(run));
+        return {};
     }
 
     [[nodiscard]] bool try_room(std::size_t count, std::size_t text_bytes) {
         if (rows_ == nullptr)
             rows_ = std::make_shared<Rows>(stage_.order_.layout(), stage_.memory_);
         const std::size_t needed = entries_.size() + count;
-        if (needed > entries_.capacity()) {
+        if (needed > entries_.capacity() || claim_.bytes() == 0) {
             const std::size_t capacity = std::max(needed, std::min(entries_.capacity() * 2, run_rows));
             const std::uint64_t before = claim_.bytes();
-            if (!claim_.grow(std::uint64_t{capacity} * sizeof(Entry)))
+            if (!claim_.grow(sorting_cost<Entry>(capacity)))
                 return false;
             entries_.reserve(capacity);
             claim_.shrink(before);
@@ -259,7 +282,7 @@ class SortStage::SortSink : public Sink {
         if (entries_.size() + count > run_rows || (rows_ != nullptr && rows_->bytes() > enough_bytes_))
             QUARRY_CHECK(seal());
         while (!try_room(count, text_bytes)) {
-            QUARRY_TRY_CONST(more, stage_.spill_one(space_.memory()));
+            QUARRY_TRY_CONST(more, stage_.spill_one());
             if (more)
                 continue;
             if (entries_.empty())
@@ -267,10 +290,6 @@ class SortStage::SortSink : public Sink {
             QUARRY_CHECK(seal());
         }
         return true;
-    }
-
-    [[nodiscard]] auto less() const {
-        return [&order = stage_.order_](const Entry& a, const Entry& b) { return order.before(a, b); };
     }
 
     /// Forgets the rows that are not among the best ones of this worker.
@@ -307,6 +326,7 @@ class SortStage::SortSink : public Sink {
         QUARRY_CHECK(sort_checked(entries_, less(), [this] { return worker_.check(); }));
         const std::size_t count = entries_.size();
         rows_->settle();
+        claim_.shrink(claim_.bytes() - std::uint64_t{entries_.capacity()} * sizeof(Entry));
         stage_.add({.rows = std::exchange(rows_, nullptr),
                     .entries = std::exchange(entries_, {}),
                     .claim = std::exchange(claim_, MemoryClaim(stage_.memory_)),
@@ -321,7 +341,6 @@ class SortStage::SortSink : public Sink {
     std::shared_ptr<Rows> rows_;
     std::vector<Entry> entries_;
     MemoryClaim claim_; // for the entries
-    Workspace space_;   // to write runs to a file
     std::uint64_t enough_bytes_ = UINT64_MAX;
     std::size_t best_ = 0; // how many rows are needed, or 0 for all
     std::vector<std::uint64_t> keys_;
@@ -380,13 +399,16 @@ class SortStage::MemorySource : public Source {
         for (const Run& run : stage.runs_)
             rows += run.count;
         const std::size_t ranges = std::max<std::size_t>(rows / merge_rows, 1);
-        // Some rows of all runs, at the same distance from each other.
+        // Some rows at the same distance from each other, counted through all runs. So there are some,
+        // however small each run is.
         std::vector<Entry> samples;
         static constexpr std::size_t samples_of_range = 32;
         const std::size_t distance = std::max<std::size_t>(rows / (ranges * samples_of_range), 1);
+        std::size_t next = distance / 2;
         for (const Run& run : stage.runs_) {
-            for (std::size_t index = distance / 2; index < run.count && ranges > 1; index += distance)
-                samples.push_back(run.entries[index]);
+            for (; next < run.count && ranges > 1; next += distance)
+                samples.push_back(run.entries[next]);
+            next -= std::min(next, run.count);
         }
         const auto less = [&](const Entry& a, const Entry& b) { return stage.order_.before(a, b); };
         QUARRY_CHECK(sort_checked(samples, less, [&] { return work.check(); }));
@@ -520,8 +542,6 @@ class SortStage::RunReader {
     Entry entry_{};
 };
 
-std::uint64_t SortStage::writer_bytes() const { return 2 * block_bytes_; }
-
 std::uint64_t SortStage::largest_block(std::span<const Run> runs) {
     std::uint64_t largest = 1;
     for (const Run& run : runs) {
@@ -622,10 +642,8 @@ SortStage::SortStage(Execution& execution, std::string_view name, std::vector<So
                      std::optional<std::size_t> step, std::size_t hidden, const OperatorMemory* other)
     : execution_(execution), order_(std::move(columns), types), hidden_(hidden), most_(most), step_(step),
       memory_(execution.budget(), name, other),
-      block_bytes_(memory_.is_limited() ? std::clamp<std::uint64_t>(
-                                              memory_.promise() / (8 * execution.threads()), 1'024, 262'144)
-                                        : 0),
-      files_(execution) {}
+      block_bytes_(std::clamp<std::uint64_t>(memory_.promise() / 16, 1'024, 262'144)), files_(execution),
+      collecting_(execution, *this) {}
 
 SortStage::~SortStage() {
     execution_.free_parts(memory_.used(), runs_.size(), [this](std::size_t run) { runs_[run] = Run(); });
@@ -638,10 +656,11 @@ Result<SinkPtr> SortStage::open(Worker& worker) { return std::make_unique<SortSi
 void SortStage::add(Run run) {
     const std::scoped_lock lock(mutex_);
     ++all_runs_;
+    spilled_runs_ += run.rows == nullptr ? 1 : 0;
     runs_.push_back(std::move(run));
 }
 
-Result<bool> SortStage::spill_one(OperatorMemory& space) {
+Result<bool> SortStage::spill_one() {
     Run run;
     {
         std::unique_lock lock(mutex_);
@@ -658,7 +677,7 @@ Result<bool> SortStage::spill_one(OperatorMemory& space) {
         runs_.erase(found);
         ++writing_;
     }
-    auto done = guarded([&] { return write(run, space); });
+    auto done = guarded([&] { return write(run); });
     const std::scoped_lock lock(mutex_);
     --writing_;
     written_.notify_all();
@@ -668,24 +687,45 @@ Result<bool> SortStage::spill_one(OperatorMemory& space) {
     return true;
 }
 
-/// Collects sorted rows in a block, and writes it when it is large enough.
+namespace {
+
+/// Goes through the rows of a run.
+struct EntryCursor {
+    std::span<const SortOrder::Entry> entries;
+
+    [[nodiscard]] bool at_end() const { return entries.empty(); }
+    [[nodiscard]] const std::byte* row() const { return entries.front().row; }
+    void next() { entries = entries.subspan(1); }
+};
+
+} // namespace
+
+/// Collects sorted rows in a block, and writes it when it is large enough. A row that does not fit in
+/// is written from where it is.
 class SortStage::RunWriter {
   public:
     RunWriter(const SortStage& stage, storage::SpillFile& file, OperatorMemory& space,
               std::vector<Rows::Spilled>& into)
         : stage_(stage), file_(file), space_(space), into_(into) {}
 
-    Result<void> add(const std::byte* row) {
-        const std::size_t text_bytes = stage_.order_.layout().text_bytes(row);
+    Result<void> add(std::byte* row) {
+        const RowLayout& layout = stage_.order_.layout();
+        const std::size_t text_bytes = layout.text_bytes(row);
         if (rows_ && rows_->bytes() >= stage_.block_bytes_)
             QUARRY_CHECK(write());
         if (!rows_)
-            rows_.emplace(stage_.order_.layout(), space_);
+            rows_.emplace(layout, space_);
         if (!rows_->reserve(1, text_bytes)) {
             QUARRY_CHECK(write());
-            rows_.emplace(stage_.order_.layout(), space_);
-            if (!rows_->reserve(1, text_bytes))
-                return space_.too_small(stage_.order_.layout().width() + text_bytes);
+            rows_.emplace(layout, space_);
+            if (!rows_->reserve(1, text_bytes)) {
+                const Entry entry = SortOrder::entry(row);
+                EntryCursor cursor{{&entry, 1}};
+                QUARRY_TRY_CONST(
+                    block, spill_rows(layout, file_, cursor, UINT64_MAX, stage_.execution_.options().cancel));
+                into_.push_back(block);
+                return {};
+            }
         }
         rows_->add_copy(row);
         return {};
@@ -694,8 +734,9 @@ class SortStage::RunWriter {
         if (stage_.execution_.options().cancel.should_stop())
             return cancelled();
         if (rows_ && rows_->count() > 0) {
-            QUARRY_TRY(block, std::move(*rows_).write(file_));
-            into_.push_back(std::move(block));
+            QUARRY_TRY(blocks,
+                       std::move(*rows_).write(file_, UINT64_MAX, stage_.execution_.options().cancel));
+            std::ranges::move(blocks, std::back_inserter(into_));
         }
         rows_.reset();
         return {};
@@ -709,18 +750,22 @@ class SortStage::RunWriter {
     std::optional<Rows> rows_;
 };
 
-Result<void> SortStage::write(Run& run, OperatorMemory& space) {
+Result<void> SortStage::write(Run& run) {
     QUARRY_TRY_CONST(file, files_.take());
     auto done = guarded([&]() -> Result<void> {
-        RunWriter writer(*this, *file, space, run.spilled);
-        for (const Entry& entry : run.entries)
-            QUARRY_CHECK(writer.add(entry.row));
-        return writer.write();
+        EntryCursor cursor{run.entries};
+        while (!cursor.at_end()) {
+            QUARRY_TRY_CONST(
+                block, spill_rows(order_.layout(), *file, cursor, block_bytes_, execution_.options().cancel));
+            run.spilled.push_back(block);
+        }
+        return {};
     });
     files_.give_back(file);
     QUARRY_CHECK(std::move(done));
     run.rows.reset();
-    run.claim.free(std::exchange(run.entries, {}));
+    auto entries = std::exchange(run.entries, {});
+    run.claim.free(std::move(entries));
     return {};
 }
 
@@ -728,33 +773,33 @@ Result<void> SortStage::write(Run& run, OperatorMemory& space) {
 Result<void> SortStage::merge_files() {
     while (true) {
         const std::uint64_t largest = largest_block(runs_);
-        // One more than the file source needs, for the block that is written.
-        const std::uint64_t fit = memory_.available() / largest;
-        if (runs_.size() <= std::min<std::uint64_t>(fit, most_readers))
+        const std::uint64_t least = std::min<std::uint64_t>(runs_.size(), 2) * largest;
+        QUARRY_TRY_CONST(room, execution_.make_room(memory_, least));
+        if (!room)
+            return memory_.too_small(least);
+        const std::uint64_t free = memory_.available();
+        if (runs_.size() <= std::min<std::uint64_t>(free / largest, most_readers))
             return {};
-        // Nothing is won by one run at a time.
-        const std::uint64_t blocks = memory_.available() / std::max(largest, writer_bytes());
-        if (blocks < 3)
-            return memory_.too_small(3 * std::max(largest, writer_bytes()));
-        const auto count =
-            static_cast<std::size_t>(std::min<std::uint64_t>({blocks - 1, runs_.size(), most_readers}));
-        Workspace writing(memory_, writer_bytes());
+        const std::uint64_t writer = std::min(writer_bytes(), free - least);
+        const auto count = static_cast<std::size_t>(
+            std::min<std::uint64_t>({(free - writer) / largest, runs_.size(), most_readers}));
         Workspace reading(memory_, count * largest);
+        Workspace writing(memory_, writer);
         std::ranges::sort(runs_, {}, &Run::count);
         Run merged;
         // No other worker runs now, and what is in the file already is not touched.
         QUARRY_TRY_CONST(file, files_.take());
         files_.give_back(file);
-        RunWriter writer(*this, *file, writing.memory(), merged.spilled);
+        RunWriter to(*this, *file, writing.memory(), merged.spilled);
         QUARRY_CHECK(merge(
             std::span<const Run>(runs_).first(count), reading.memory(),
-            [&](const std::byte* row) -> Result<bool> {
-                QUARRY_CHECK(writer.add(row));
+            [&](std::byte* row) -> Result<bool> {
+                QUARRY_CHECK(to.add(row));
                 ++merged.count;
                 return !most_ || merged.count < *most_;
             },
             []() -> Result<void> { return {}; }));
-        QUARRY_CHECK(writer.write());
+        QUARRY_CHECK(to.write());
         runs_.erase(runs_.begin(), runs_.begin() + static_cast<std::ptrdiff_t>(count));
         runs_.push_back(std::move(merged));
     }
@@ -772,19 +817,17 @@ DataChunk SortStage::chunk_of(std::span<const std::byte* const> rows) const {
 }
 
 Result<void> SortStage::finish(Stage& next) {
+    collecting_.end();
     if (spilled_runs_ == 0) {
         MemorySource source(*this);
         QUARRY_CHECK(source.cut());
         QUARRY_CHECK(execution_.run(source, next));
     } else {
         // The rest goes to the file too, so that all runs are read in the same way.
-        {
-            Workspace space(memory_, writer_bytes());
-            while (true) {
-                QUARRY_TRY_CONST(more, spill_one(space.memory()));
-                if (!more)
-                    break;
-            }
+        while (true) {
+            QUARRY_TRY_CONST(more, spill_one());
+            if (!more)
+                break;
         }
         QUARRY_CHECK(execution_.run_tasks(
             step_, 1, 1, [this](Worker& /*worker*/, std::uint64_t /*task*/) { return merge_files(); }));

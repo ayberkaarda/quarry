@@ -29,6 +29,8 @@ class SpillFile {
     virtual ~SpillFile() = default;
 
     [[nodiscard]] Result<Block> write(std::string_view bytes);
+    /// Makes a block longer, or an empty one. Nobody else may write to the file since it was begun.
+    [[nodiscard]] Result<void> append(Block& block, std::string_view bytes);
     /// Fails if the bytes are not the ones that were written. `into` has room for all of them.
     [[nodiscard]] Result<void> read(const Block& block, char* into) const;
     [[nodiscard]] std::uint64_t size() const { return size_.load(std::memory_order_relaxed); }

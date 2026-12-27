@@ -56,7 +56,8 @@ struct Runner {
                                      .workers = &database.workers(),
                                      .memory_limit = chosen.memory_limit,
                                      .spill_files = chosen.spill_files,
-                                     .cancel = cancel};
+                                     .cancel = cancel,
+                                     .worker_memory = chosen.worker_memory};
         QUARRY_CHECK(bind::place_columns(plan));
         if (trace == nullptr)
             return exec::execute(plan, options, stage);

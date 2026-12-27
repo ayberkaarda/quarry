@@ -11,6 +11,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -48,17 +49,17 @@ class MemoryBudget {
   public:
     /// Without a limit the memory is only counted. `operators` is how many of them will come.
     MemoryBudget(std::uint64_t limit, std::size_t operators, const GivenUp* given_up = nullptr)
-        : MemoryBudget(limit, operators, limit, given_up) {}
-    /// `whole` is the limit that messages name, if this one is only a part of it.
-    MemoryBudget(std::uint64_t limit, std::size_t operators, std::uint64_t whole, const GivenUp* given_up)
-        : given_up_(given_up), limit_(limit), whole_(whole),
-          promise_(limit / (2 * std::uint64_t{operators} + 1)), to_come_(operators),
-          promised_(promise_ * operators) {}
+        : MemoryBudget(limit, operators, 2 * std::uint64_t{operators} + 1, limit, given_up) {}
+    /// A part of the memory of an operator, all of which is promised to another one.
+    MemoryBudget(std::uint64_t bytes, const OperatorMemory& whole);
 
     [[nodiscard]] bool is_limited() const { return limit_ != 0; }
     [[nodiscard]] std::uint64_t limit() const { return whole_; }
     /// What every operator certainly gets.
     [[nodiscard]] std::uint64_t promise() const { return promise_; }
+    /// A limit with which no operator fails that has rows of up to `row` bytes with their texts, whatever
+    /// the number of threads. docs/internals/execution.md says why.
+    [[nodiscard]] std::uint64_t enough_for(std::uint64_t row) const { return shares_ * (65'536 + 4 * row); }
     /// What is in use now, by all operators.
     [[nodiscard]] std::uint64_t used() const {
         const std::scoped_lock lock(mutex_);
@@ -68,10 +69,16 @@ class MemoryBudget {
   private:
     friend class OperatorMemory;
 
+    MemoryBudget(std::uint64_t limit, std::size_t operators, std::uint64_t shares, std::uint64_t whole,
+                 const GivenUp* given_up)
+        : given_up_(given_up), limit_(limit), whole_(whole), promise_(limit / shares), shares_(shares),
+          to_come_(operators), promised_(promise_ * operators) {}
+
     const GivenUp* given_up_;
     std::uint64_t limit_;
     std::uint64_t whole_;
     std::uint64_t promise_;
+    std::uint64_t shares_;     // of the whole limit, one of which is promised to each operator
     mutable std::mutex mutex_; // for everything below and for all operators
     std::size_t to_come_;
     std::uint64_t used_ = 0;
@@ -95,13 +102,6 @@ class OperatorMemory {
     [[nodiscard]] std::uint64_t limit() const { return budget_.limit(); }
     /// What it certainly gets.
     [[nodiscard]] std::uint64_t promise() const { return promise_; }
-    /// How many workers have enough of that for themselves. With a very small limit few of them get
-    /// on, and many would only take the room from each other.
-    [[nodiscard]] std::size_t most_workers() const {
-        static constexpr std::uint64_t enough = std::uint64_t{4} * 1'024;
-        return is_limited() ? static_cast<std::size_t>(std::max<std::uint64_t>(promise_ / enough, 1))
-                            : SIZE_MAX;
-    }
     /// False if the limit does not allow it. Nobody waits for memory here.
     [[nodiscard]] bool take(std::uint64_t bytes);
     void give_back(std::uint64_t bytes);
@@ -115,10 +115,13 @@ class OperatorMemory {
     [[nodiscard]] std::uint64_t used() const;
     /// The most that the step had at once.
     [[nodiscard]] std::uint64_t peak() const;
+    [[nodiscard]] std::uint64_t enough_for(std::uint64_t row) const { return budget_.enough_for(row); }
     /// The error if even a file does not help.
     [[nodiscard]] std::unexpected<Error> too_small(std::uint64_t needed) const;
 
   private:
+    friend class MemoryBudget;
+
     struct Step {
         std::uint64_t used = 0;
         std::uint64_t peak = 0;
@@ -202,6 +205,38 @@ struct Claimed {
 
     T value;
     MemoryClaim claim;
+};
+
+/// Memory of one worker for the rows that go to a file at once, because there is no room for them. No
+/// budget knows of it. So whoever uses it takes at most `rows` rows with `bytes` bytes of texts, or one row,
+/// and writes them before the next ones.
+class PassingMemory {
+  public:
+    static constexpr std::size_t rows = 256;
+    static constexpr std::size_t bytes = std::size_t{64} * 1'024;
+
+    explicit PassingMemory(std::string_view name) : memory_(budget_, name) {}
+    [[nodiscard]] OperatorMemory& memory() { return memory_; }
+
+    /// Calls `function` with the first row and the number of rows of each part.
+    template <class Function>
+    [[nodiscard]] static Result<void>
+    for_each_part(std::size_t count, std::span<const std::size_t> text_bytes, Function&& function) {
+        for (std::size_t begin = 0, end = 0; begin < count; begin = end) {
+            std::size_t texts = 0;
+            do {
+                texts += text_bytes.empty() ? 0 : text_bytes[end];
+                ++end;
+            } while (end < count && end - begin < rows &&
+                     (text_bytes.empty() || texts + text_bytes[end] <= bytes));
+            QUARRY_CHECK(function(begin, end - begin));
+        }
+        return {};
+    }
+
+  private:
+    MemoryBudget budget_{0, 0};
+    OperatorMemory memory_;
 };
 
 /// A part of the memory of an operator for one worker, taken all at once. So workers that

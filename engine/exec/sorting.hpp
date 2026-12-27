@@ -4,15 +4,25 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <vector>
 
 namespace quarry::exec {
+
+/// More values than these need room for as many again while they are sorted.
+inline constexpr std::size_t sorted_in_place = 8'192;
+
+/// The memory for so many values that `sort_checked` will sort.
+template <class T>
+[[nodiscard]] constexpr std::uint64_t sorting_cost(std::size_t count) {
+    return std::uint64_t{count} * sizeof(T) * (count > sorted_in_place ? 2 : 1);
+}
 
 /// Sorts like std::sort, but asks `check` every few milliseconds whether it has to stop.
 template <class T, class Less, class Check>
 [[nodiscard]] Result<void> sort_checked(std::vector<T>& values, Less less, Check check) {
     // Rows with long texts that begin in the same way take about a microsecond each.
-    static constexpr std::size_t run = 8'192;
+    static constexpr std::size_t run = sorted_in_place;
     for (std::size_t begin = 0; begin < values.size(); begin += run) {
         QUARRY_CHECK(check());
         const auto first = values.begin() + static_cast<std::ptrdiff_t>(begin);

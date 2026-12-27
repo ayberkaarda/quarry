@@ -52,6 +52,7 @@ class GroupBy {
     RowLayout layout_;
     OperatorMemory memory_;
     Partitions partitions_;
+    Execution::Collecting collecting_;
     std::atomic<std::uint64_t> spilled_later_ = 0; // bytes, by partitions that were split again
     std::atomic<std::uint64_t> partitions_later_ = 0;
 };
@@ -59,8 +60,13 @@ class GroupBy {
 /// The groups that one worker puts together.
 class GroupBy::Table {
   public:
-    /// The rows go to `partitions` at the end. `memory` is for the table.
-    Table(const GroupBy& groups, Partitions& partitions, OperatorMemory& memory);
+    /// The rows go to `partitions` at the end. `memory` is for the table. `to_file`: they go to a file.
+    Table(const GroupBy& groups, Partitions& partitions, OperatorMemory& memory, bool to_file = false);
+    ~Table();
+    Table(const Table&) = delete;
+    Table(Table&&) = delete;
+    Table& operator=(const Table&) = delete;
+    Table& operator=(Table&&) = delete;
 
     /// Finds or adds the groups of the selected rows and gives their aggregators the inputs. Null
     /// stands for an aggregator that gets nothing now.
@@ -71,20 +77,32 @@ class GroupBy::Table {
     [[nodiscard]] Result<void> absorb(std::span<std::byte* const> rows);
     /// One group that has seen no row.
     [[nodiscard]] Result<void> add_empty();
-    [[nodiscard]] Result<void> finish() { return flush(); }
+    /// Hands over all groups, and keeps no memory.
+    [[nodiscard]] Result<void> finish();
 
   private:
+    struct Passing;
+    /// The table for rows without room. They are in a file after `flush`.
+    [[nodiscard]] Table& passing();
     [[nodiscard]] Result<bool> make_room(std::span<const std::uint64_t> hashes,
                                          std::span<const std::size_t> text_bytes);
+    /// False if there is no room.
     [[nodiscard]] Result<bool> update_part(const std::vector<Vector>& keys,
                                            const std::vector<const Vector*>& inputs,
-                                           const SelectionVector& selection);
+                                           const SelectionVector& selection,
+                                           std::span<const std::size_t> text_bytes);
     void find(const std::vector<Vector>& keys, const SelectionVector& selection,
               std::span<const std::uint64_t> hashes);
+    [[nodiscard]] Result<bool> absorb_part(std::span<std::byte* const> rows,
+                                           std::span<const std::uint64_t> hashes,
+                                           std::span<const std::size_t> text_bytes);
     [[nodiscard]] Result<void> flush();
 
     const GroupBy& groups_;
+    Partitions& partitions_;
     OperatorMemory& memory_;
+    bool to_file_;
+    std::unique_ptr<Passing> passing_; // when it is needed for the first time
     RowDirectory directory_;
     PartitionWriter writer_;
     std::size_t largest_;           // rows in the directory
@@ -109,7 +127,6 @@ class AggregateStage : public Stage {
 
     [[nodiscard]] Result<SinkPtr> open(Worker& worker) override;
     [[nodiscard]] std::optional<std::size_t> step() const override { return step_; }
-    [[nodiscard]] std::size_t most_workers() const override { return groups_.memory().most_workers(); }
     /// After the last row. Pushes the groups into the next stage.
     [[nodiscard]] Result<void> finish(Stage& next, bool ordered);
 

@@ -5,6 +5,11 @@
 
 namespace quarry::exec {
 
+MemoryBudget::MemoryBudget(std::uint64_t bytes, const OperatorMemory& whole)
+    : MemoryBudget(bytes, 1, 1, whole.limit(), whole.given_up()) {
+    shares_ = whole.budget_.shares_;
+}
+
 OperatorMemory::OperatorMemory(MemoryBudget& budget, std::string_view name, const OperatorMemory* other)
     : budget_(budget), name_(name), step_(other != nullptr ? other->step_ : std::make_shared<Step>()) {
     const std::scoped_lock lock(budget_.mutex_);
@@ -72,7 +77,8 @@ std::unexpected<Error> OperatorMemory::too_small(std::uint64_t needed) const {
     return fail(ErrorCode::memory,
                 std::format("{} needs {} at once, and only {} of the limit of {} are left for it", name_,
                             size_text(needed), size_text(available()), size_text(limit())),
-                "give the query more memory with --memory");
+                std::format("give the query more memory with --memory; for rows like these {} are enough",
+                            size_text(enough_for(needed))));
 }
 
 Workspace::Workspace(OperatorMemory& whole, std::uint64_t bytes) : whole_(whole), claim_(whole) {
@@ -81,7 +87,7 @@ Workspace::Workspace(OperatorMemory& whole, std::uint64_t bytes) : whole_(whole)
     // Somebody else could have taken some of it in the meantime.
     while (!claim_.grow(bytes))
         bytes = std::min(bytes / 2, whole.available());
-    budget_.emplace(std::max<std::uint64_t>(bytes, 1), 1, whole.limit(), whole.given_up());
+    budget_.emplace(std::max<std::uint64_t>(bytes, 1), whole);
     part_.emplace(*budget_, whole.name());
 }
 
@@ -100,13 +106,16 @@ void Workspace::release() {
 std::vector<std::unique_ptr<Workspace>> Workspace::for_workers(OperatorMemory& whole, std::uint64_t largest,
                                                                std::size_t most_workers) {
     const std::uint64_t all = whole.available();
-    largest = std::max<std::uint64_t>(largest, 1);
+    // A bit more, so that what they need besides the rows never decides how many workers can finish.
+    static constexpr std::uint64_t besides = 4'096;
+    largest += largest / 4 + besides;
     const std::uint64_t workers =
         whole.is_limited() ? std::clamp<std::uint64_t>(all / largest, 1, most_workers) : most_workers;
     std::vector<std::unique_ptr<Workspace>> spaces;
     spaces.reserve(static_cast<std::size_t>(workers));
     for (std::uint64_t index = 0; index < workers; ++index)
-        spaces.push_back(std::make_unique<Workspace>(whole, std::min(largest, all)));
+        spaces.push_back(
+            std::make_unique<Workspace>(whole, workers == 1 ? std::min(2 * largest, all) : largest));
     return spaces;
 }
 

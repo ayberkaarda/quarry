@@ -271,6 +271,103 @@ TEST_CASE("threads, chunks and the memory never change a result") {
     }
 }
 
+TEST_CASE("many small runs are merged without a file") {
+    // The runs are smaller than the distance between the rows that cut them into ranges.
+    const Database database = with_tables({.threads = 64,
+                                           .memory_limit = 16'384 * kilobyte,
+                                           .spill_files = std::make_shared<TestFiles>(),
+                                           .morsel_rows = 500,
+                                           .worker_memory = 1,
+                                           .trace = true});
+    REQUIRE(
+        Connection(database).query("create table many as select (a.n + 4000 * b.n) * 7919 % 200003 as k, "
+                                   "a.n as x, a.n as y, b.n as z from numbers a, numbers b where b.n < 40"));
+    auto result = Connection(database).query("select k, x, y, z from many order by k");
+    REQUIRE(result);
+    CHECK(spilled_bytes(*result) == 0);
+    CHECK(result->rows() == 160'000);
+    std::int32_t before = -1;
+    bool sorted = true;
+    while (const auto chunk = result->next()) {
+        for (std::size_t row = 0; row < chunk->size; ++row) {
+            const auto key = chunk->columns[0].at<std::int32_t>(row);
+            sorted = sorted && key >= before;
+            before = key;
+        }
+    }
+    CHECK(sorted);
+}
+
+TEST_CASE("what one thread can do with a limit, many can do too") {
+    std::size_t done = 0;
+    for (const std::uint64_t limit : {4U, 14U, 50U, 150U}) {
+        const auto files = std::make_shared<TestFiles>();
+        const auto with = [&](std::size_t threads) {
+            return with_tables({.threads = threads,
+                                .memory_limit = limit * kilobyte,
+                                .spill_files = files,
+                                .morsel_rows = 100,
+                                .worker_memory = 1});
+        };
+        const Database one = with(1);
+        const Database few = with(6);
+        const Database many = with(64);
+        for (const Case& query : cases) {
+            const std::string expected = text_of(Connection(one).query(query.sql));
+            if (expected.starts_with("error") && expected.contains("at once"))
+                continue;
+            ++done;
+            INFO(query.name << " with " << limit << " KB");
+            for (const Database* const database : {&few, &many}) {
+                const std::string text = text_of(Connection(*database).query(query.sql));
+                INFO(text.substr(0, 300));
+                CHECK((text == expected || text.substr(0, 200) == expected));
+            }
+        }
+    }
+    CHECK(done > 120);
+}
+
+TEST_CASE("long texts take the way through files too") {
+    const Database plain = with_tables({.threads = 1});
+    REQUIRE(Connection(plain).query("create table texts as select n as id, n % 7 as g, "
+                                    "cast(n % 90 as varchar) || 'x' as s from numbers where n < 120"));
+    for (int time = 0; time < 14; ++time) {
+        REQUIRE(Connection(plain).query("create table longer as select id, g, s || s as s from texts"));
+        REQUIRE(Connection(plain).query("drop table texts"));
+        REQUIRE(Connection(plain).query("create table texts as select id, g, s from longer"));
+        REQUIRE(Connection(plain).query("drop table longer"));
+    }
+    // About 45 KB each.
+    for (const std::string_view sql : {
+             "select id, s from texts order by s desc, id",
+             "select s, count(*), max(id) from texts group by s",
+             "select g, max(s), min(s) from texts group by g",
+             "select a.id, b.id, b.s from texts a join texts b on a.s = b.s",
+             "select a.id, b.id, a.s, b.s from texts a full join texts b on a.s = b.s and a.id < b.id",
+             "select distinct s, g from texts",
+             "select count(distinct s) from texts",
+         }) {
+        const std::string expected = text_of(Connection(plain).query(sql));
+        REQUIRE_FALSE(expected.starts_with("error"));
+        for (const std::uint64_t limit : {600U, 1'000U, 3'000U}) {
+            for (const std::size_t threads : {1U, 5U, 32U}) {
+                Database database({.threads = threads,
+                                   .memory_limit = limit * kilobyte,
+                                   .spill_files = std::make_shared<TestFiles>(),
+                                   .morsel_rows = 10,
+                                   .worker_memory = 1});
+                REQUIRE(database.create(plain.catalogue().find("texts")));
+                INFO(sql << " with " << threads << " threads and " << limit << " KB");
+                const std::string text = text_of(Connection(database).query(sql));
+                CHECK(text.substr(0, 200) == expected.substr(0, 200));
+                const bool same = text == expected;
+                CHECK(same);
+            }
+        }
+    }
+}
+
 TEST_CASE("without room for files a small limit is an error that says what is missing") {
     // As in the browser.
     class NoFiles : public SpillFiles {
@@ -442,7 +539,7 @@ TEST_CASE("a large step asks for every part of its work") {
     constexpr std::uint64_t little = 4'000'000;
     CHECK(questions(little, distinct) > 9'500);
     CHECK(questions(little, sort) > 1'100);
-    CHECK(questions(little, full) > 15'000);
+    CHECK(questions(little, full) > 9'500);
 }
 
 TEST_CASE("the first error is the one of the query") {

@@ -1,11 +1,10 @@
 #include "engine/exec/rows.hpp"
 
 #include "engine/exec/kernels.hpp"
+#include "engine/exec/spill_rows.hpp"
 
 #include <algorithm>
 #include <bit>
-#include <functional>
-#include <string>
 #include <type_traits>
 #include <utility>
 
@@ -16,13 +15,6 @@ namespace {
 /// Blocks grow up to this size, so that small partitions stay small.
 constexpr std::size_t largest_block = std::size_t{256} * 1'024;
 constexpr std::size_t first_rows = 4;
-
-/// What a string_view becomes in a file: the place in all texts together.
-struct StoredText {
-    std::size_t place;
-    std::size_t size;
-};
-static_assert(sizeof(StoredText) == sizeof(std::string_view));
 
 constexpr std::size_t round_up(std::size_t size, std::size_t to) { return (size + to - 1) / to * to; }
 
@@ -107,8 +99,7 @@ RowDirectory& RowDirectory::operator=(RowDirectory&& other) noexcept {
 }
 
 bool RowDirectory::reset(std::size_t rows) {
-    claim_.free(std::move(entries_));
-    entries_ = {};
+    claim_.free(std::exchange(entries_, std::vector<std::uint64_t>()));
     count_ = 0;
     if (!claim_.grow(cost_of(rows)))
         return false;
@@ -132,7 +123,7 @@ bool RowDirectory::grow(std::size_t rows) {
             slot = (slot + 1) & mask_;
         entries_[slot] = entry;
     }
-    old = {};
+    old = std::vector<std::uint64_t>(); // `= {}` would keep the memory
     claim_.shrink(before);
     return true;
 }
@@ -215,84 +206,46 @@ std::byte* Rows::add_copy(const std::byte* row) {
     return copy;
 }
 
-std::uint64_t Rows::Spilled::row_bytes() const {
-    std::uint64_t bytes = 0;
-    for (const storage::SpillFile::Block& block : rows)
-        bytes += block.size;
-    return bytes;
-}
+/// Goes through the rows of blocks.
+struct Rows::Cursor {
+    const std::vector<Block>* blocks;
+    std::size_t width;
+    std::size_t block = 0;
+    std::size_t index = 0;
 
-Result<Rows::Spilled> Rows::write(storage::SpillFile& file) && {
-    Spilled result;
-    result.file = &file;
-    result.count = count_;
-    const std::vector<TextArena::Block>& texts = texts_.blocks();
-    std::vector<std::uint64_t> begins;
-    begins.reserve(texts.size());
-    for (const TextArena::Block& block : texts) {
-        begins.push_back(result.text_bytes);
-        result.text_bytes += block.used;
-    }
-    if (!layout_->texts().empty()) {
-        // A pointer becomes the place in all blocks together. Texts mostly lie in the order of the rows.
-        std::size_t last = 0;
-        const auto is_in = [&](const char* text, std::size_t block) {
-            const char* const begin = texts[block].bytes.get();
-            return !std::less<>()(text, begin) && std::less<>()(text, begin + texts[block].used);
-        };
-        for_each([&](std::byte* row) {
-            for (const std::uint32_t offset : layout_->texts()) {
-                const auto text = get<std::string_view>(row, offset);
-                if (text.empty())
-                    continue;
-                for (std::size_t step = 0; step < texts.size() && !is_in(text.data(), last); ++step)
-                    last = last + 1 == texts.size() ? 0 : last + 1;
-                const auto within = static_cast<std::size_t>(text.data() - texts[last].bytes.get());
-                set(row, offset, StoredText{static_cast<std::size_t>(begins[last]) + within, text.size()});
-            }
-        });
-    }
-    // Small blocks are written together, because every write costs as much as thousands of bytes.
-    std::string waiting;
-    const auto write_waiting = [&](std::vector<storage::SpillFile::Block>& places) -> Result<void> {
-        if (waiting.empty())
-            return {};
-        QUARRY_TRY_CONST(place, file.write(waiting));
-        places.push_back(place);
-        waiting.clear();
-        return {};
-    };
-    const auto write = [&](std::string_view bytes,
-                           std::vector<storage::SpillFile::Block>& places) -> Result<void> {
-        static constexpr std::size_t enough = std::size_t{64} * 1'024;
-        if (waiting.size() + bytes.size() > enough)
-            QUARRY_CHECK(write_waiting(places));
-        if (bytes.size() < enough) {
-            waiting += bytes;
-            return {};
+    [[nodiscard]] bool at_end() {
+        while (block < blocks->size() && index == (*blocks)[block].count) {
+            ++block;
+            index = 0;
         }
-        QUARRY_TRY_CONST(place, file.write(bytes));
-        places.push_back(place);
-        return {};
-    };
-    for (Block& block : blocks_) {
-        QUARRY_CHECK(write({reinterpret_cast<const char*>(block.bytes()), block.count * layout_->width()},
-                           result.rows));
-        block.memory.reset();
+        return block == blocks->size();
     }
-    QUARRY_CHECK(write_waiting(result.rows));
-    for (const TextArena::Block& block : texts)
-        QUARRY_CHECK(write({block.bytes.get(), block.used}, result.texts));
-    QUARRY_CHECK(write_waiting(result.texts));
+    [[nodiscard]] const std::byte* row() {
+        static_cast<void>(at_end()); // goes to the next block that has rows
+        return (*blocks)[block].bytes() + index * width;
+    }
+    void next() { ++index; }
+};
+
+Result<std::vector<Rows::Spilled>> Rows::write(storage::SpillFile& file, std::uint64_t most,
+                                               const CancelToken& cancel) && {
+    std::vector<Spilled> result;
+    Cursor cursor{.blocks = &blocks_, .width = layout_->width()};
+    while (!cursor.at_end()) {
+        QUARRY_TRY_CONST(part, spill_rows(*layout_, file, cursor, most, cancel));
+        result.push_back(part);
+    }
+    free();
     blocks_.clear();
     texts_ = TextArena();
-    claim_.clear();
+    open_ = room_ = count_ = 0;
+    block_bytes_ = 0;
     return result;
 }
 
 std::uint64_t Rows::cost_of(const Spilled& spilled) {
-    return spilled.row_bytes() +
-           std::max<std::uint64_t>(spilled.text_bytes, spilled.text_bytes == 0 ? 0 : 256);
+    return spilled.rows.size +
+           (spilled.texts.size == 0 ? 0 : std::max<std::uint64_t>(spilled.texts.size, 256));
 }
 
 bool Rows::reserve_for(const Spilled& spilled) { return claim_.grow(cost_of(spilled)); }
@@ -301,22 +254,14 @@ Result<void> Rows::read(const Spilled& spilled) {
     const std::size_t width = layout_->width();
     add_block(spilled.count);
     Block& block = blocks_.back();
-    std::size_t at = 0;
-    for (const storage::SpillFile::Block& place : spilled.rows) {
-        QUARRY_CHECK(spilled.file->read(place, reinterpret_cast<char*>(block.bytes()) + at));
-        at += static_cast<std::size_t>(place.size);
-    }
+    QUARRY_CHECK(spilled.file->read(spilled.rows, reinterpret_cast<char*>(block.bytes())));
     block.count = spilled.count;
     count_ = spilled.count;
     room_ = 0;
-    if (spilled.text_bytes == 0)
+    if (spilled.texts.size == 0)
         return {};
-    char* const texts = texts_.allocate(static_cast<std::size_t>(spilled.text_bytes));
-    at = 0;
-    for (const storage::SpillFile::Block& place : spilled.texts) {
-        QUARRY_CHECK(spilled.file->read(place, texts + at));
-        at += static_cast<std::size_t>(place.size);
-    }
+    char* const texts = texts_.allocate(static_cast<std::size_t>(spilled.texts.size));
+    QUARRY_CHECK(spilled.file->read(spilled.texts, texts));
     std::byte* row = block.bytes();
     for (std::size_t index = 0; index < count_; ++index, row += width) {
         for (const std::uint32_t offset : layout_->texts()) {

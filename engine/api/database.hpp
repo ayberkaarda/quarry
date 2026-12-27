@@ -45,6 +45,9 @@ struct Options {
     std::shared_ptr<storage::SpillFiles> spill_files{};
     /// For tests: how many rows of a table in memory a worker takes at once. 0 is the usual number.
     std::size_t morsel_rows = 0;
+    /// For tests: with a limit, how much of the memory of an operator is worth a thread. 0 is the usual
+    /// number.
+    std::uint64_t worker_memory = 0;
     /// Measure the steps of every query, for QueryResult::steps().
     bool trace = false;
 };

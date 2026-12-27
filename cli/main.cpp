@@ -162,6 +162,8 @@ int run(int argc, char** argv) {
         ->check(CLI::ExistingDirectory);
     app.add_option("--morsel-rows", options.morsel_rows,
                    "Rows of a table in memory that a thread takes at once, for tests");
+    app.add_option("--worker-memory", options.worker_memory,
+                   "With --memory, bytes of a step that are worth another thread, for tests");
     std::map<std::string, bool opt::Rules::*> rules;
     std::string rule_names;
     for (const opt::RuleInfo& rule : opt::all_rules()) {

@@ -35,6 +35,9 @@ struct ExecuteOptions {
     /// Where rows go that have no room in memory. Without it that is an error.
     std::shared_ptr<storage::SpillFiles> spill_files{};
     CancelToken cancel{};
+    /// How much memory of a promise is worth a worker. 0 is the usual number. For tests, which want many
+    /// workers with little memory.
+    std::uint64_t worker_memory = 0;
     /// Measures the steps, if there is one. It is made for the same plan.
     Tracer* tracer = nullptr;
 };
@@ -143,7 +146,7 @@ class Stage {
     /// That a stage gives no more rows never says why. So whoever has rows left asks the
     /// stage that would get them. A stage that only passes rows on asks the next one.
     [[nodiscard]] virtual bool wants_more() const { return true; }
-    /// More workers than these have no memory.
+    /// More workers than these have nothing to do.
     [[nodiscard]] virtual std::size_t most_workers() const { return SIZE_MAX; }
     /// Before a pipeline begins, with the number of its first morsel.
     virtual void begin(std::uint64_t /*first_morsel*/) {}
@@ -233,6 +236,20 @@ class ColumnSource : public Source {
     std::size_t morsel_rows_;
 };
 
+/// A step that keeps rows and can move them to files.
+class SpillingStep {
+  public:
+    SpillingStep() = default;
+    SpillingStep(const SpillingStep&) = delete;
+    SpillingStep(SpillingStep&&) = delete;
+    SpillingStep& operator=(const SpillingStep&) = delete;
+    SpillingStep& operator=(SpillingStep&&) = delete;
+    virtual ~SpillingStep() = default;
+
+    /// Moves some rows. False if there are none in memory.
+    [[nodiscard]] virtual Result<bool> spill_one() = 0;
+};
+
 /// One query while it runs.
 class Execution {
   public:
@@ -266,6 +283,25 @@ class Execution {
     /// For rows without room in memory. The error says why there is none.
     [[nodiscard]] Result<std::unique_ptr<storage::SpillFile>> create_spill_file() const;
 
+    /// Between two pipelines, when no other worker runs: the steps that still collect rows move them to files
+    /// until `memory` can have so many bytes. False if that is not enough.
+    [[nodiscard]] Result<bool> make_room(const OperatorMemory& memory, std::uint64_t bytes);
+    /// A step that collects rows, from the beginning until `end`.
+    class Collecting {
+      public:
+        Collecting(Execution& execution, SpillingStep& step);
+        ~Collecting() { end(); }
+        Collecting(const Collecting&) = delete;
+        Collecting(Collecting&&) = delete;
+        Collecting& operator=(const Collecting&) = delete;
+        Collecting& operator=(Collecting&&) = delete;
+        void end();
+
+      private:
+        Execution& execution_;
+        SpillingStep* step_;
+    };
+
   private:
     class Run;
     using Open = std::function<Result<std::unique_ptr<MorselWork>>(Worker&)>;
@@ -276,6 +312,7 @@ class Execution {
     const ExecuteOptions& options_;
     GivenUp given_up_;
     MemoryBudget budget_;
+    std::vector<SpillingStep*> collecting_;
     std::size_t threads_ = 1;
     std::uint64_t next_morsel_ = 0;
 };

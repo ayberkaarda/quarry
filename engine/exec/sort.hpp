@@ -61,7 +61,7 @@ class SortOrder {
     RowLayout layout_;
 };
 
-class SortStage : public Stage {
+class SortStage : public Stage, public SpillingStep {
   public:
     /// `most` is how many rows somebody needs, if not all. `hidden` columns at the end are only for the
     /// order.
@@ -72,9 +72,10 @@ class SortStage : public Stage {
 
     [[nodiscard]] Result<SinkPtr> open(Worker& worker) override;
     [[nodiscard]] std::optional<std::size_t> step() const override { return step_; }
-    [[nodiscard]] std::size_t most_workers() const override { return memory_.most_workers(); }
     /// After the last row. Pushes the rows in their order into the next stage.
     [[nodiscard]] Result<void> finish(Stage& next);
+    /// Writes one run to a file. False if none is in memory.
+    [[nodiscard]] Result<bool> spill_one() override;
 
   private:
     using Entry = SortOrder::Entry;
@@ -94,10 +95,9 @@ class SortStage : public Stage {
     };
 
     void add(Run run);
-    /// Writes one run to the file. False if none is in memory. `space` has `writer_bytes`.
-    [[nodiscard]] Result<bool> spill_one(OperatorMemory& space);
-    [[nodiscard]] Result<void> write(Run& run, OperatorMemory& space);
-    [[nodiscard]] std::uint64_t writer_bytes() const;
+    [[nodiscard]] Result<void> write(Run& run);
+    /// What a writer of a merged run would like to have.
+    [[nodiscard]] std::uint64_t writer_bytes() const { return 2 * block_bytes_; }
     [[nodiscard]] static std::uint64_t largest_block(std::span<const Run> runs);
     [[nodiscard]] Result<void> merge_files();
     template <class Each, class Flush>
@@ -122,6 +122,7 @@ class SortStage : public Stage {
     SpillPool files_;
     std::size_t all_runs_ = 0;
     std::size_t spilled_runs_ = 0;
+    Execution::Collecting collecting_;
 };
 
 } // namespace quarry::exec

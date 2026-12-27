@@ -117,17 +117,16 @@ class Rows {
     }
 
     /// Moves everything to a file. The memory is free afterwards.
+    /// It says where they are. There can be very many of these, and no budget knows of them.
     struct Spilled {
         storage::SpillFile* file = nullptr;
-        std::vector<storage::SpillFile::Block> rows;
-        std::vector<storage::SpillFile::Block> texts;
         std::size_t count = 0;
-        std::uint64_t text_bytes = 0;
-
-        /// Without the texts.
-        [[nodiscard]] std::uint64_t row_bytes() const;
+        storage::SpillFile::Block rows;
+        storage::SpillFile::Block texts;
     };
-    [[nodiscard]] Result<Spilled> write(storage::SpillFile& file) &&;
+    /// Each part has about `most` bytes, or one row if that is larger. So reading one needs little memory.
+    [[nodiscard]] Result<std::vector<Spilled>> write(storage::SpillFile& file, std::uint64_t most,
+                                                     const CancelToken& cancel) &&;
     /// What `read` will take.
     [[nodiscard]] static std::uint64_t cost_of(const Spilled& spilled);
     /// Reads them again. There has to be room in this one, which is empty: see `reserve_for`.
@@ -142,6 +141,8 @@ class Rows {
 
         [[nodiscard]] std::byte* bytes() const { return reinterpret_cast<std::byte*>(memory.get()); }
     };
+
+    struct Cursor;
 
     [[nodiscard]] std::size_t next_capacity(std::size_t rows) const;
     void add_block(std::size_t rows);

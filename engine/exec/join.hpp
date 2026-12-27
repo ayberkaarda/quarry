@@ -43,6 +43,7 @@ struct JoinShape {
     bool keeps_left;          // also without a partner
     bool stops_early = false; // the first partner is enough
     bool ordered;             // the rows of the result have an order that somebody sees
+    bool right_ordered;       // the partners of a left row are looked at in the order of the right side
     std::size_t left_width;   // columns of the left side
     std::size_t right_width;
     std::vector<Type> left_types;
@@ -89,7 +90,9 @@ class HashJoin {
     /// For the rows of the right side.
     [[nodiscard]] Stage& right();
     /// Whether they need an order.
-    [[nodiscard]] bool right_is_ordered() const { return shape_.ordered && shape_.gives_pairs; }
+    [[nodiscard]] bool right_is_ordered() const { return shape_.right_ordered; }
+    /// The same for a plan. Without pairs the order only decides which error comes first.
+    [[nodiscard]] static bool orders_right(const bind::Join& node, bool ordered);
     /// After the last right row. Gives the stage for the left side.
     [[nodiscard]] Result<Stage*> left(Stage& next);
     /// After the last left row: what is in files, and the right rows without a partner.
@@ -122,6 +125,7 @@ class HashJoin {
     JoinShape shape_;
     OperatorMemory memory_;
     Partitions right_;
+    Execution::Collecting collecting_; // the right rows
     std::unique_ptr<RightStage> right_stage_;
 
     std::atomic<bool> any_right_ = false; // also rows with a null in their key

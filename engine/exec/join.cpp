@@ -19,7 +19,7 @@ namespace {
 using bind::JoinKind;
 
 /// With a limit, room is made for so many rows at once.
-constexpr std::size_t careful_rows = 256;
+constexpr std::size_t careful_rows = PassingMemory::rows;
 /// So many bits of the hash can choose partitions. After that all hashes in a partition are the same.
 constexpr unsigned most_bits = 56;
 constexpr unsigned bits_of_split = 4;
@@ -71,8 +71,9 @@ std::atomic_ref<std::uint8_t> used(std::byte* row) {
 JoinShape::JoinShape(const bind::Plan& plan, bool ordered)
     : node(std::get<bind::Join>(plan.node)), keys(node.keys), gives_pairs(exec::gives_pairs(node.kind)),
       keeps_left(gives_pairs && node.kind != JoinKind::inner), ordered(ordered),
-      left_width(plan.inputs[0]->columns.size()), right_width(plan.inputs[1]->columns.size()),
-      left_types(types_of(plan.inputs[0]->columns)), output_types(types_of(plan.columns)) {
+      right_ordered(HashJoin::orders_right(node, ordered)), left_width(plan.inputs[0]->columns.size()),
+      right_width(plan.inputs[1]->columns.size()), left_types(types_of(plan.inputs[0]->columns)),
+      output_types(types_of(plan.columns)) {
     if (auto key = key_of_member(plan)) {
         keys = {std::move(*key)};
         member_is_key = true;
@@ -139,11 +140,17 @@ JoinShape::JoinShape(const bind::Plan& plan, bool ordered)
         look(*member);
     stops_early = !gives_pairs && !fails;
 
-    const std::size_t header = ordered && gives_pairs        ? right_place_offset + 8
+    const std::size_t header = right_ordered                 ? right_place_offset + 8
                                : node.kind == JoinKind::full ? used_offset + 8
                                                              : same_offset + 8;
     right_rows = RowLayout(header, right_fields);
     left_rows = RowLayout(ordered ? left_place_offset + 8 : left_place_offset, left_fields);
+}
+
+bool HashJoin::orders_right(const bind::Join& node, bool ordered) {
+    return exec::gives_pairs(node.kind) ? ordered
+                                        : std::ranges::any_of(node.conditions, opt::can_fail) ||
+                                              (node.member && opt::can_fail(*node.member));
 }
 
 // ---- tables
@@ -151,7 +158,7 @@ JoinShape::JoinShape(const bind::Plan& plan, bool ordered)
 std::uint64_t HashJoin::table_cost(std::size_t rows) const {
     if (rows == 0)
         return 0;
-    return RowDirectory::cost_of(rows) + (right_is_ordered() ? std::uint64_t{rows} * sizeof(std::byte*) : 0);
+    return RowDirectory::cost_of(rows) + (right_is_ordered() ? sorting_cost<std::byte*>(rows) : 0);
 }
 
 bool HashJoin::insert(JoinPart& part, std::span<std::byte* const> rows, bool stop) const {
@@ -211,8 +218,8 @@ Result<void> HashJoin::make_table(JoinPart& part, OperatorMemory& memory, const 
         return {};
     // The last row of a key comes in front of the others, so the first one has to be added last.
     Claimed<std::vector<std::byte*>> places(memory);
-    if (!places.claim.grow(std::uint64_t{count} * sizeof(std::byte*)))
-        return memory.too_small(std::uint64_t{count} * sizeof(std::byte*));
+    if (!places.claim.grow(sorting_cost<std::byte*>(count)))
+        return memory.too_small(sorting_cost<std::byte*>(count));
     std::vector<std::byte*>& sorted = places.value;
     sorted.reserve(count);
     for (const Rows& rows : part.rows)
@@ -288,13 +295,9 @@ class HashJoin::RightSink : public Sink {
             join_.memory_.is_limited() ? careful_rows : std::max<std::size_t>(rows.count(), 1);
         for (std::size_t begin = 0; begin < rows.count(); begin += most) {
             const std::size_t part = std::min(most, rows.count() - begin);
-            QUARRY_CHECK(add_in_parts(
-                part, join_.memory_, shape.right_rows.width(), [&](std::size_t from, std::size_t count) {
-                    const auto own =
-                        places.empty() ? std::span<const std::uint64_t>()
-                                       : std::span<const std::uint64_t>(places).subspan(begin + from, count);
-                    return add(chunk, keys, rows.part(begin + from, count), own);
-                }));
+            QUARRY_CHECK(add(chunk, keys, rows.part(begin, part),
+                             places.empty() ? std::span<const std::uint64_t>()
+                                            : std::span<const std::uint64_t>(places).subspan(begin, part)));
         }
         return {};
     }
@@ -309,7 +312,7 @@ class HashJoin::RightSink : public Sink {
         join_.error_morsel_.store(worker_.morsel(), std::memory_order_relaxed);
     }
 
-    Result<bool> add(const DataChunk& chunk, const std::vector<Vector>& keys,
+    Result<void> add(const DataChunk& chunk, const std::vector<Vector>& keys,
                      const SelectionVector& selection, std::span<const std::uint64_t> places) {
         const JoinShape& shape = join_.shape_;
         const RowLayout& layout = shape.right_rows;
@@ -329,28 +332,27 @@ class HashJoin::RightSink : public Sink {
                 add_text_sizes(vector, selection, text_bytes);
             });
         }
-        if (join_.memory_.is_limited()) {
-            QUARRY_TRY_CONST(room, writer_.reserve(hashes, text_bytes));
-            if (!room)
-                return false;
-        }
-        rows_.resize(selection.count());
-        for (std::size_t index = 0; index < rows_.size(); ++index)
-            rows_[index] = writer_.add(hashes[index]);
-        for (std::size_t index = 0; index < places.size(); ++index)
-            set(rows_[index], JoinShape::right_place_offset, places[index]);
-        each_column([&](const Vector& vector, const RowLayout::Field& field) {
-            scatter(field, vector, selection, rows_,
-                    [&](std::size_t index) -> TextArena& { return writer_.texts(hashes[index]); });
-        });
-        QUARRY_CHECK(writer_.hand_over_large());
-        return true;
+        return writer_.add(
+            hashes, text_bytes, [&](PartitionWriter& writer, std::size_t begin, std::size_t count) {
+                rows_.resize(count);
+                for (std::size_t index = 0; index < count; ++index) {
+                    rows_[index] = writer.add(hashes[begin + index]);
+                    if (!places.empty())
+                        set(rows_[index], JoinShape::right_place_offset, places[begin + index]);
+                }
+                const SelectionVector some = selection.part(begin, count);
+                each_column([&](const Vector& vector, const RowLayout::Field& field) {
+                    scatter(field, vector, some, rows_, [&](std::size_t index) -> TextArena& {
+                        return writer.texts(hashes[begin + index]);
+                    });
+                });
+            });
     }
 
     HashJoin& join_;
     const Worker& worker_;
     RowPlaces places_;
-    PartitionWriter writer_;
+    SafeWriter writer_;
     std::vector<std::byte*> rows_;
 };
 
@@ -360,7 +362,6 @@ class HashJoin::RightStage : public Stage {
     [[nodiscard]] Result<SinkPtr> open(Worker& worker) override {
         return std::make_unique<RightSink>(join_, worker);
     }
-    [[nodiscard]] std::size_t most_workers() const override { return join_.memory_.most_workers(); }
     [[nodiscard]] std::optional<std::size_t> step() const override { return join_.step_; }
 
   private:
@@ -734,7 +735,7 @@ class HashJoin::LeftSink : public Sink {
 
   private:
     /// Writes the rows whose partners are in the file to another one.
-    Result<void> put_away(PartitionWriter& writer, DataChunk& chunk, const std::vector<Vector>& keys,
+    Result<void> put_away(SafeWriter& writer, DataChunk& chunk, const std::vector<Vector>& keys,
                           std::vector<std::uint64_t>& hashes, std::vector<std::uint64_t>& places) {
         std::vector<std::uint32_t> here;
         std::vector<std::uint32_t> away;
@@ -763,45 +764,38 @@ class HashJoin::LeftSink : public Sink {
         places.resize(places.empty() ? 0 : here.size());
         chunk.selection = SelectionVector::of(std::move(here));
         const SelectionVector rows = SelectionVector::of(std::move(away));
-        const RowLayout& layout = join_.shape_.left_rows;
         for (std::size_t begin = 0; begin < rows.count(); begin += careful_rows) {
             const std::size_t part = std::min(careful_rows, rows.count() - begin);
             QUARRY_CHECK(worker_.check());
-            QUARRY_CHECK(add_in_parts(
-                part, join_.left_->memory(), layout.width(), [&](std::size_t from, std::size_t count) {
-                    const std::size_t first = begin + from;
-                    return write(writer, chunk, rows.part(first, count),
-                                 std::span<const std::uint64_t>(away_hashes).subspan(first, count),
-                                 away_places.empty()
-                                     ? std::span<const std::uint64_t>()
-                                     : std::span<const std::uint64_t>(away_places).subspan(first, count));
-                }));
+            QUARRY_CHECK(write(writer, chunk, rows.part(begin, part),
+                               std::span<const std::uint64_t>(away_hashes).subspan(begin, part),
+                               away_places.empty()
+                                   ? std::span<const std::uint64_t>()
+                                   : std::span<const std::uint64_t>(away_places).subspan(begin, part)));
         }
         return {};
     }
 
-    Result<bool> write(PartitionWriter& writer, const DataChunk& chunk, const SelectionVector& selection,
+    Result<void> write(SafeWriter& to, const DataChunk& chunk, const SelectionVector& selection,
                        std::span<const std::uint64_t> hashes, std::span<const std::uint64_t> places) {
         const JoinShape& shape = join_.shape_;
         const RowLayout& layout = shape.left_rows;
         std::vector<std::size_t> text_bytes(layout.texts().empty() ? 0 : selection.count());
         for (std::size_t field = 0; field < shape.left_columns.size() && !text_bytes.empty(); ++field)
             add_text_sizes(chunk.columns[shape.left_columns[field]], selection, text_bytes);
-        QUARRY_TRY_CONST(room, writer.reserve(hashes, text_bytes));
-        if (!room)
-            return false;
-        std::vector<std::byte*> rows(selection.count());
-        for (std::size_t index = 0; index < rows.size(); ++index) {
-            rows[index] = writer.add(hashes[index]);
-            if (!places.empty())
-                set(rows[index], JoinShape::left_place_offset, places[index]);
-        }
-        for (std::size_t field = 0; field < shape.left_columns.size(); ++field) {
-            scatter(layout.field(field), chunk.columns[shape.left_columns[field]], selection, rows,
-                    [&](std::size_t index) -> TextArena& { return writer.texts(hashes[index]); });
-        }
-        QUARRY_CHECK(writer.hand_over_large());
-        return true;
+        return to.add(hashes, text_bytes, [&](PartitionWriter& writer, std::size_t begin, std::size_t count) {
+            std::vector<std::byte*> rows(count);
+            for (std::size_t index = 0; index < count; ++index) {
+                rows[index] = writer.add(hashes[begin + index]);
+                if (!places.empty())
+                    set(rows[index], JoinShape::left_place_offset, places[begin + index]);
+            }
+            const SelectionVector some = selection.part(begin, count);
+            for (std::size_t field = 0; field < shape.left_columns.size(); ++field) {
+                scatter(layout.field(field), chunk.columns[shape.left_columns[field]], some, rows,
+                        [&](std::size_t index) -> TextArena& { return writer.texts(hashes[begin + index]); });
+            }
+        });
     }
 
     HashJoin& join_;
@@ -809,7 +803,7 @@ class HashJoin::LeftSink : public Sink {
     SinkPtr next_;
     Prober prober_;
     RowPlaces places_;
-    std::optional<PartitionWriter> writer_;
+    std::optional<SafeWriter> writer_;
 };
 
 class HashJoin::LeftStage : public PassingStage {
@@ -818,9 +812,6 @@ class HashJoin::LeftStage : public PassingStage {
     [[nodiscard]] Result<SinkPtr> open(Worker& worker) override {
         QUARRY_TRY(sink, next().open(worker));
         return std::make_unique<LeftSink>(join_, worker, std::move(sink));
-    }
-    [[nodiscard]] std::size_t most_workers() const override {
-        return std::min(join_.memory_.most_workers(), next().most_workers());
     }
     [[nodiscard]] std::optional<std::size_t> step() const override { return join_.step_; }
 
@@ -895,7 +886,10 @@ class HashJoin::UnusedSource : public Source {
 /// Joins each partition of the right side that is in a file with the left rows that belong to it.
 class HashJoin::SpilledSource : public Source {
   public:
-    explicit SpilledSource(HashJoin& join) : join_(join) {
+    explicit SpilledSource(HashJoin& join) : join_(join) {}
+
+    [[nodiscard]] Result<void> prepare() {
+        HashJoin& join = join_;
         std::uint64_t rows = 0;
         std::uint64_t largest = 0;
         for (std::size_t index = 0; index < join.parts_.size(); ++index) {
@@ -905,10 +899,12 @@ class HashJoin::SpilledSource : public Source {
             const Partition& right = join.right_.all()[index];
             const Partition& left = join.left_->all()[index];
             rows += right.count() + left.count();
-            largest =
-                std::max(largest, right.spilled_cost() + join.table_cost(right.count()) + largest_part(left));
+            largest = std::max(largest, right.spilled_cost() + join.table_cost(right.count()) +
+                                            left.largest_spilled());
         }
+        QUARRY_CHECK(join.execution_.make_room(join.memory_, largest));
         spaces_ = Workspace::for_workers(join.memory_, largest, join.execution_.workers_for(rows));
+        return {};
     }
 
     [[nodiscard]] std::uint64_t morsels() const override { return partitions_.size(); }
@@ -918,13 +914,6 @@ class HashJoin::SpilledSource : public Source {
 
   private:
     using Partition = Partitions::Partition;
-
-    [[nodiscard]] static std::uint64_t largest_part(const Partition& partition) {
-        std::uint64_t largest = 0;
-        for (const Rows::Spilled& part : partition.spilled)
-            largest = std::max(largest, Rows::cost_of(part));
-        return largest;
-    }
 
     class Work;
 
@@ -954,7 +943,7 @@ class HashJoin::SpilledSource::Work : public MorselWork {
             return {};
         QUARRY_CHECK(worker_.check());
         const std::uint64_t needed =
-            right.spilled_cost() + join_.table_cost(right.count()) + largest_part(left);
+            right.spilled_cost() + join_.table_cost(right.count()) + left.largest_spilled();
         const bool can_split =
             may_split && !join_.shape_.keys.empty() && bits.used + bits.count + bits_of_split <= most_bits;
         if (needed <= space_.memory().available() || !can_split)
@@ -984,7 +973,7 @@ class HashJoin::SpilledSource::Work : public MorselWork {
     Result<void> move(const Partition& from, Partitions& to) {
         for (std::size_t index = 0; index < to.bits().partitions(); ++index)
             to.keep_on_disk(index);
-        PartitionWriter writer(to);
+        SafeWriter writer(to);
         const RowLayout& layout = to.layout();
         for (const Rows::Spilled& part : from.spilled) {
             Rows rows(layout, space_.memory());
@@ -994,17 +983,16 @@ class HashJoin::SpilledSource::Work : public MorselWork {
                     return space_.memory().too_small(Rows::cost_of(part));
             }
             QUARRY_CHECK(rows.read(part));
-            QUARRY_CHECK(for_each_batch(rows, worker_, [&](std::span<std::byte* const> some) {
-                return add_in_parts(some.size(), space_.memory(), layout.width(),
-                                    [&](std::size_t begin, std::size_t count) {
-                                        return copy(some.subspan(begin, count), layout, writer);
-                                    });
+            QUARRY_CHECK(for_each_batch(rows, worker_, [&](std::span<std::byte* const> some) -> Result<void> {
+                for (std::size_t begin = 0; begin < some.size(); begin += careful_rows)
+                    QUARRY_CHECK(copy(some.subspan(begin, std::min(careful_rows, some.size() - begin)),
+                                      layout, writer));
+                return {};
             }));
         }
         return writer.hand_over_all();
     }
-    static Result<bool> copy(std::span<std::byte* const> rows, const RowLayout& layout,
-                             PartitionWriter& writer) {
+    static Result<void> copy(std::span<std::byte* const> rows, const RowLayout& layout, SafeWriter& to) {
         std::vector<std::uint64_t> hashes(rows.size());
         std::vector<std::size_t> text_bytes(layout.texts().empty() ? 0 : rows.size());
         for (std::size_t index = 0; index < rows.size(); ++index) {
@@ -1012,20 +1000,17 @@ class HashJoin::SpilledSource::Work : public MorselWork {
             if (!text_bytes.empty())
                 text_bytes[index] = layout.text_bytes(rows[index]);
         }
-        QUARRY_TRY_CONST(room, writer.reserve(hashes, text_bytes));
-        if (!room)
-            return false;
-        for (const std::byte* const row : rows)
-            writer.add_copy(row);
-        QUARRY_CHECK(writer.hand_over_large());
-        return true;
+        return to.add(hashes, text_bytes, [&](PartitionWriter& writer, std::size_t begin, std::size_t count) {
+            for (const std::byte* const row : rows.subspan(begin, count))
+                writer.add_copy(row);
+        });
     }
 
     /// As many right rows as have room, joined with all left rows, then the next ones. For all
     /// but an inner join it has to be kept which left rows have a partner.
     Result<void> join_pieces(const Partition& right, const Partition& left) {
         const std::uint64_t needed =
-            right.spilled_cost() + join_.table_cost(right.count()) + largest_part(left);
+            right.spilled_cost() + join_.table_cost(right.count()) + left.largest_spilled();
         const bool several = needed > space_.memory().available();
         std::vector<Answer> answers;
         MemoryClaim claim(space_.memory());
@@ -1040,7 +1025,7 @@ class HashJoin::SpilledSource::Work : public MorselWork {
             const std::uint64_t free = space_.memory().available();
             std::vector<std::unique_ptr<JoinPart>> parts;
             JoinPart& part = *parts.emplace_back(std::make_unique<JoinPart>(space_.memory()));
-            std::uint64_t bytes = largest_part(left);
+            std::uint64_t bytes = left.largest_spilled();
             std::size_t rows = 0;
             for (; next < right.spilled.size(); ++next) {
                 const Rows::Spilled& spilled = right.spilled[next];
@@ -1131,7 +1116,8 @@ HashJoin::HashJoin(Execution& execution, const bind::Plan& plan, std::optional<s
     : execution_(execution), step_(step), shape_(plan, ordered), memory_(execution.budget(), "JOIN"),
       right_(execution, memory_, shape_.right_rows,
              {0, shape_.keys.empty() ? 0 : PartitionBits::usual(memory_)}, execution.threads()),
-      right_stage_(std::make_unique<RightStage>(*this)), unused_claim_(memory_) {}
+      collecting_(execution, right_), right_stage_(std::make_unique<RightStage>(*this)),
+      unused_claim_(memory_) {}
 
 HashJoin::~HashJoin() {
     execution_.free_parts(memory_.used(), parts_.size(), [this](std::size_t part) { parts_[part].reset(); });
@@ -1143,15 +1129,17 @@ Stage& HashJoin::right() { return *right_stage_; }
 Result<void> HashJoin::make_room() {
     if (!memory_.is_limited())
         return {};
+    collecting_.end();
+    std::vector<Partitions::Partition>& all = right_.all();
     while (true) {
         std::uint64_t needed = 0;
-        std::uint64_t rows = 0;
+        std::size_t rows = 0;
         bool any_spilled = false;
-        for (const Partitions::Partition& partition : right_.all()) {
+        for (const Partitions::Partition& partition : all) {
             any_spilled = any_spilled || partition.on_disk;
             if (partition.on_disk)
                 continue;
-            needed += table_cost(partition.count());
+            needed += table_cost(partition.count()) + partition.spilled_cost();
             rows += partition.count();
         }
         // The left rows that go to a file need blocks to be collected in.
@@ -1159,16 +1147,28 @@ Result<void> HashJoin::make_room() {
             needed += memory_.promise() / 2;
         const bool sorts_unused = shape_.node.kind == JoinKind::full && shape_.ordered;
         if (sorts_unused)
-            needed += rows * sizeof(std::byte*);
+            needed += sorting_cost<std::byte*>(rows);
         if (needed <= memory_.available()) {
-            if (sorts_unused && !unused_claim_.grow(rows * sizeof(std::byte*)))
+            if (sorts_unused && !unused_claim_.grow(sorting_cost<std::byte*>(rows)))
                 return memory_.too_small(needed);
-            return {};
+            break;
         }
         QUARRY_TRY_CONST(more, right_.spill_one());
-        if (!more)
+        if (more)
+            continue;
+        // Some have only rows that had no room when they came.
+        const auto partly = std::ranges::find_if(all, [](const Partitions::Partition& partition) {
+            return !partition.on_disk && !partition.spilled.empty();
+        });
+        if (partly == all.end())
             return memory_.too_small(needed);
+        right_.keep_on_disk(static_cast<std::size_t>(partly - all.begin()));
     }
+    for (std::size_t index = 0; index < all.size(); ++index) {
+        if (!all[index].on_disk && !all[index].spilled.empty())
+            QUARRY_CHECK(right_.read_back(index));
+    }
+    return {};
 }
 
 Result<Stage*> HashJoin::left(Stage& next) {
@@ -1192,7 +1192,8 @@ Result<Stage*> HashJoin::left(Stage& next) {
             return own == nullptr ? Result<void>() : make_table(*own, memory_, worker);
         }));
     if (spilled_) {
-        left_space_.emplace(memory_, memory_.promise() / 2);
+        // Half of what is left, because larger parts of partitions are less work.
+        left_space_.emplace(memory_, std::max(memory_.promise(), memory_.available()) / 2);
         left_ = std::make_unique<Partitions>(execution_, left_space_->memory(), shape_.left_rows,
                                              right_.bits(), execution_.threads());
         for (std::size_t index = 0; index < parts_.size(); ++index) {
@@ -1233,6 +1234,7 @@ Result<void> HashJoin::finish() {
         unused_claim_.clear();
         left_space_->release();
         SpilledSource source(*this);
+        QUARRY_CHECK(source.prepare());
         QUARRY_CHECK(execution_.run(source, target()));
     }
     if (execution_.tracer() != nullptr && step_) {

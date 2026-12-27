@@ -31,6 +31,12 @@ std::uint64_t Partitions::Partition::spilled_cost() const {
         bytes += Rows::cost_of(part);
     return bytes;
 }
+std::uint64_t Partitions::Partition::largest_spilled() const {
+    std::uint64_t largest = 0;
+    for (const Rows::Spilled& part : spilled)
+        largest = std::max(largest, Rows::cost_of(part));
+    return largest;
+}
 std::size_t Partitions::Partition::count() const {
     std::size_t count = 0;
     for (const Rows& part : rows)
@@ -42,7 +48,8 @@ std::size_t Partitions::Partition::count() const {
 
 Partitions::Partitions(const Execution& execution, OperatorMemory& memory, const RowLayout& layout,
                        PartitionBits bits, std::size_t writers)
-    : execution_(execution), memory_(memory), layout_(layout), bits_(bits), writers_(writers),
+    : execution_(execution), memory_(memory), layout_(layout), bits_(bits),
+      unit_(std::clamp<std::uint64_t>(memory.promise() / 32, 1'024, 262'144)), writers_(writers),
       partitions_(bits.partitions()), files_(execution) {}
 
 Partitions::~Partitions() {
@@ -60,10 +67,8 @@ Result<void> Partitions::write(std::unique_lock<std::mutex>& lock, std::size_t p
     Result<void> problem = guarded([&]() -> Result<void> {
         done.reserve(rows.size());
         for (Rows& part : rows) {
-            if (execution_.options().cancel.should_stop())
-                return cancelled();
-            QUARRY_TRY(written, std::move(part).write(*to));
-            done.push_back(std::move(written));
+            QUARRY_TRY(written, std::move(part).write(*to, unit_, execution_.options().cancel));
+            std::ranges::move(written, std::back_inserter(done));
         }
         return {};
     });
@@ -78,15 +83,16 @@ Result<void> Partitions::write(std::unique_lock<std::mutex>& lock, std::size_t p
     return {};
 }
 
-Result<void> Partitions::add(std::size_t partition, Rows rows) {
+Result<void> Partitions::add(std::size_t partition, Rows rows, bool to_file) {
     if (rows.count() == 0)
         return {};
     std::unique_lock lock(mutex_);
     Partition& into = partitions_[partition];
     std::vector<Rows> one;
-    std::vector<Rows>& list = into.on_disk ? one : into.rows;
+    to_file = to_file || into.on_disk;
+    std::vector<Rows>& list = to_file ? one : into.rows;
     list.push_back(std::move(rows));
-    if (into.on_disk)
+    if (to_file)
         return write(lock, partition, std::move(one));
     return compact_ ? compact(lock, into) : Result<void>();
 }
@@ -100,9 +106,12 @@ Result<void> Partitions::compact(std::unique_lock<std::mutex>& lock, Partition& 
         return {};
     partition.is_compacted_now = true;
     std::vector<Rows> rows = std::exchange(partition.rows, {});
+    ++writing_;
     lock.unlock();
     Result<void> done = guarded([&] { return compact_(rows); });
     lock.lock();
+    --writing_;
+    written_.notify_all();
     partition.is_compacted_now = false;
     QUARRY_CHECK(std::move(done));
     // Next time when there are twice as many, so that the work for a row stays small.
@@ -141,23 +150,38 @@ Result<bool> Partitions::spill_one() {
     return true;
 }
 
+Result<void> Partitions::read_back(std::size_t partition) {
+    Partition& mine = partitions_[partition];
+    for (const Rows::Spilled& part : mine.spilled) {
+        if (execution_.options().cancel.should_stop())
+            return cancelled();
+        Rows& rows = mine.rows.emplace_back(layout_, memory_);
+        if (!rows.reserve_for(part))
+            return memory_.too_small(Rows::cost_of(part));
+        QUARRY_CHECK(rows.read(part));
+    }
+    mine.spilled.clear();
+    return {};
+}
+
 std::uint64_t Partitions::spilled_partitions() const {
     const std::scoped_lock lock(mutex_);
-    return static_cast<std::uint64_t>(std::ranges::count_if(partitions_, &Partition::on_disk));
+    return static_cast<std::uint64_t>(std::ranges::count_if(
+        partitions_, [](const Partition& partition) { return !partition.spilled.empty(); }));
 }
 
 // ---- writer
 
-PartitionWriter::PartitionWriter(Partitions& partitions)
-    : partitions_(partitions), large_(UINT64_MAX), rows_of_(partitions.bits().partitions()),
+PartitionWriter::PartitionWriter(Partitions& partitions, OperatorMemory& memory)
+    : partitions_(partitions), memory_(memory), large_(UINT64_MAX), rows_of_(partitions.bits().partitions()),
       texts_of_(partitions.bits().partitions()) {
     open_.reserve(partitions.bits().partitions());
     for (std::size_t index = 0; index < partitions.bits().partitions(); ++index)
-        open_.emplace_back(partitions.layout(), partitions.memory());
-    if (partitions.memory().is_limited()) {
+        open_.emplace_back(partitions.layout(), memory);
+    if (memory.is_limited()) {
         // What all workers keep for themselves is not more than half of what is promised.
         const std::uint64_t parts = 2 * partitions.writers() * open_.size();
-        large_ = std::clamp<std::uint64_t>(partitions.memory().promise() / parts, 512, 1'048'576);
+        large_ = std::clamp<std::uint64_t>(memory.promise() / parts, 512, 1'048'576);
     }
 }
 
@@ -168,7 +192,7 @@ bool PartitionWriter::try_reserve(std::span<const std::uint64_t> hashes,
     for (const std::uint64_t hash : hashes)
         ++rows_of_[bits.of(hash)];
     // Without a limit, texts are counted when they are there.
-    const bool with_texts = partitions_.memory().is_limited() && !text_bytes.empty();
+    const bool with_texts = memory_.is_limited() && !text_bytes.empty();
     if (with_texts) {
         std::ranges::fill(texts_of_, 0);
         for (std::size_t index = 0; index < hashes.size(); ++index)
@@ -202,16 +226,16 @@ Result<void> PartitionWriter::hand_over_large() {
     for (std::size_t index = 0; index < open_.size(); ++index) {
         if (open_[index].bytes() < large_)
             continue;
-        QUARRY_CHECK(partitions_.add(
-            index, std::exchange(open_[index], Rows(partitions_.layout(), partitions_.memory()))));
+        QUARRY_CHECK(
+            partitions_.add(index, std::exchange(open_[index], Rows(partitions_.layout(), memory_))));
     }
     return {};
 }
 
-Result<void> PartitionWriter::hand_over_all() {
+Result<void> PartitionWriter::hand_over_all(bool to_file) {
     for (std::size_t index = 0; index < open_.size(); ++index) {
-        QUARRY_CHECK(partitions_.add(
-            index, std::exchange(open_[index], Rows(partitions_.layout(), partitions_.memory()))));
+        QUARRY_CHECK(partitions_.add(index, std::exchange(open_[index], Rows(partitions_.layout(), memory_)),
+                                     to_file));
     }
     return {};
 }

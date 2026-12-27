@@ -110,15 +110,24 @@ TEST_CASE("rows keep values and nulls, in memory and in a file") {
     };
     check(rows);
 
+    // In parts of a small size.
     MemoryFile file;
-    const auto spilled = std::move(rows).write(file);
+    static constexpr std::uint64_t most = 4'000;
+    const auto spilled = std::move(rows).write(file, most, CancelToken());
     REQUIRE(spilled);
     CHECK(budget.used() == 0);
-    Rows back(layout, memory);
-    REQUIRE(back.reserve_for(*spilled));
-    REQUIRE(back.read(*spilled));
-    CHECK(budget.used() == back.bytes());
-    check(back);
+    CHECK(spilled->size() > 5);
+    Rows together(layout, memory);
+    for (const Rows::Spilled& part : *spilled) {
+        CHECK((Rows::cost_of(part) <= most || part.count == 1));
+        Rows back(layout, memory);
+        REQUIRE(back.reserve_for(part));
+        REQUIRE(back.read(part));
+        CHECK(budget.used() == together.bytes() + back.bytes());
+        back.for_each([&](const std::byte* row) { together.add_copy(row); });
+        together.settle();
+    }
+    check(together);
 }
 
 TEST_CASE("a missing row gives a null") {

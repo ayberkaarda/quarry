@@ -38,7 +38,8 @@ set(numbers "create table t as select 1 as x union all select 2 union all select
 add_test(NAME cli_threads COMMAND quarry --format csv --threads 3 --morsel-rows 1 --memory 100KB
                                   -c "${numbers} select x, count(*) as n from t group by x order by x")
 set_tests_properties(cli_threads PROPERTIES PASS_REGULAR_EXPRESSION "x,n\n1,1\n2,1\n3,1\n$")
-add_test(NAME cli_little_memory COMMAND quarry --memory 100B -c "${numbers} select x from t order by x")
+add_test(NAME cli_little_memory COMMAND quarry --memory 100B
+                                        -c "${numbers} select x, 'a text of some length' || x as s from t order by s")
 set_tests_properties(cli_little_memory PROPERTIES PASS_REGULAR_EXPRESSION "ORDER BY needs [0-9,]+ bytes")
 add_test(NAME cli_no_threads COMMAND quarry --threads 0 -c "select 1")
 set_tests_properties(cli_no_threads PROPERTIES WILL_FAIL ON)

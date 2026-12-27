@@ -34,8 +34,10 @@ struct PartitionBits {
 };
 
 /// Rows in partitions, in memory or in a file. All workers add to them. When there is no more
-/// memory, the largest partition goes to a file, and so do all rows that come to it later.
-class Partitions {
+/// memory, the largest partition goes to a file, and so do all rows that come to it later. Rows for
+/// which there is no room even then go to a file alone, so a partition can have some there and others
+/// in memory.
+class Partitions : public SpillingStep {
   public:
     struct Partition {
         std::vector<Rows> rows;             // in memory
@@ -46,14 +48,15 @@ class Partitions {
 
         [[nodiscard]] std::uint64_t bytes() const;        // in memory
         [[nodiscard]] std::uint64_t spilled_cost() const; // what the others need to come back
-        [[nodiscard]] std::size_t count() const;          // all rows
+        [[nodiscard]] std::uint64_t largest_spilled() const;
+        [[nodiscard]] std::size_t count() const; // all rows
         [[nodiscard]] bool empty() const { return count() == 0; }
     };
 
     /// So many workers write to it at the same time.
     Partitions(const Execution& execution, OperatorMemory& memory, const RowLayout& layout,
                PartitionBits bits, std::size_t writers);
-    ~Partitions();
+    ~Partitions() override;
     Partitions(const Partitions&) = delete;
     Partitions(Partitions&&) = delete;
     Partitions& operator=(const Partitions&) = delete;
@@ -72,10 +75,12 @@ class Partitions {
         compact_from_ = from;
     }
 
-    /// Adds rows of one partition. If it is on disk, they are written now.
-    [[nodiscard]] Result<void> add(std::size_t partition, Rows rows);
+    /// Adds rows of one partition. If it is on disk, or if `to_file` says so, they are written now.
+    [[nodiscard]] Result<void> add(std::size_t partition, Rows rows, bool to_file = false);
     /// Writes the largest partition in memory to a file. False if none is in memory.
-    [[nodiscard]] Result<bool> spill_one();
+    [[nodiscard]] Result<bool> spill_one() override;
+    /// After the last row: reads the rows of a partition that are in a file, for which there is room.
+    [[nodiscard]] Result<void> read_back(std::size_t partition);
     /// Before the first row: all rows of this partition go to the file.
     void keep_on_disk(std::size_t partition) { partitions_[partition].on_disk = true; }
 
@@ -95,13 +100,14 @@ class Partitions {
     OperatorMemory& memory_;
     const RowLayout& layout_;
     PartitionBits bits_;
+    std::uint64_t unit_; // bytes of a part in a file
     std::size_t writers_;
     Compact compact_;
     std::uint64_t compact_from_ = 0; // bytes
     mutable std::mutex mutex_;       // for everything below
     std::condition_variable written_;
     bool spilling_ = false;   // somebody writes a partition to make room
-    std::size_t writing_ = 0; // workers that write to the file now
+    std::size_t writing_ = 0; // workers that write to the file now, or make a partition smaller
     std::vector<Partition> partitions_;
     SpillPool files_;
 };
@@ -110,7 +116,9 @@ class Partitions {
 /// hands them over when they are enough or when memory is short.
 class PartitionWriter {
   public:
-    explicit PartitionWriter(Partitions& partitions);
+    explicit PartitionWriter(Partitions& partitions) : PartitionWriter(partitions, partitions.memory()) {}
+    /// With other memory than the one of the partitions.
+    PartitionWriter(Partitions& partitions, OperatorMemory& memory);
 
     /// Makes room for rows with these hashes and as many bytes of texts. Moves other rows to
     /// files if it has to. False if even that does not help.
@@ -131,17 +139,58 @@ class PartitionWriter {
     [[nodiscard]] TextArena& texts(std::uint64_t hash) { return open_[partitions_.bits().of(hash)].texts(); }
     /// Hands over partitions that have become large. Only for rows to which nobody points.
     [[nodiscard]] Result<void> hand_over_large();
-    [[nodiscard]] Result<void> hand_over_all();
+    [[nodiscard]] Result<void> hand_over_all(bool to_file = false);
     /// Everything in this writer.
     [[nodiscard]] std::uint64_t bytes() const;
 
   private:
     Partitions& partitions_;
+    OperatorMemory& memory_;
     std::vector<Rows> open_;
     std::uint64_t large_; // bytes
     // Kept from one call to the next, to need no memory for each chunk.
     std::vector<std::size_t> rows_of_;
     std::vector<std::size_t> texts_of_;
+};
+
+/// A writer for which there is always room. What does not fit in the budget goes to a file at once.
+class SafeWriter {
+  public:
+    explicit SafeWriter(Partitions& partitions) : partitions_(partitions), writer_(partitions) {}
+
+    /// Adds rows with these hashes and as many bytes of texts. `fill(writer, begin, count)` has to add some
+    /// of them to the writer that it gets.
+    template <class Fill>
+    [[nodiscard]] Result<void> add(std::span<const std::uint64_t> hashes,
+                                   std::span<const std::size_t> text_bytes, Fill&& fill) {
+        if (partitions_.memory().is_limited()) {
+            QUARRY_TRY_CONST(room, writer_.reserve(hashes, text_bytes));
+            if (!room) {
+                if (!passing_)
+                    passing_ = std::make_unique<Passing>(partitions_);
+                return PassingMemory::for_each_part(
+                    hashes.size(), text_bytes, [&](std::size_t begin, std::size_t count) -> Result<void> {
+                        fill(passing_->writer, begin, count);
+                        return passing_->writer.hand_over_all(true);
+                    });
+            }
+        }
+        fill(writer_, std::size_t{0}, hashes.size());
+        return writer_.hand_over_large();
+    }
+    [[nodiscard]] Result<void> hand_over_all() { return writer_.hand_over_all(); }
+
+  private:
+    struct Passing {
+        explicit Passing(Partitions& partitions)
+            : memory(partitions.memory().name()), writer(partitions, memory.memory()) {}
+        PassingMemory memory;
+        PartitionWriter writer;
+    };
+
+    Partitions& partitions_;
+    PartitionWriter writer_;
+    std::unique_ptr<Passing> passing_; // when it is needed for the first time
 };
 
 /// Calls `function` with a list of rows after the other. Each of them is little work, so the
@@ -165,25 +214,6 @@ template <class Function>
     });
     QUARRY_CHECK(std::move(done));
     return some.empty() ? Result<void>() : function(std::span<std::byte* const>(some));
-}
-
-/// Gives rows one by one to `add` until memory is short, and then in smaller parts. `add(begin,
-/// count)` returns false if it had no room for these rows.
-template <class Add>
-[[nodiscard]] Result<void> add_in_parts(std::size_t count, const OperatorMemory& memory,
-                                        std::uint64_t row_bytes, Add&& add) {
-    for (std::size_t begin = 0, size = count; begin < count;) {
-        size = std::min(size, count - begin);
-        QUARRY_TRY_CONST(done, add(begin, size));
-        if (done) {
-            begin += size;
-        } else if (size == 1) {
-            return memory.too_small(row_bytes);
-        } else {
-            size /= 2;
-        }
-    }
-    return {};
 }
 
 } // namespace quarry::exec

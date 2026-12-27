@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cassert>
 #include <condition_variable>
 #include <filesystem>
 #include <format>
@@ -373,6 +374,17 @@ Result<SpillFile::Block> SpillFile::write(std::string_view bytes) {
     const std::uint64_t offset = size_.fetch_add(bytes.size(), std::memory_order_relaxed);
     QUARRY_CHECK(write_at(offset, bytes));
     return Block{offset, bytes.size(), checksum(bytes)};
+}
+
+Result<void> SpillFile::append(Block& block, std::string_view bytes) {
+    const std::uint64_t offset = size_.fetch_add(bytes.size(), std::memory_order_relaxed);
+    QUARRY_CHECK(write_at(offset, bytes));
+    if (block.size == 0)
+        block.offset = offset;
+    assert(offset == block.offset + block.size);
+    block.size += bytes.size();
+    block.checksum = checksum(bytes, block.checksum);
+    return {};
 }
 
 Result<void> SpillFile::read(const Block& block, char* into) const {

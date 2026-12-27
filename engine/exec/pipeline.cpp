@@ -73,7 +73,8 @@ Execution::Execution(const ExecuteOptions& options, std::size_t operators)
         return;
     threads_ = options.workers->count();
     if (budget_.is_limited() && operators > 0) {
-        const std::uint64_t most = budget_.promise() / memory_of_worker;
+        const std::uint64_t each = options.worker_memory == 0 ? memory_of_worker : options.worker_memory;
+        const std::uint64_t most = budget_.promise() / each;
         threads_ = static_cast<std::size_t>(std::clamp<std::uint64_t>(most, 1, threads_));
     }
 }
@@ -265,6 +266,31 @@ Result<void> Execution::run_tasks(std::optional<std::size_t> step, std::uint64_t
                        [&](Worker& worker) -> Result<std::unique_ptr<MorselWork>> {
                            return std::make_unique<Work>(worker, task);
                        });
+}
+
+Result<bool> Execution::make_room(const OperatorMemory& memory, std::uint64_t bytes) {
+    // The ones that began first are the last ones to go on.
+    for (SpillingStep* const step : collecting_) {
+        while (memory.available() < bytes) {
+            if (options_.cancel.should_stop())
+                return cancelled();
+            QUARRY_TRY_CONST(more, step->spill_one());
+            if (!more)
+                break;
+        }
+    }
+    return memory.available() >= bytes;
+}
+
+Execution::Collecting::Collecting(Execution& execution, SpillingStep& step)
+    : execution_(execution), step_(&step) {
+    execution.collecting_.push_back(&step);
+}
+
+void Execution::Collecting::end() {
+    if (step_ != nullptr)
+        std::erase(execution_.collecting_, step_);
+    step_ = nullptr;
 }
 
 void Execution::free_parts(std::uint64_t bytes, std::size_t count,

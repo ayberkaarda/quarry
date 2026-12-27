@@ -4,6 +4,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -65,6 +66,34 @@ TEST_CASE("one group of threads serves several callers and calls inside of calls
     first.join();
     second.join();
     CHECK(sum == 2'000);
+}
+
+TEST_CASE("an error that comes late does not take the place of the one of an earlier task") {
+    using namespace std::chrono_literals;
+    Workers workers(2);
+    std::atomic<int> late = 0;
+    for (int round = 0; round < 20; ++round) {
+        std::atomic<bool> second_runs = false;
+        std::atomic<bool> first_fails = false;
+        const auto done = run_tasks(&workers, 2, [&](std::size_t task) -> Result<void> {
+            if (task == 1) {
+                second_runs = true;
+                while (!first_fails)
+                    std::this_thread::yield();
+                std::this_thread::sleep_for(3ms); // now the other error is known
+                ++late;
+                return fail(ErrorCode::damaged, "the second");
+            }
+            // Without a free thread the second one does not come.
+            for (int wait = 0; wait < 200 && !second_runs; ++wait)
+                std::this_thread::sleep_for(1ms);
+            first_fails = true;
+            return fail(ErrorCode::damaged, "the first");
+        });
+        REQUIRE_FALSE(done);
+        REQUIRE(done.error().message == "the first");
+    }
+    CHECK((late > 0 || !Workers::has_threads()));
 }
 
 TEST_CASE("a token is cancelled by any copy, and after a number of questions") {
