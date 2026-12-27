@@ -14,7 +14,9 @@ The first version.
 - Decimals with up to 38 digits, dates, timestamps and texts in UTF-8.
 - An optimiser with six rules, statistics of each column and a cost model. It keeps the orders of the joins that it did not
   take, and says why.
-- Vectorised execution on all threads. The number of threads never changes a result, its order or its error.
+- Vectorised execution on all threads. The number of threads never changes a result or its order. For errors there are
+  [three exceptions](docs/internals/execution.md#errors): it can matter for which of several errors a query gives, and
+  behind a full `LIMIT` for whether it gives one.
 - A memory limit for joins, aggregates and sorts, which write to temporary files when they reach it.
 - Tables in one file, format 1: dictionaries, run lengths, packed numbers, zone maps, and a checksum for each part.
 - CSV files with types that are found, and a list of all records that do not fit.
@@ -29,7 +31,8 @@ network.
 **Systems**
 
 - Windows 10 or later, x64. `quarry.exe` needs nothing else.
-- Linux, x86-64, with glibc 2.38 or later: Ubuntu 24.04, Debian 13, Fedora 39 and later ones. Not Alpine, and not older
-  systems such as Ubuntu 22.04, Debian 12 or RHEL 9. There, [build it](README.md) from the source.
+- Linux, x86-64, with glibc 2.38 or later and `libgcc_s.so.1`: Ubuntu 24.04, Debian 13, Fedora 39 and later ones have
+  both. Not Alpine, and not older systems such as Ubuntu 22.04, Debian 12 or RHEL 9. There,
+  [build it](README.md) from the source.
 - The archive of the studio is a static page for any web server.
 - `SHA256SUMS` has the checksums: `sha256sum --check --ignore-missing SHA256SUMS`.
