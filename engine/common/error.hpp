@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <expected>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -41,15 +42,28 @@ struct MemoryNeed {
     friend bool operator==(const MemoryNeed&, const MemoryNeed&) = default;
 };
 
+/// What only few errors have.
+struct ErrorDetails {
+    std::string replacement{}; // SQL that can take the place of `where`, or empty
+    std::optional<MemoryNeed> memory{};
+
+    friend bool operator==(const ErrorDetails&, const ErrorDetails&) = default;
+};
+
+/// Each level of a recursion keeps some of these on the stack, so what is rare is behind a pointer.
 struct Error {
     ErrorCode code;
     std::string message;
     std::string hint{};
     std::optional<SourceRange> where{};
-    std::string replacement{}; // SQL that can take the place of `where`, or empty
-    std::optional<MemoryNeed> memory{};
+    std::shared_ptr<const ErrorDetails> details{}; // or null
 
-    friend bool operator==(const Error&, const Error&) = default;
+    friend bool operator==(const Error& left, const Error& right) {
+        const bool same_details =
+            left.details && right.details ? *left.details == *right.details : left.details == right.details;
+        return same_details && left.code == right.code && left.message == right.message &&
+               left.hint == right.hint && left.where == right.where;
+    }
 };
 
 template <class T>

@@ -134,14 +134,15 @@ std::string error_json(const Error& error, std::string_view query) {
     } else {
         out.null();
     }
-    write_text(out, "replacement", error.replacement);
+    const ErrorDetails details = error.details ? *error.details : ErrorDetails{};
+    write_text(out, "replacement", details.replacement);
     out.key("memory");
-    if (error.memory) {
+    if (details.memory) {
         out.open('{');
-        out.key("step").value(error.memory->step);
-        out.key("neededBytes").value(error.memory->needed);
-        out.key("availableBytes").value(error.memory->available);
-        out.key("limitBytes").value(error.memory->limit);
+        out.key("step").value(details.memory->step);
+        out.key("neededBytes").value(details.memory->needed);
+        out.key("availableBytes").value(details.memory->available);
+        out.key("limitBytes").value(details.memory->limit);
         out.close('}');
     } else {
         out.null();

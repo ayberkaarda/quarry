@@ -304,7 +304,8 @@ std::unexpected<Error> unknown_name(std::string message, std::string_view close,
     auto error = fail(ErrorCode::binding, std::move(message),
                       close.empty() ? "" : std::format("did you mean {}?", close), where);
     if (!close.empty())
-        error.error().replacement = sql::name_text(close);
+        error.error().details =
+            std::make_shared<const ErrorDetails>(ErrorDetails{.replacement = sql::name_text(close)});
     return error;
 }
 

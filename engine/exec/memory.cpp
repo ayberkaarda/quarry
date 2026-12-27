@@ -80,7 +80,8 @@ std::unexpected<Error> OperatorMemory::too_small(std::uint64_t needed) const {
                                   name_, size_text(needed), size_text(left), size_text(limit())),
                       std::format("give the query a larger limit; for rows like these {} are enough",
                                   size_text(enough_for(needed))));
-    error.error().memory = MemoryNeed{name_, needed, left, limit()};
+    error.error().details = std::make_shared<const ErrorDetails>(
+        ErrorDetails{.memory = MemoryNeed{name_, needed, left, limit()}});
     return error;
 }
 
@@ -92,7 +93,8 @@ std::unexpected<Error> OperatorMemory::no_files() const {
                          "place for temporary files",
                          name_, size_text(most), size_text(limit())),
              "give the query a larger limit");
-    error.error().memory = MemoryNeed{name_, most + 1, most, limit()};
+    error.error().details = std::make_shared<const ErrorDetails>(
+        ErrorDetails{.memory = MemoryNeed{name_, most + 1, most, limit()}});
     return error;
 }
 
