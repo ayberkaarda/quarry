@@ -1,3 +1,4 @@
+import type { CSSProperties } from "react";
 import type { EngineError } from "../engine/api.ts";
 import { useTexts } from "../i18n/context.tsx";
 import { kindOf, translateMessage, type Message } from "../i18n/messages.ts";
@@ -191,30 +192,34 @@ export function MemoryBar({ limit, parts, open = false }: { limit: number; parts
   const all = parts.reduce((sum, part) => sum + part.bytes, 0);
   const whole = Math.max(all, limit) * (open ? 1.5 : 1.06);
   const at = (limit / whole) * 100;
+  const name = t("memory.budget", { bytes: bytes(limit) });
   return (
     <div className="relative mt-3 pt-8">
       <div className="flex">
         {parts.map((part) => (
-          <div key={part.name} className="min-w-[72px] pr-0.5" style={{ width: `${(part.bytes / whole) * 100}%` }}>
+          <div key={part.name} className="min-w-[72px] pr-0.5 max-wide:min-w-14" style={{ width: `${(part.bytes / whole) * 100}%` }}>
             <div className="h-10" style={{ background: part.colour }} />
             <div className="mt-1.5 text-[13px] leading-[17px]">{part.name}</div>
             <div className="mono text-[13px] leading-[17px]">{bytes(part.bytes)}</div>
           </div>
         ))}
         {open && (
-          <div className="flex-1">
+          <div className="relative flex-1">
+            <LimitLine style={{ left: -2 }} name={name} left />
             <div className="h-10 border-2 border-l-0 border-dashed border-ink" />
             <div className="mt-1.5 pl-3 text-[13px] leading-[17px]">{t("memory.unknown")}</div>
           </div>
         )}
       </div>
-      <div className="absolute top-0 h-[78px] w-[5px] border border-ink bg-vermilion" style={{ left: `${at}%` }} />
-      <div
-        className="absolute top-0 text-sm font-semibold whitespace-nowrap"
-        style={at > 60 ? { right: `calc(${100 - at}% + 8px)` } : { left: `calc(${at}% + 14px)` }}
-      >
-        {t("memory.budget", { bytes: bytes(limit) })}
-      </div>
+      {!open && <LimitLine style={{ left: `${at}%`, top: 0 }} name={name} left={at > 60} />}
+    </div>
+  );
+}
+
+function LimitLine({ name, left, style }: { name: string; left: boolean; style: CSSProperties }) {
+  return (
+    <div className="absolute -top-8 h-[78px] w-[5px] border border-ink bg-vermilion" style={style}>
+      <div className={`absolute -top-px text-sm font-semibold whitespace-nowrap ${left ? "right-3" : "left-3"}`}>{name}</div>
     </div>
   );
 }

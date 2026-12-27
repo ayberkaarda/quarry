@@ -125,13 +125,13 @@ function Orders({ joins, chosen, others }: { joins: Joins; chosen: Measurement; 
                   <th scope="col" className="py-1.5">
                     {t("why.order")}
                   </th>
-                  <th scope="col" className="w-[62px] text-right max-[560px]:w-[46px]">
+                  <th scope="col" className="w-[62px] text-right max-[560px]:w-[48px]">
                     {t("why.costHead")}
                   </th>
-                  <th scope="col" className="w-[72px] text-right max-[560px]:w-[62px]">
+                  <th scope="col" className="w-[72px] text-right max-[560px]:w-[74px]">
                     {t("why.measured")}
                   </th>
-                  <th scope="col" className="w-[92px] max-[560px]:w-[80px]">
+                  <th scope="col" className="w-[92px] max-[560px]:w-[74px]">
                     <span className="sr-only">{t("why.action")}</span>
                   </th>
                 </tr>

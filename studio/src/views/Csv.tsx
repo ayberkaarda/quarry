@@ -537,25 +537,33 @@ function Storage({ columns }: { columns: ColumnStorage[] }) {
   const most = Math.max(1, ...columns.map((column) => Math.max(column.plainBytes, column.storedBytes)));
   const cell = "border-t border-rule py-3";
   const width = (value: number) => `${Math.max(0.6, (value / most) * 100)}%`;
+  const bars = (column: ColumnStorage) => (
+    <>
+      <div className="h-2.5 border border-ink" style={{ width: width(column.plainBytes) }} />
+      <div className="mt-0.5 h-3.5 bg-ink" style={{ width: width(column.storedBytes) }} />
+    </>
+  );
   return (
     <>
       <h2 className="text-[28px] leading-[30px]">{t("storage.title")}</h2>
       <p className="mt-2 text-pretty">{t("storage.text")}</p>
       <div className="mt-4.5 overflow-x-auto border-t-2 border-ink" tabIndex={0} role="region" aria-label={t("storage.title")}>
-        <table className="w-full min-w-[640px] table-fixed">
+        <table className="w-full table-fixed">
           <thead>
             <tr className="text-[13px] text-second">
-              <th scope="col" className="w-[20%] py-2.5">
+              <th scope="col" className="w-[20%] py-2.5 max-[560px]:w-[27%]">
                 {t("storage.column")}
               </th>
-              <th scope="col" className="w-[32%]">
+              <th scope="col" className="w-[32%] max-[560px]:w-auto">
                 {t("storage.encoding")}
               </th>
-              <th scope="col">{t("storage.size")}</th>
-              <th scope="col" className="w-[90px] text-right">
+              <th scope="col" className="max-[560px]:hidden">
+                {t("storage.size")}
+              </th>
+              <th scope="col" className="w-[90px] text-right max-[560px]:w-[70px]">
                 {t("storage.plain")}
               </th>
-              <th scope="col" className="w-[90px] text-right">
+              <th scope="col" className="w-[90px] text-right max-[560px]:w-[60px]">
                 {t("storage.stored")}
               </th>
             </tr>
@@ -576,10 +584,12 @@ function Storage({ columns }: { columns: ColumnStorage[] }) {
                     <span className="text-second">
                       <Words message={reason} />
                     </span>
+                    <div aria-hidden="true" className="mt-1.5 min-[561px]:hidden">
+                      {bars(column)}
+                    </div>
                   </td>
-                  <td className={cell} aria-hidden="true">
-                    <div className="h-2.5 border border-ink" style={{ width: width(column.plainBytes) }} />
-                    <div className="mt-0.5 h-3.5 bg-ink" style={{ width: width(column.storedBytes) }} />
+                  <td className={`${cell} max-[560px]:hidden`} aria-hidden="true">
+                    {bars(column)}
                   </td>
                   <td className={`${cell} mono text-right text-sm`}>{bytes(column.plainBytes)}</td>
                   <td className={`${cell} mono text-right text-sm font-semibold`}>{bytes(column.storedBytes)}</td>
@@ -589,9 +599,10 @@ function Storage({ columns }: { columns: ColumnStorage[] }) {
           </tbody>
           <tfoot>
             <tr>
-              <th scope="row" className="border-t-2 border-ink py-3 text-sm font-bold" colSpan={3}>
+              <th scope="row" className="border-t-2 border-ink py-3 text-sm font-bold" colSpan={2}>
                 {t("storage.all", { n: columns.length })}
               </th>
+              <td className="border-t-2 border-ink max-[560px]:hidden" />
               <td className="mono border-t-2 border-ink text-right text-sm">{bytes(sum((column) => column.plainBytes))}</td>
               <td className="mono border-t-2 border-ink text-right text-sm font-semibold">
                 {bytes(sum((column) => column.storedBytes))}

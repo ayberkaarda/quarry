@@ -267,23 +267,29 @@ function Lanes(props: { model: Model; flows: Flow[]; selected: Flow | null; labe
                   <svg y="1" width={width} height={barHeight - 2}>
                     {flows
                     .filter((flow) => x(flow.end - flow.begin) > 120)
-                    .map((flow) => (
-                      <text
-                        key={flow.id}
-                        x={x(flow.begin) + 10}
-                        y={17}
-                        fontSize="14"
-                        fill={flow === selected ? "#fff" : "#111"}
-                        stroke={flow === selected ? "#111" : "#dcdcd8"}
-                        strokeWidth="14"
-                        paintOrder="stroke"
-                      >
-                        {flow.name}{" "}
-                        <tspan fontFamily="var(--font-mono)" fontWeight={flow === selected ? 600 : 400}>
-                          {milliseconds(flow.work)}
-                        </tspan>
-                      </text>
-                    ))}
+                    .map((flow) => {
+                      const on = flow === selected;
+                      const at = { x: x(flow.begin) + 10, y: 17, fontSize: 14 };
+                      const words = (
+                        <>
+                          {flow.name}{" "}
+                          <tspan fontFamily="var(--font-mono)" fontWeight={on ? 600 : 400}>
+                            {milliseconds(flow.work)}
+                          </tspan>
+                        </>
+                      );
+                      // First a ground for the text, so that no line between two morsels runs through it.
+                      return (
+                        <g key={flow.id}>
+                          <text {...at} stroke={on ? "#111" : "#dcdcd8"} strokeWidth="14">
+                            {words}
+                          </text>
+                          <text {...at} fill={on ? "#fff" : "#111"}>
+                            {words}
+                          </text>
+                        </g>
+                      );
+                    })}
                   </svg>
                 )}
                 {!tab && x(all - lastOf(worker)) > 110 && (

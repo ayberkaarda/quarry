@@ -70,13 +70,13 @@ function Stages({ document }: { document: PlanDocument }) {
       </div>
       <Lines document={document} view={view} name={name} />
       <div className="overflow-x-auto px-6 max-wide:px-4" tabIndex={0} role="region" aria-label={t("stage.list")}>
-        <table className="w-full min-w-[720px] border-t-2 max-wide:min-w-[560px] border-ink text-sm">
+        <table className="w-full min-w-[720px] border-t-2 max-wide:min-w-0 table-fixed border-ink text-sm">
           <thead>
             <tr className="text-[13px] text-second">
-              <th scope="col" className="w-[360px] px-2 py-1.5 max-wide:w-[150px]">
+              <th scope="col" className="w-[360px] px-2 py-1.5 max-wide:w-[30%] max-[560px]:px-1">
                 {t("stage.rule")}
               </th>
-              <th scope="col" className="w-[124px] px-2 max-wide:w-[96px]">
+              <th scope="col" className="w-[124px] px-2 max-wide:w-[84px] max-[560px]:px-1">
                 {t("stage.result")}
               </th>
               <th scope="col" className="px-2">
@@ -88,7 +88,7 @@ function Stages({ document }: { document: PlanDocument }) {
             {rules.map((one) => {
               const on = one === rule;
               const summary = summaryOf(one, document, texts);
-              const cell = `px-2 py-1 align-top ${on ? "border-y-2 border-ink" : "border-t border-rule"}`;
+              const cell = `px-2 py-1 align-top max-[560px]:px-1 ${on ? "border-y-2 border-ink" : "border-t border-rule"}`;
               return (
                 <tr key={one.name} className={on ? "bg-selected font-semibold" : undefined}>
                   <th scope="row" className={`${cell} ${on ? "font-semibold" : "font-normal"}`}>
@@ -145,7 +145,8 @@ function Lines({ document, view, name }: LinesProps) {
   }, [lines, logical, physical, tree, view]);
   const tops = heights.map((_, row) => heights.slice(0, row).reduce((all, height) => all + height, 0));
   const total = heights.reduce((all, height) => all + height, 0);
-  const more = Math.max(0, (size?.width ?? least) - 48 - least);
+  // On a small screen a part of the next column has to be seen, or nobody knows that there is one.
+  const more = size && size.width < 700 ? -110 : Math.max(0, (size?.width ?? least) - 48 - least);
   const width = least + more;
   const place = (column: keyof typeof columns) => ({ left: columns[column][0] + more, width: columns[column][1] });
 
