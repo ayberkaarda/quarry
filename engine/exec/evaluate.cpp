@@ -373,8 +373,14 @@ class Node {
                         return std::ceil(value);
                     if (operation == Operation::square_root)
                         return std::sqrt(value);
-                    const double scaled = std::round(value * factor) / factor;
-                    return std::isfinite(scaled) ? scaled : value; // too many digits to change anything
+                    const double product = value * factor;
+                    double rounded = std::round(product);
+                    // 2.675 is a little less than it seems, and its product with 100 is exactly 267.5.
+                    if (std::abs(product - std::trunc(product)) == 0.5 &&
+                        std::fma(value, factor, -product) * value < 0)
+                        rounded = std::trunc(product);
+                    rounded /= factor;
+                    return std::isfinite(rounded) ? rounded : value; // too many digits to change anything
                 },
                 first());
         }
