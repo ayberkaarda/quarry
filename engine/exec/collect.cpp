@@ -9,6 +9,11 @@ namespace quarry::exec {
 class CollectStage::CollectSink : public Sink {
   public:
     CollectSink(CollectStage& stage, const Worker& worker) : stage_(stage), worker_(worker) {}
+    ~CollectSink() override { stage_.discard(std::move(parts_)); }
+    CollectSink(const CollectSink&) = delete;
+    CollectSink(CollectSink&&) = delete;
+    CollectSink& operator=(const CollectSink&) = delete;
+    CollectSink& operator=(CollectSink&&) = delete;
 
     Result<void> push(DataChunk chunk) override {
         const std::size_t count = chunk.selection.count();
@@ -35,6 +40,7 @@ class CollectStage::CollectSink : public Sink {
     Result<void> finish() override {
         const std::scoped_lock lock(stage_.mutex_);
         std::ranges::move(parts_, std::back_inserter(stage_.parts_));
+        parts_.clear();
         return {};
     }
 
@@ -47,23 +53,32 @@ class CollectStage::CollectSink : public Sink {
 
 Result<SinkPtr> CollectStage::open(Worker& worker) { return std::make_unique<CollectSink>(*this, worker); }
 
-Result<void> CollectStage::finish(const WorkOptions& work) {
+CollectStage::~CollectStage() {
+    discard(std::move(parts_));
+    if (!is_done_)
+        discard(std::move(columns_));
+}
+
+Result<void> CollectStage::finish() {
     std::ranges::sort(parts_, {}, &Part::morsel);
     columns_.resize(types_.size());
-    return run_tasks(work.workers, types_.size(), [&](std::size_t index) -> Result<void> {
+    QUARRY_CHECK(run_tasks(work_.workers, types_.size(), [&](std::size_t index) -> Result<void> {
         if (parts_.size() == 1) {
             columns_[index] = std::make_shared<Column>(std::move(parts_[0].columns[index]));
             return {};
         }
         const auto column = std::make_shared<Column>(types_[index]);
+        columns_[index] = column; // the destructor takes care of it if this is cancelled
         column->reserve(rows());
         for (Part& part : parts_) {
-            QUARRY_CHECK(work.check());
+            QUARRY_CHECK(work_.check());
             column->append(std::move(part.columns[index]));
         }
-        columns_[index] = column;
         return {};
-    });
+    }));
+    parts_.clear();
+    is_done_ = true;
+    return {};
 }
 
 Result<SinkPtr> DiscardStage::open(Worker& /*worker*/) {

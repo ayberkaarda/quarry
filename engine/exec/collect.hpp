@@ -17,11 +17,13 @@ namespace quarry::exec {
 class CollectStage : public Stage {
   public:
     /// More than `most` rows are an error.
-    CollectStage(std::vector<Type> types, std::size_t most) : types_(std::move(types)), most_(most) {}
+    CollectStage(std::vector<Type> types, std::size_t most, WorkOptions work = {})
+        : types_(std::move(types)), most_(most), work_(std::move(work)) {}
+    ~CollectStage() override;
 
     [[nodiscard]] Result<SinkPtr> open(Worker& worker) override;
     /// After the last pipeline: puts the rows of all workers together.
-    [[nodiscard]] Result<void> finish(const WorkOptions& work);
+    [[nodiscard]] Result<void> finish();
 
     [[nodiscard]] std::size_t rows() const { return rows_.load(std::memory_order_relaxed); }
     [[nodiscard]] const std::vector<std::shared_ptr<const Column>>& columns() const { return columns_; }
@@ -34,10 +36,20 @@ class CollectStage : public Stage {
         std::vector<Column> columns;
     };
 
+    /// Rows that nobody wants after an error. Without one they have moved on already.
+    template <class T>
+    void discard(std::vector<T> values) const noexcept {
+        if (!values.empty())
+            quarry::discard(work_.workers, std::move(values),
+                            std::uint64_t{rows()} * types_.size() * sizeof(std::uint64_t));
+    }
+
     std::vector<Type> types_;
     std::size_t most_;
+    WorkOptions work_;
     std::atomic<std::size_t> rows_ = 0;
     std::vector<std::shared_ptr<const Column>> columns_;
+    bool is_done_ = false;
     std::mutex mutex_; // for the parts
     std::vector<Part> parts_;
 };

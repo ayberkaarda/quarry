@@ -449,17 +449,19 @@ Result<TablePtr> in_memory(const TablePtr& table, const WorkOptions& work) {
     auto result = std::make_shared<Table>(*table);
     result->stored = nullptr;
     result->data.resize(stored.data.size());
+    DiscardAtEnd half_done(work.workers, result, rough_bytes(*result));
     QUARRY_CHECK(run_tasks(work.workers, stored.data.size(), [&](std::size_t column) -> Result<void> {
-        auto data = std::make_shared<Column>(stored.columns[column].type);
+        const auto data = std::make_shared<Column>(stored.columns[column].type);
+        result->data[column] = data;
         for (std::size_t group = 0; group < stored.groups(); ++group) {
             QUARRY_CHECK(work.check());
             QUARRY_TRY_CONST(values, stored.read_segment(column, group));
             const std::size_t rows = stored.data[column].segments[group].rows;
             data->append(values.rows(0, rows), SelectionVector::all(rows));
         }
-        result->data[column] = std::move(data);
         return {};
     }));
+    half_done.keep();
     return result;
 }
 

@@ -7,6 +7,10 @@
 
 namespace quarry::storage {
 
+std::uint64_t rough_bytes(const Table& table) {
+    return std::uint64_t{table.rows} * table.data.size() * sizeof(std::uint64_t);
+}
+
 Result<void> collect_statistics(Table& table, const WorkOptions& work) {
     std::vector<Type> types;
     types.reserve(table.columns.size());
@@ -30,18 +34,22 @@ Result<void> collect_statistics(Table& table, const WorkOptions& work) {
 }
 
 Result<TablePtr> append(const TablePtr& first, const Table& second, const WorkOptions& work) {
-    QUARRY_TRY_CONST(before, in_memory(first, work));
+    QUARRY_TRY(before, in_memory(first, work));
+    const DiscardAtEnd old(work.workers, before, rough_bytes(*before));
     auto result = std::make_shared<Table>(*before);
     result->rows += second.rows;
+    DiscardAtEnd half_done(work.workers, result, rough_bytes(*result));
     if (before->rows == 0) {
         result->data = second.data;
         if (second.statistics) {
             result->statistics = second.statistics;
+            half_done.keep();
             return result;
         }
     } else {
         QUARRY_CHECK(run_tasks(work.workers, result->data.size(), [&](std::size_t index) -> Result<void> {
-            auto column = std::make_shared<Column>(before->columns[index].type);
+            const auto column = std::make_shared<Column>(before->columns[index].type);
+            result->data[index] = column;
             column->reserve(result->rows);
             for (const auto& part : {before->data[index], second.data[index]}) {
                 for (std::size_t begin = 0; begin < part->size(); begin += default_vector_size) {
@@ -50,11 +58,11 @@ Result<TablePtr> append(const TablePtr& first, const Table& second, const WorkOp
                     column->append(Column::slice(part, begin, count), SelectionVector::all(count));
                 }
             }
-            result->data[index] = std::move(column);
             return {};
         }));
     }
     QUARRY_CHECK(collect_statistics(*result, work));
+    half_done.keep();
     return result;
 }
 

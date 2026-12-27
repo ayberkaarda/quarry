@@ -28,6 +28,9 @@ struct Table {
 };
 using TablePtr = std::shared_ptr<const Table>;
 
+/// About how much memory its rows have, without long texts.
+[[nodiscard]] std::uint64_t rough_bytes(const Table& table);
+
 /// Collects the statistics of a table in memory that has none yet.
 [[nodiscard]] Result<void> collect_statistics(Table& table, const WorkOptions& work = {});
 

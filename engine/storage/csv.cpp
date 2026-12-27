@@ -497,6 +497,11 @@ class CsvLoading {
         for (const ColumnInfo& column : shape.columns)
             columns_.push_back(std::make_shared<Column>(column.type));
     }
+    ~CsvLoading() { discard(options_.work.workers, std::move(columns_), bytes_); }
+    CsvLoading(const CsvLoading&) = delete;
+    CsvLoading(CsvLoading&&) = delete;
+    CsvLoading& operator=(const CsvLoading&) = delete;
+    CsvLoading& operator=(CsvLoading&&) = delete;
 
     Result<void> read(std::string_view text) {
         const std::size_t threads = options_.work.threads();
@@ -511,10 +516,14 @@ class CsvLoading {
                 QUARRY_ASSIGN(cuts, Cutter(text, size, most).cut(options_.work));
             }
             std::vector<std::unique_ptr<Part>> parts(cuts.size());
-            QUARRY_CHECK(run_tasks(options_.work.workers, parts.size(), [&](std::size_t index) {
+            const auto done = run_tasks(options_.work.workers, parts.size(), [&](std::size_t index) {
                 parts[index] = std::make_unique<Part>(shape_);
                 return parts[index]->read(cuts[index], cuts[index].size(), shape_, options_.work);
-            }));
+            });
+            if (!done) {
+                discard(options_.work.workers, std::move(parts), text.size());
+                return done;
+            }
             const auto open =
                 std::ranges::find_if(parts, [](const auto& part) { return part->open_quote.has_value(); });
             const bool all_good = open == parts.end() && !parts.empty();
@@ -546,6 +555,7 @@ class CsvLoading {
         table->data.assign(columns_.begin(), columns_.end());
         table->rows = rows_;
         QUARRY_CHECK(collect_statistics(*table, options_.work));
+        bytes_ = 0; // the columns belong to the table now
         return CsvLoad{std::move(table), std::move(bad_), line_, blank + blank_};
     }
 

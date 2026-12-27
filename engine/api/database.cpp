@@ -75,10 +75,10 @@ struct Runner {
         columns.reserve(plan->columns.size());
         for (const bind::PlanColumn& column : plan->columns)
             columns.push_back({column.name, column.type});
-        exec::CollectStage stage(exec::types_of(plan->columns), most);
+        exec::CollectStage stage(exec::types_of(plan->columns), most, work());
         exec::QueryTrace trace;
         QUARRY_CHECK(run_plan(*plan, stage, steps == nullptr ? nullptr : &trace));
-        QUARRY_CHECK(stage.finish(work()));
+        QUARRY_CHECK(stage.finish());
         if (steps != nullptr)
             *steps = steps_of(optimised, trace.steps);
         return storage::Table{"", std::move(columns), stage.columns(), stage.rows(), nullptr, nullptr};
@@ -111,6 +111,7 @@ struct Runner {
             return exists(create.name);
         auto table = std::make_shared<storage::Table>();
         if (create.query) {
+            QUARRY_CHECK(database.workers().wait_for_discarded(cancel));
             QUARRY_ASSIGN(*table, rows_of(*create.query, std::numeric_limits<std::size_t>::max()));
             for (std::size_t index = 0; index < table->columns.size(); ++index) {
                 const auto same = [&](const ColumnInfo& other) {
@@ -129,16 +130,18 @@ struct Runner {
                 table->data.push_back(std::make_shared<Column>(column.type));
         }
         table->name = create.name.text;
+        DiscardAtEnd unfinished(&database.workers(), table, storage::rough_bytes(*table));
         QUARRY_CHECK(storage::collect_statistics(*table, work()));
         // Everything that needs memory comes first, so there is no table after an error.
         QueryResult result(create.query
                                ? std::format("table {} created with {} rows", create.name.text, table->rows)
                                : std::format("table {} created", create.name.text));
-        if (auto created = database.create(std::move(table)); !created) {
+        if (auto created = database.create(table); !created) {
             if (created.error().code == ErrorCode::binding)
                 return exists(create.name);
             return std::unexpected(std::move(created.error()));
         }
+        unfinished.keep();
         return result;
     }
 
@@ -152,11 +155,13 @@ struct Runner {
 
     [[nodiscard]] Result<QueryResult> execute(const sql::CopyFrom& copy) const {
         QUARRY_TRY_CONST(table, bind::find_table(copy.table, database.catalogue()));
-        auto content = storage::read_file(copy.path, cancel);
+        QUARRY_CHECK(database.workers().wait_for_discarded(cancel));
+        auto content = storage::read_file(copy.path, work());
         if (!content) {
             content.error().where = copy.path_where;
             return std::unexpected(std::move(content.error()));
         }
+        const DiscardAtEnd text_of_file(&database.workers(), *content, content->size());
         const storage::CsvShape shape{copy.delimiter, copy.header, table->columns, 0, {}};
         auto loaded = storage::load_csv(*content, shape, table->name, {.work = work()});
         if (!loaded) {
@@ -164,6 +169,7 @@ struct Runner {
             return std::unexpected(std::move(loaded.error()));
         }
         const storage::CsvLoad& load = *loaded;
+        const DiscardAtEnd rows(&database.workers(), *loaded, content->size());
         if (!load.bad.empty()) {
             return fail(ErrorCode::conversion,
                         std::format("{} of {} rows do not fit, and nothing was loaded. The first: {}",
@@ -521,7 +527,7 @@ Result<void> Database::create(storage::TablePtr table) {
 Result<void> Database::append(const storage::Table& rows, const CancelToken& cancel) {
     const std::scoped_lock lock(state_->mutex);
     return guarded([&]() -> Result<void> {
-        const storage::TablePtr table = state_->catalogue.find(rows.name);
+        storage::TablePtr table = state_->catalogue.find(rows.name);
         if (!table || table->columns != rows.columns) {
             return fail(ErrorCode::binding,
                         std::format("the table {} has changed in the meantime", rows.name));
@@ -529,6 +535,8 @@ Result<void> Database::append(const storage::Table& rows, const CancelToken& can
         QUARRY_TRY(longer, storage::append(table, rows, {&state_->workers, cancel}));
         state_->catalogue.put(std::move(longer));
         state_->changed = true;
+        const std::uint64_t bytes = storage::rough_bytes(*table);
+        state_->workers.discard(std::move(table), bytes);
         return {};
     });
 }

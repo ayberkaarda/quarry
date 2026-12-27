@@ -113,21 +113,26 @@ Result<Handle> open_existing(const std::string& path) {
 
 } // namespace
 
-Result<std::string> read_file(const std::string& path, const CancelToken& cancel) {
+Result<std::string> read_file(const std::string& path, const WorkOptions& work) {
     QUARRY_TRY_CONST(file, open_existing(path));
     std::string content;
     static constexpr std::size_t block = std::size_t{1} << 20U;
+    const auto give_up = [&](std::unexpected<Error> error) {
+        const std::size_t bytes = content.size();
+        discard(work.workers, std::move(content), bytes);
+        return error;
+    };
     // One block more, to see that the end is there. Something that is no file has no size.
     if (const auto size = size_of(file); size && *size < std::numeric_limits<std::size_t>::max() / 2)
         content.reserve(static_cast<std::size_t>(*size) + block);
     while (true) {
-        if (cancel.should_stop())
-            return cancelled();
+        if (work.cancel.should_stop())
+            return give_up(cancelled());
         const std::size_t begin = content.size();
         content.resize(begin + block);
         const auto count = read_some(file, std::nullopt, content.data() + begin, block);
         if (!count)
-            return cannot("read", path, last_problem());
+            return give_up(cannot("read", path, last_problem()));
         content.resize(begin + *count);
         if (*count == 0)
             return content;
