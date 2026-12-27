@@ -5,6 +5,7 @@ add_library(quarry_engine STATIC
   api/plan_json.cpp
   api/sample.cpp
   api/storage_report.cpp
+  api/studio.cpp
   bind/binder.cpp
   bind/describe.cpp
   bind/expression.cpp

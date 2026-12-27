@@ -350,13 +350,19 @@ struct Runner {
 std::optional<DataChunk> QueryResult::next() {
     if (given_ >= rows_)
         return std::nullopt;
+    DataChunk chunk = rows_at(given_, chunk_size_);
+    given_ += chunk.size;
+    return chunk;
+}
+
+DataChunk QueryResult::rows_at(std::size_t begin, std::size_t count) const {
+    begin = std::min(begin, rows_);
     DataChunk chunk;
-    chunk.size = std::min(chunk_size_, rows_ - given_);
+    chunk.size = std::min({count, chunk_size_, rows_ - begin});
     chunk.selection = SelectionVector::all(chunk.size);
     chunk.columns.reserve(data_.size());
     for (const auto& column : data_)
-        chunk.columns.push_back(Column::slice(column, given_, chunk.size));
-    given_ += chunk.size;
+        chunk.columns.push_back(Column::slice(column, begin, chunk.size));
     return chunk;
 }
 

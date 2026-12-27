@@ -20,8 +20,7 @@
 #include <vector>
 
 /// The way into the engine. Errors are values, also if there is not enough memory for a
-/// statement or a save: then everything is as it was before. In the browser, where
-/// there are no exceptions, running out of memory ends the program.
+/// statement or a save: then everything is as it was before.
 namespace quarry {
 
 struct Options {
@@ -88,6 +87,8 @@ class QueryResult {
 
     /// The next rows, all of them selected, or nothing at the end.
     [[nodiscard]] std::optional<DataChunk> next();
+    /// Rows from `begin` on, all of them selected, at most `count` and not more than a chunk has.
+    [[nodiscard]] DataChunk rows_at(std::size_t begin, std::size_t count) const;
 
   private:
     bool has_rows_ = false;
