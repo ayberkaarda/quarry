@@ -1,4 +1,4 @@
-import type { Place, PlanDocument, Step } from "./types.ts";
+import type { Ending, Place, PlanDocument, RowLimit, Step } from "./types.ts";
 
 /**
  * What the page draws. The engine has steps that do nearly nothing, such as passing columns on. They belong to
@@ -31,17 +31,24 @@ export interface Block {
   spine: Block | null;
   /** The other inputs. */
   sides: Block[];
+  /** The two inputs of a join. The rows of the left one look for partners among those of the right one. */
+  left: Block | null;
+  right: Block | null;
   parent: Block | null;
   /** The tables below it, in the order of the plan. */
   tables: string[];
   /** Only for a scan. */
   table: string | null;
+  /** The name of the table in its part of the query, only for a scan. */
+  alias: string | null;
   /** The rows of the table, only for a scan. */
   tableRows: number;
-  /** Rows of a limit or a top. */
-  most: number | null;
-  /** A limit above it had enough before it was at its end. */
-  stopped: boolean;
+  /** Only for a limit and a top: the rows that the query wants. */
+  limit: RowLimit | null;
+  /** Whether a limit above it had enough before it was at its end. */
+  ending: Ending;
+  /** The input without rows that left nothing to do for this block. */
+  empty: Block | null;
 }
 
 export interface Model {
@@ -75,17 +82,27 @@ const joins = new Set([
 
 export const isJoin = (operation: string) => joins.has(operation);
 
-/** The name of the table and the one that the query uses for it. */
-export function readScan(text: string): { table: string; alias: string; columns: string[] } {
-  const colon = text.indexOf(": ");
+/** What the text of a scan says. Only the tables of the plan show where a name with signs in it ends. */
+export function readScan(text: string, plan: PlanDocument): { table: string; columns: string[] } {
+  const known = plan.steps
+    .flatMap(({ table }) => (table ? [{ ...table, begin: scanText(table) }] : []))
+    .filter(({ begin }) => text === begin || text.startsWith(`${begin}: `))
+    .sort((one, other) => other.begin.length - one.begin.length)[0];
+  const colon = known ? known.begin.length : text.indexOf(": ");
   const names = text.slice("scan ".length, colon < 0 ? undefined : colon);
-  const as = names.lastIndexOf(" AS ");
-  const table = as < 0 ? names : names.slice(0, as);
   return {
-    table,
-    alias: as < 0 ? table : names.slice(as + 4),
-    columns: colon < 0 ? [] : text.slice(colon + 2).split(", "),
+    table: known?.name ?? names.replace(/ AS .*$/, ""),
+    columns: colon < 0 || colon >= text.length ? [] : text.slice(colon + 2).split(", "),
   };
+}
+const scanText = ({ name, alias }: { name: string; alias: string }) =>
+  name === alias ? `scan ${name}` : `scan ${name} AS ${alias}`;
+
+/** What the text of a limit says, for plans that have no more than texts. */
+export function readLimit(text: string): RowLimit | null {
+  const [, rows, none, offset] = /^(?:limit (\d+)|(no limit))(?: offset (\d+))?$/.exec(text) ?? [];
+  if (rows === undefined && none === undefined) return null;
+  return { rows: rows === undefined ? null : Number(rows), offset: Number(offset ?? 0) };
 }
 
 const factor = (ratio: number) => Math.max(ratio, 1 / ratio);
@@ -116,7 +133,7 @@ export function createModel(document: PlanDocument): Model {
     if (operation === "limit") {
       const way = lookThrough(core, false);
       const sort = way.at(-1);
-      if (sort?.operation === "sort" && /, top \d+$/.test(sort.text))
+      if (sort?.operation === "sort" && sort.limit)
         return { chain: [...chain, ...way.slice(1)], kind: "top" };
       return { chain, kind: "limit" };
     }
@@ -138,8 +155,7 @@ export function createModel(document: PlanDocument): Model {
   function build(first: Step, parent: Block | null): Block {
     const { chain, kind } = gather(first);
     const core = chain.at(-1) ?? first;
-    const scan = kind === "scan" ? readScan(core.text) : null;
-    const limit = chain.find((step) => step.operation === "limit");
+    const scan = kind === "scan" ? core.table : null;
     const block: Block = {
       id: first.id,
       kind,
@@ -154,15 +170,24 @@ export function createModel(document: PlanDocument): Model {
       mark: "fine",
       spine: null,
       sides: [],
+      left: null,
+      right: null,
       parent,
-      tables: scan ? [scan.table] : [],
-      table: scan?.table ?? null,
+      tables: scan ? [scan.name] : [],
+      table: scan?.name ?? null,
+      alias: scan?.alias ?? null,
       tableRows: scan ? core.estimate.rows : 0,
-      most: limit ? Number(/limit (\d+)/.exec(limit.text)?.[1] ?? NaN) || null : null,
-      stopped: false,
+      limit: chain.find((step) => step.operation === "limit")?.limit ?? null,
+      ending: first.actual?.ending ?? "complete",
+      empty: null,
     };
     for (const step of chain) byStep.set(step.id, block);
     const below = inputsOf(core).map((step) => build(step, block));
+    if (kind === "join") {
+      const inputOn = (side: Step["side"]) => below.find((input) => input.steps[0]?.side === side) ?? null;
+      block.left = inputOn("left");
+      block.right = inputOn("right");
+    }
     if (kind === "union") {
       block.sides = below;
     } else {
@@ -176,14 +201,16 @@ export function createModel(document: PlanDocument): Model {
       block.sides = below.filter((input) => input !== spine);
     }
     if (!scan) block.tables = below.flatMap((input) => input.tables);
-    if (document.measured) judge(block);
+    if (document.measured) {
+      block.empty = emptyInput(block);
+      judge(block);
+    }
     return block;
   }
 
   const [first] = steps;
   if (!first) throw new Error("a plan has at least one step");
   const root = build(first, null);
-  markStopped(root, false);
 
   const blocks: Block[] = [];
   const visit = (block: Block) => {
@@ -226,31 +253,34 @@ export function below(block: Block): Block[] {
   return [block, ...inputsOf(block).flatMap(below)];
 }
 
-/** An error that comes from an input is not a mistake of this block. */
+/** The input whose lack of rows alone makes this block have none, if there is one. */
+function emptyInput(block: Block): Block | null {
+  if (block.came !== 0 || block.ending !== "complete") return null;
+  const inputs = inputsOf(block);
+  const without = (input: Block | null) => input?.came === 0 && input.ending === "complete";
+  if (block.kind !== "join") return inputs.every(without) ? (inputs[0] ?? null) : null;
+  const { left, right } = block;
+  if (block.core.operation === "full join") return without(left) && without(right) ? left : null;
+  // Without rows on the right, these give the rows of the left or none at all. The others need the left one only.
+  const needsBoth = ["inner join", "cross join", "semi join"].includes(block.core.operation);
+  if (without(left)) return left;
+  return needsBoth && without(right) ? right : null;
+}
+
+/** An error that comes from an input is not a mistake of this block, and what a limit has ended cannot be judged. */
 function judge(block: Block): void {
-  if (factor(block.ratio) < wrongFrom) return;
+  if (block.ending !== "complete" || factor(block.ratio) < wrongFrom) return;
   const wrong = inputsOf(block).filter((input) => input.mark !== "fine");
   const together = wrong.reduce((all, input) => all * input.ratio, 1);
   const explained = [together, ...wrong.map((input) => input.ratio)].some(
     (ratio) => ratio !== 1 && factor(block.ratio / ratio) < wrongFrom,
   );
-  block.mark = wrong.length > 0 && explained ? "inherited" : "own";
-}
-
-/** Steps below a LIMIT end early. That they gave fewer rows than there are is no wrong estimate. */
-function markStopped(block: Block, stopped: boolean): void {
-  if (stopped && block.ratio < 1) {
-    block.stopped = true;
-    block.mark = "fine";
-  }
-  const passes = block.kind === "limit" || (stopped && ["filter", "union", "join", "scan"].includes(block.kind));
-  if (block.spine) markStopped(block.spine, passes);
-  // The hash table of a join always takes all rows.
-  for (const side of block.sides) markStopped(side, passes && block.kind === "union");
+  block.mark = block.empty || (wrong.length > 0 && explained) ? "inherited" : "own";
 }
 
 /** The block in which an error began that this one has inherited. */
 export function originOf(block: Block): Block {
+  if (block.empty) return originOf(block.empty);
   if (block.mark !== "inherited") return block;
   const [next] = inputsOf(block)
     .filter((input) => input.mark !== "fine")
@@ -258,15 +288,25 @@ export function originOf(block: Block): Block {
   return next ? originOf(next) : block;
 }
 
-/** The columns of a join, if both sides have the same name for them, or else the condition. */
-export function joinKey(block: Block): string {
-  const [, on = "", condition = ""] = /^[a-z]+ join(?: on (.*?))?(?: if (.*))?$/.exec(block.core.text) ?? [];
-  const keys = on
+/** What a join compares. */
+export interface JoinParts {
+  /** The columns that a hash table finds, or the comparison of an IN, by one name if both sides have the same one. */
+  key: string;
+  /** Tested for each pair that the key has found, or for all pairs if there is none. */
+  condition: string;
+  /** Whether it is an IN, which does not know the answer if there is a NULL. */
+  isIn: boolean;
+}
+
+export function joinParts(block: Block): JoinParts {
+  const [, on = "", condition = "", member = ""] =
+    /^[a-z]+ join(?: on (.*?))?(?: if (.*?))?(?: in (.*))?$/.exec(block.core.text) ?? [];
+  const key = [on, member].filter(Boolean).join(" AND ");
+  const names = key
     .split(" AND ")
-    .map((key) => /^(?:[^ ]*\.)?([^ .]+) = (?:[^ ]*\.)?([^ .]+)$/.exec(key))
+    .map((part) => /^(?:[^ ]*\.)?([^ .]+) = (?:[^ ]*\.)?([^ .]+)$/.exec(part))
     .map((match) => (match && bare(match[1]) === bare(match[2]) ? bare(match[1]) : null));
-  if (on && keys.every((key) => key !== null)) return keys.join(", ");
-  return on || condition;
+  return { key: key && names.every((name) => name !== null) ? names.join(", ") : key, condition, isIn: member !== "" };
 }
 
 /** Without the number that tells equal names of columns apart. */

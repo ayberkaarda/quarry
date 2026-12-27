@@ -1,11 +1,15 @@
-import { readScan } from "./model.ts";
-import type { PlanDocument } from "./types.ts";
+import type { Joins, PlanDocument } from "./types.ts";
 
-/** The names of the tables for the short names of the query, if each table is there only once. */
-export function tableNames(plan: PlanDocument): Map<string, string> {
-  const scans = plan.steps.filter((step) => step.operation === "scan").map((step) => readScan(step.text));
-  const once = (table: string) => scans.filter((scan) => scan.table === table).length === 1;
-  return new Map(scans.filter((scan) => once(scan.table)).map((scan) => [scan.alias, scan.table]));
+/** The tables for the names in the orders of one group of joins, if each table is there only once. */
+export function tableNames({ relations }: Joins): Map<string, string> {
+  const once = (table: string) => relations.filter((one) => one.table === table).length === 1;
+  return new Map(relations.flatMap(({ name, table }) => (table !== null && once(table) ? [[name, table]] : [])));
+}
+
+/** The group of joins that an order belongs to, if there is only one that it can be. */
+export function groupOf(plan: PlanDocument, order: string): Joins | null {
+  const groups = plan.decisions.joins.filter((joins) => joins.orders.some((one) => one.order === order));
+  return groups.length === 1 ? (groups[0] ?? null) : null;
 }
 
 /** An order such as "((p t) s)" with the names of the tables. */

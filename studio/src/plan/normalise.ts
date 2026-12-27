@@ -10,12 +10,20 @@ export function withoutExplain(document: PlanDocument): PlanDocument {
     end: Math.max(0, end - before.length),
     line: Math.max(1, line - lines),
   });
+  return { ...withPlaces(document, place), query: document.query.slice(before.length) };
+}
+
+/** The same plan with all of its lines among the first ones of the query, whatever a file says about them. */
+export function withinLines(document: PlanDocument, lines: number): PlanDocument {
+  return withPlaces(document, (place) => ({ ...place, line: Math.min(Math.max(1, Math.floor(place.line) || 1), lines) }));
+}
+
+function withPlaces(document: PlanDocument, place: (place: Place) => Place): PlanDocument {
   const placed = <T extends { places: Place[] }>(one: T): T => ({ ...one, places: one.places.map(place) });
   const list = (all: Line[] | null) => all?.map(placed) ?? null;
   const { decisions } = document;
   return {
     ...document,
-    query: document.query.slice(before.length),
     syntax: document.syntax.map((node) => ({ ...node, where: place(node.where) })),
     steps: document.steps.map(placed),
     decisions: {

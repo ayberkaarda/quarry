@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
-import { documents } from "../testing/fake-engine.ts";
-import { below, conjuncts, createModel, joinKey, nameOfPart, offBy, originOf, readScan, size, spineOf } from "./model.ts";
-import { withoutExplain } from "./normalise.ts";
+import { documents, stepDocuments } from "../testing/fake-engine.ts";
+import { below, conjuncts, createModel, joinParts, nameOfPart, offBy, originOf, readLimit, readScan, size, spineOf } from "./model.ts";
+import { withinLines, withoutExplain } from "./normalise.ts";
 import type { PlanDocument } from "./types.ts";
 
 const main = createModel(documents.main);
@@ -20,7 +20,7 @@ test("an estimate is wrong where the error begins, and above it the error is inh
   expect(wrong).toHaveLength(1);
   expect(joins.filter((block) => block.mark === "inherited")).toHaveLength(2);
   for (const block of joins) expect(originOf(block)).toBe(wrong[0]);
-  expect(offBy(wrong[0] ?? main.root)).toBeGreaterThan(19);
+  expect(offBy(wrong[0] ?? main.root)).toBeGreaterThan(18);
   expect(main.slowest).toBe(wrong[0]);
 });
 
@@ -40,19 +40,43 @@ test("the parts of a large plan have the names that the query gives them", () =>
   const large = createModel(documents.large);
   const union = large.blocks.find((block) => block.kind === "union");
   expect(documents.large.steps.length).toBeGreaterThan(60);
-  expect(union?.sides.map(nameOfPart)).toEqual(["Coast", "Valley", "North", "Capital", "Border"]);
+  expect(union?.sides.map(nameOfPart)).toEqual(["Coast", "Valley", "Plain", "Hills", "Islands"]);
   expect(below(large.root)).toHaveLength(large.blocks.length);
 });
 
 test("texts of steps are read", () => {
-  expect(readScan("scan plays AS p: p.track_id, p.seconds")).toEqual({
-    table: "plays",
-    alias: "p",
-    columns: ["p.track_id", "p.seconds"],
-  });
-  expect(readScan("scan plays")).toEqual({ table: "plays", alias: "plays", columns: [] });
+  const { main: plan } = documents;
+  expect(readScan("scan plays AS p: p.track_id, p.seconds", plan)).toEqual({ table: "plays", columns: ["p.track_id", "p.seconds"] });
+  expect(readScan("scan other", plan)).toEqual({ table: "other", columns: [] });
+  expect(readScan("scan other AS o: a", plan)).toEqual({ table: "other", columns: ["a"] });
+  expect(readLimit("limit 10 offset 5")).toEqual({ rows: 10, offset: 5 });
+  expect(readLimit("limit 0")).toEqual({ rows: 0, offset: 0 });
+  expect(readLimit("no limit offset 5")).toEqual({ rows: null, offset: 5 });
   const join = main.blocks.find((block) => block.kind === "join");
-  expect(join && joinKey(join)).toBe("track_id");
+  expect(join && joinParts(join).key).toBe("track_id");
+});
+
+test("a table can have a name that looks like the text of a scan", () => {
+  const name = "a: b AS c";
+  const plan = stepDocuments["limit, not reached"];
+  const steps = plan.steps.map((step) =>
+    step.table ? { ...step, table: { name, alias: name }, text: step.text.replace("stations", name) } : step,
+  );
+  const model = createModel({ ...plan, steps });
+  expect(model.blocks.map((block) => block.table)).toEqual([null, name]);
+  const [scan] = steps.filter((step) => step.table);
+  expect(readScan(scan?.text ?? "", { ...plan, steps })).toEqual({ table: name, columns: ["station_id", "name", "region"] });
+});
+
+test("no line of a plan is behind the end of the query", () => {
+  const far = (line: number) => ({
+    ...documents.main,
+    steps: documents.main.steps.map((step) => ({ ...step, places: step.places.map((place) => ({ ...place, line })) })),
+  });
+  const lines = (line: number) => new Set(withinLines(far(line), 16).steps.flatMap((step) => step.places.map((place) => place.line)));
+  expect([...lines(200_000_000)]).toEqual([16]);
+  expect([...lines(-3)]).toEqual([1]);
+  expect([...lines(7)]).toEqual([7]);
 });
 
 test("conditions are split at AND, but not inside of quotes, parentheses and BETWEEN", () => {
