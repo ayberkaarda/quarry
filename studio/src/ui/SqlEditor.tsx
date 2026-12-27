@@ -1,4 +1,4 @@
-import { autocompletion, closeBrackets, completionKeymap } from "@codemirror/autocomplete";
+import { autocompletion, closeBrackets, closeCompletion, completionKeymap } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { PostgreSQL, sql } from "@codemirror/lang-sql";
 import { HighlightStyle, indentUnit, syntaxHighlighting } from "@codemirror/language";
@@ -116,7 +116,8 @@ export function SqlEditor({ text, label, tables, marked, onChange, onRun }: Prop
           keymap.of([
             {
               key: "Mod-Enter",
-              run: () => {
+              run: (current) => {
+                closeCompletion(current);
                 calls.current.onRun();
                 return true;
               },
@@ -126,6 +127,12 @@ export function SqlEditor({ text, label, tables, marked, onChange, onRun }: Prop
           history(),
           closeBrackets(),
           autocompletion({ activateOnTyping: true, icons: false }),
+          // Also the names that are still being looked for.
+          EditorView.domEventHandlers({
+            blur: (_event, current) => {
+              closeCompletion(current);
+            },
+          }),
           indentUnit.of("  "),
           // Tab leaves the editor, so that nobody is caught in it.
           keymap.of([...completionKeymap, ...historyKeymap, ...defaultKeymap]),
