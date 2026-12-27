@@ -348,10 +348,20 @@ TEST_CASE("few groups with long texts need little memory for any number of rows"
                                .memory_limit = limit * kilobyte,
                                .spill_files = std::make_shared<TestFiles>(),
                                .morsel_rows = 10,
-                               .worker_memory = 1});
+                               .worker_memory = 1,
+                               .trace = true});
             REQUIRE(database.create(plain.catalogue().find("texts")));
             INFO(threads << " threads and " << limit << " KB");
-            const std::string text = text_of(Connection(database).query(sql));
+            auto result = Connection(database).query(sql);
+            REQUIRE(result);
+            std::uint64_t spilled = 0;
+            for (const TracedStep& step : result->steps())
+                spilled += step.trace.memory ? step.trace.memory->spilled : 0;
+            // Groups that have no room are put together before they are written, and not row by row, which
+            // would be 12.8 MB.
+            if (threads == 1 && limit == 24)
+                CHECK(spilled < 10'000'000);
+            const std::string text = text_of(std::move(result));
             CHECK(text.substr(0, 200) == expected.substr(0, 200));
         }
     }
@@ -595,6 +605,59 @@ TEST_CASE("steps whose rows have no order give the same error with any number of
     }
 }
 
+TEST_CASE("an error of rows without an order is looked for once more") {
+    // With one thread the first run always ends with the same error. The rows are chosen so that it is
+    // another one than with an order, which only the second run finds.
+    const Database database = with_tables({.threads = 1});
+    REQUIRE(Connection(database).run(
+        "create table bad as select 'x' || cast(n as varchar) as s, n as k from numbers;"
+        "create table few as select s, k from bad where k < 300;"
+        "create table good as select n % 50 as k from numbers;"
+        "create table some as select n as i, n % 50 as k, "
+        "case when n = 0 then '0' else 'x' || cast(n as varchar) end as s "
+        "from numbers where n < 300",
+        [](const QueryResult&) {}));
+    struct Pair {
+        std::string_view name;
+        std::string_view sql;     // the failing rows have no order here
+        std::string_view ordered; // but here, because they are the result
+    };
+    for (const auto& [name, sql, ordered] : {
+             Pair{"groups",
+                  "select max(cast(m as integer)) from (select s, min(s) as m from bad group by s) x",
+                  "select cast(m as integer) from (select s, min(s) as m from bad group by s) x"},
+             Pair{"right rows without a partner",
+                  "select max(case when n.n is null then cast(few.s as integer) end) from numbers n full "
+                  "join few "
+                  "on n.n + 100 = few.k",
+                  "select case when n.n is null then cast(few.s as integer) end from numbers n full join few "
+                  "on n.n + 100 = few.k"},
+             // Without an order all left rows meet their first partner before one meets its second.
+             Pair{"pairs", "select max(cast(some.s as integer)) from some join good on some.k = good.k",
+                  "select cast(some.s as integer) from some join good on some.k = good.k"},
+             Pair{"keys of the right side of EXISTS",
+                  "select i from some where exists (select 1 from (select distinct s from bad) z where "
+                  "cast(z.s as "
+                  "integer) = some.i)",
+                  "select cast(s as integer) from (select distinct s from bad) z"},
+             Pair{"keys of the right side of NOT EXISTS below an aggregate",
+                  "select count(*) from some where not exists (select 1 from (select distinct s from bad) z "
+                  "where "
+                  "cast(z.s as integer) = some.i)",
+                  "select cast(s as integer) from (select distinct s from bad) z"},
+             Pair{"keys of the right side of a mark",
+                  "select i, exists (select 1 from (select distinct s from bad) z where cast(z.s as integer) "
+                  "= "
+                  "some.i) as m from some",
+                  "select cast(s as integer) from (select distinct s from bad) z"},
+         }) {
+        INFO(name);
+        const std::string expected = text_of(Connection(database).query(ordered));
+        REQUIRE(expected.starts_with("error"));
+        CHECK(text_of(Connection(database).query(sql)) == expected);
+    }
+}
+
 TEST_CASE("the first error is the one of the query") {
     // The row with it is the last one of its part, and the next part begins with another one.
     const Database database = with_tables({.vector_size = 1, .threads = 4, .morsel_rows = 100});
@@ -773,6 +836,27 @@ TEST_CASE("the next query waits until the memory of a cancelled one is free") {
 
 // It depends on the machine and on what else runs there, so it is only run by name:
 // unit_tests "[clock]"
+TEST_CASE("the second run waits until the memory of the first one is free") {
+    const Database database = with_tables({.threads = 4, .memory_limit = 64'000'000});
+    make_wide(database);
+    database.workers().hold_discarded(true);
+    std::atomic<bool> over = false;
+    std::string text;
+    std::thread query([&] {
+        text = text_of(Connection(database).query(
+            "select max(1 / (c - 1)) from (select s, count(*) as c from wide group by s) x"));
+        over = true;
+    });
+    // The first run has failed when it has left its memory to the workers.
+    while (database.workers().discarded_bytes() < 3'000'000 && !over)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    CHECK_FALSE(over);
+    database.workers().hold_discarded(false);
+    query.join();
+    CHECK(text.starts_with("error"));
+}
+
 TEST_CASE("how long a cancel takes", "[.clock]") {
     const Folder folder("clock");
     const Database database(Options{.threads = 8, .spill_folder = folder.file("")});

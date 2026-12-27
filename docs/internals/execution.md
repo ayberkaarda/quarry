@@ -42,10 +42,11 @@ The error of the smallest morsel is the one that the query gives. It stops all l
 on, because they may have an error too, which then counts. What is behind the last row of a full `LIMIT` does not
 count, and neither does a cancel after it.
 
-Below most aggregates rows have no order, so which error comes first there is a matter of luck. If a step without an
-order ends with an error about the values of a row, the query runs once more. This time all steps keep the order, and
-the first error is always the same one. A query that works pays nothing for this, and one that fails takes up to twice as
-long.
+Below most aggregates rows have no order, so which error comes first there is a matter of luck. The same is true for the
+keys of the right side of a join that only asks whether there is a partner. If a step without an order ends with an
+error about the values of a row, the query runs once more. This time all steps keep the order, and the first error is
+always the same one. A query that works pays nothing for this. One that fails takes longer than one that works: two to
+four times as long in measurements, because keeping an order is work too, above all if rows go to files.
 
 The same query gives the same error with any number of threads. The exceptions:
 
