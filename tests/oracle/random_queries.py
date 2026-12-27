@@ -184,6 +184,7 @@ class Generator:
 
     def decimal(self, make) -> str:
         source = self.source
+        to = source.choice(["9,2", "18,4", "38,10", "4,1"])
         choices = [
             lambda: (
                 f"({make('DECIMAL')} {source.choice('+-*')} {make(source.choice(['DECIMAL', 'INTEGER']))})"
@@ -191,9 +192,7 @@ class Generator:
             lambda: f"({make('DECIMAL')} % {source.choice(['7', '0.3', '2.50'])})",
             lambda: f"{source.choice(['abs', 'floor', 'ceil'])}({make('DECIMAL')})",
             lambda: f"round({make('DECIMAL')}, {source.choice([0, 1, 1, 2, 3])})",
-            lambda: (
-                f"cast({make(source.choice(NUMBERS))} as decimal({source.choice(['9,2', '18,4', '38,10', '4,1'])}))"
-            ),
+            lambda: f"cast({make(source.choice(NUMBERS))} as decimal({to}))",
         ]
         return source.choice(choices)()
 
@@ -213,12 +212,10 @@ class Generator:
 
     def date(self, make) -> str:
         source = self.source
-        unit = source.choice(["DAY", "MONTH", "YEAR"])
+        time = f"interval '{source.randint(1, 14)}' {source.choice(['DAY', 'MONTH', 'YEAR'])}"
         choices = [
             lambda: f"({make('DATE')} {source.choice('+-')} {source.choice(['1', '31', '365', 'x.k'])})",
-            lambda: (
-                f"cast(({make('DATE')} {source.choice('+-')} interval '{source.randint(1, 14)}' {unit}) as date)"
-            ),
+            lambda: f"cast(({make('DATE')} {source.choice('+-')} {time}) as date)",
             lambda: f"cast({make('TIMESTAMP')} as date)",
         ]
         return source.choice(choices)()
@@ -234,15 +231,15 @@ class Generator:
 
     def varchar(self, make) -> str:
         source = self.source
+        # A DOUBLE is written with other digits.
+        of = source.choice([kind for kind in KINDS if kind not in ("DOUBLE", "VARCHAR")])
         choices = [
             lambda: f"({make('VARCHAR')} || {make('VARCHAR')})",
             lambda: f"substring({make('VARCHAR')}, {source.randint(1, 4)}, {source.randint(0, 4)})",
             # Other letters than A to Z are not changed. See docs/sql/README.md.
             lambda: f"{source.choice(['upper', 'lower'])}(x.s)",
             lambda: f"trim({make('VARCHAR')})",
-            lambda: (
-                f"cast({make(source.choice(['INTEGER', 'BIGINT', 'DECIMAL', 'DATE', 'TIMESTAMP', 'BOOLEAN']))} as varchar)"
-            ),
+            lambda: f"cast({make(of)} as varchar)",
         ]
         return source.choice(choices)()
 
@@ -300,10 +297,10 @@ class Generator:
         where = f" where {self.expression('BOOLEAN', tables, depth)}" if self.chance(0.5) else ""
         if where and self.chance(0.2):
             kind = source.choice(KINDS)
-            where += (
-                f" {source.choice(['and', 'or'])} {self.expression(kind, tables, 1)} {source.choice(['', 'not '])}in "
-                f"(select {self.expression(kind, ['z'], 1).replace('x.', 'z.')} from b as z)"
-            )
+            word = source.choice(["in", "not in"])
+            values = self.expression(kind, ["z"], 1).replace("x.", "z.")
+            where += f" {source.choice(['and', 'or'])} {self.expression(kind, tables, 1)} {word}"
+            where += f" (select {values} from b as z)"
         listed = [self.expression(source.choice(KINDS), tables, depth) for _ in range(source.randint(1, 4))]
         shape = source.choice(["rows", "rows", "distinct", "group", "group", "all"])
         tail = ""
@@ -317,8 +314,9 @@ class Generator:
         columns = ", ".join(f"{text} as c{number}" for number, text in enumerate(listed))
         query = f"select {'distinct ' if shape == 'distinct' else ''}{columns} from {rows}{where}{tail}"
         if self.chance(0.4) and not self.rounds:
+            nulls = ["", " nulls first", " nulls last"]
             order = [
-                f"{number + 1}{source.choice(['', ' desc'])}{source.choice(['', ' nulls first', ' nulls last'])}"
+                f"{number + 1}{source.choice(['', ' desc'])}{source.choice(nulls)}"
                 for number in range(len(listed))
             ]
             source.shuffle(order)
