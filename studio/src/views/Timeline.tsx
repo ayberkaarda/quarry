@@ -150,10 +150,10 @@ function Flows({ flows, selected, onSelect }: { flows: Flow[]; selected: Flow | 
   const head = "px-2 py-2 text-right text-[13px] text-second";
   return (
     <div className="overflow-x-auto" tabIndex={0} role="region" aria-label={t("flow.title")}>
-      <table className="w-full min-w-[560px] border-t-2 border-ink">
+      <table className="w-full min-w-[560px] border-t-2 max-[560px]:min-w-[500px] border-ink">
         <thead>
           <tr>
-            <th scope="col" className={`${head} w-[152px] text-left!`}>
+            <th scope="col" className={`${head} w-[152px] text-left! max-[560px]:w-[104px]`}>
               {t("flow.name")}
             </th>
             <th scope="col" className={`${head} pl-0! text-left!`}>

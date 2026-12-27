@@ -208,7 +208,7 @@ function OrderRow({ order, name, forced, comparing, own, longest, canRun, onForc
         {order.written && <span className="mt-1 block text-[13px] text-second">{t("why.written")}</span>}
       </th>
       <td className={`${cell} mono text-right text-sm`}>{milliseconds(order.milliseconds)}</td>
-      <td className={`${cell} mono text-right text-sm ${measured === null ? "text-second" : "font-semibold"}`}>
+      <td className={`${cell} text-right text-sm ${measured === null ? "text-second" : "mono font-semibold"}`}>
         {measured === null ? t("why.notRun") : milliseconds(measured)}
       </td>
       <td className={`${cell} pl-2 text-right`}>
@@ -217,7 +217,7 @@ function OrderRow({ order, name, forced, comparing, own, longest, canRun, onForc
         ) : (
           <button
             type="button"
-            className={`button button-small w-full ${comparing ? "button-next" : ""}`}
+            className={`button button-small w-full max-[560px]:px-1 max-[560px]:text-[13px] ${comparing ? "button-next" : ""}`}
             aria-pressed={comparing}
             aria-disabled={!canRun && !forced?.answer}
             onClick={onForce}
