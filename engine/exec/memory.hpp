@@ -33,7 +33,9 @@ class GivenUp {
     /// After an error, when no worker does anything for the query any more.
     void set() { failed_.store(true, std::memory_order_relaxed); }
     explicit operator bool() const {
-        return workers_ != nullptr && (failed_.load(std::memory_order_relaxed) || cancel_.is_cancelled());
+        // Without threads there is no later.
+        return Workers::has_threads() && workers_ != nullptr &&
+               (failed_.load(std::memory_order_relaxed) || cancel_.is_cancelled());
     }
     [[nodiscard]] Workers* workers() const { return workers_; }
 
@@ -209,7 +211,8 @@ struct Claimed {
 
 /// Memory of one worker for the rows that go to a file at once, because there is no room for them. No
 /// budget knows of it. So whoever uses it takes at most `rows` rows with `bytes` bytes of texts, or one row,
-/// and writes them before the next ones.
+/// and writes them before the next ones. Only an aggregate that puts groups together keeps up to twice as
+/// much.
 class PassingMemory {
   public:
     static constexpr std::size_t rows = 256;

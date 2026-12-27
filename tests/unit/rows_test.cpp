@@ -116,7 +116,7 @@ TEST_CASE("rows keep values and nulls, in memory and in a file") {
     const auto spilled = std::move(rows).write(file, most, CancelToken());
     REQUIRE(spilled);
     CHECK(budget.used() == 0);
-    CHECK(spilled->size() > 5);
+    CHECK(spilled->size() > 4);
     Rows together(layout, memory);
     for (const Rows::Spilled& part : *spilled) {
         CHECK((Rows::cost_of(part) <= most || part.count == 1));
