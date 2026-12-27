@@ -16,10 +16,18 @@ jobs:
   notes:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The builds below run the unit tests only. The other checks have to be done before.
+      - name: Refuse a commit that is not on main or has not passed all checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh scripts/check-release.sh "$GITHUB_REPOSITORY" "$(git rev-parse HEAD)"
       # Fails if the tag is not the version of the project.
       - run: python3 scripts/package.py notes "$GITHUB_REF_NAME"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
