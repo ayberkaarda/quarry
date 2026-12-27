@@ -154,11 +154,14 @@ std::string error_json(const Error& error, std::string_view query) {
 Studio::Studio(Options options, CancelToken cancel)
     : database_(std::move(options)), cancel_(std::move(cancel)) {}
 
-Result<void> Studio::put(TablePtr table, Origin origin) {
-    static_cast<void>(database_.drop(table->name));
-    // From now on tables_json() finds it there.
-    sources_.insert_or_assign(lower_case(table->name), Source{table, origin});
-    return database_.create(std::move(table));
+Result<void> Studio::put(const std::vector<TablePtr>& tables, Origin origin) {
+    // What can fail comes first, so that no table is lost.
+    std::map<std::string, Source> sources = sources_;
+    for (const TablePtr& table : tables)
+        sources.insert_or_assign(lower_case(table->name), Source{table, origin});
+    QUARRY_CHECK(database_.replace(tables));
+    std::swap(sources_, sources);
+    return {};
 }
 
 std::string Studio::tables_json() {
@@ -191,9 +194,8 @@ std::string Studio::tables_json() {
 
 Studio::Answer Studio::open_sample() {
     return guarded([&]() -> Answer {
-        QUARRY_TRY(tables, sample_tables({&database_.workers(), cancel_}));
-        for (TablePtr& table : tables)
-            QUARRY_CHECK(put(std::move(table), Origin::sample));
+        QUARRY_TRY_CONST(tables, sample_tables({&database_.workers(), cancel_}));
+        QUARRY_CHECK(put(tables, Origin::sample));
         return tables_json();
     });
 }
@@ -398,7 +400,7 @@ Studio::Answer Studio::keep_csv(std::uint32_t id, std::string name) {
         }
         auto table = std::make_shared<Table>(*csv->load->table);
         table->name = std::move(name);
-        QUARRY_CHECK(put(std::move(table), Origin::csv));
+        QUARRY_CHECK(put({std::move(table)}, Origin::csv));
         files_.erase(id);
         return tables_json();
     });
@@ -428,24 +430,26 @@ Studio::Answer Studio::prepare(std::string_view text, const StudioRun& how) {
 }
 
 Studio::Answer Studio::run(std::string_view text, const StudioRun& how) {
+    forget_done();
     return guarded([&]() -> Answer {
         if (!how.keep_others)
             results_.clear();
         QUARRY_TRY(asked, connection(how));
-        std::vector<std::string> messages;
         std::optional<QueryResult> last;
         const auto begin = std::chrono::steady_clock::now();
         QUARRY_CHECK(asked.run(text, [&](QueryResult result) {
+            ++statements_;
             if (result.has_rows()) {
                 last = std::move(result);
             } else {
-                messages.push_back(result.message());
+                messages_.push_back(result.message());
             }
         }));
         const auto time = std::chrono::steady_clock::now() - begin;
         JsonWriter out;
         out.open('{');
-        out.list("messages", messages, [&](const std::string& message) { out.value(message); });
+        write_done(out);
+        out.key("explained").value(last && last->is_explained());
         out.key("plan");
         if (last && last->document()) {
             out.raw(*last->document());
@@ -453,7 +457,7 @@ Studio::Answer Studio::run(std::string_view text, const StudioRun& how) {
             out.null();
         }
         out.key("tables");
-        if (messages.empty()) {
+        if (messages_.empty()) {
             out.null();
         } else {
             out.raw(tables_json());
@@ -472,6 +476,30 @@ Studio::Answer Studio::run(std::string_view text, const StudioRun& how) {
             out.null();
         }
         out.close('}');
+        forget_done();
+        return out.take();
+    });
+}
+
+void Studio::write_done(JsonWriter& out) const {
+    out.key("statements").value(statements_);
+    out.list("messages", messages_, [&](const std::string& message) { out.value(message); });
+}
+
+/// Once it was said, so that nobody takes it for that of a run that could not even begin.
+void Studio::forget_done() {
+    statements_ = 0;
+    messages_.clear();
+}
+
+Studio::Answer Studio::done() {
+    return guarded([&]() -> Answer {
+        JsonWriter out;
+        out.open('{');
+        write_done(out);
+        out.key("tables").raw(tables_json());
+        out.close('}');
+        forget_done();
         return out.take();
     });
 }

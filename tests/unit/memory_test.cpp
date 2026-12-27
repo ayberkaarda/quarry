@@ -235,6 +235,36 @@ TEST_CASE("a table is there completely or not at all when memory is full") {
               [&] { REQUIRE((database.catalogue().find("t") != nullptr) == created); }) > 5);
 }
 
+TEST_CASE("all tables are replaced or none when memory is full") {
+    const auto table = [](std::string name, std::size_t rows) {
+        auto made = std::make_shared<storage::Table>();
+        made->name = std::move(name);
+        made->rows = rows;
+        return made;
+    };
+    const std::vector<storage::TablePtr> before = {table("a table with a long name", 1), table("another", 1)};
+    const std::vector<storage::TablePtr> after = {table("a table with a long name", 2), table("another", 2),
+                                                  table("a third one", 2)};
+    Database database;
+    const auto rows = [&] {
+        std::vector<std::size_t> found;
+        for (const storage::TablePtr& one : database.catalogue().tables())
+            found.push_back(one->rows);
+        return found;
+    };
+    REQUIRE(database.replace(before));
+    std::size_t old = 0;
+    const std::size_t failures =
+        fail_everywhere([&] { return database.replace(after); },
+                        [&] {
+                            const bool is_old = rows() == std::vector<std::size_t>{1, 1};
+                            old += is_old ? 1 : 0;
+                            REQUIRE((is_old || rows() == std::vector<std::size_t>{2, 2, 2}));
+                        });
+    CHECK(failures > 3);
+    CHECK(old == failures);
+}
+
 TEST_CASE("a save without enough memory leaves the old file or writes the new one") {
     const Folder folder("memory");
     const std::string path = folder.file("a.qry");

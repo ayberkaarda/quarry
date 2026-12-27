@@ -216,16 +216,26 @@ struct Runner {
             QUARRY_CHECK(run_plan(*optimised.plan, stage, &trace));
         }
         const std::chrono::nanoseconds time = std::chrono::steady_clock::now() - begin;
+        const bool is_json = explain.output == sql::Explain::Output::json;
+        std::string document;
+        if (is_json || options.document)
+            document = document_of(*explain.query, optimised, explain.analyze ? &trace : nullptr, time);
+        QUARRY_TRY(result, explained(explain, optimised, trace, document));
+        if (!document.empty())
+            result.set_document(std::move(document));
+        result.set_explained();
+        return result;
+    }
+
+    [[nodiscard]] Result<QueryResult> explained(const sql::Explain& explain, const opt::Optimised& optimised,
+                                                const exec::QueryTrace& trace,
+                                                const std::string& document) const {
         if (explain.output == sql::Explain::Output::orders)
             return orders_of(optimised.decisions);
         if (explain.output == sql::Explain::Output::json) {
-            std::string document =
-                document_of(*explain.query, optimised, explain.analyze ? &trace : nullptr, time);
             const auto column = std::make_shared<Column>(Type{TypeId::varchar});
             column->append_value(std::string_view(document));
-            QueryResult result({{"plan", column->type()}}, {column}, 1, options.vector_size);
-            result.set_document(std::move(document));
-            return result;
+            return QueryResult({{"plan", column->type()}}, {column}, 1, options.vector_size);
         }
         return explain.analyze ? table_of(steps_of(optimised, trace.steps)) : plan_table(optimised);
     }
@@ -562,6 +572,18 @@ Result<void> Database::create(storage::TablePtr table) {
                         "use DROP TABLE first");
         }
         state_->catalogue.put(std::move(table));
+        state_->changed = true;
+        return {};
+    });
+}
+
+Result<void> Database::replace(const std::vector<storage::TablePtr>& tables) {
+    const std::scoped_lock lock(state_->mutex);
+    return guarded([&]() -> Result<void> {
+        storage::Catalogue all = state_->catalogue;
+        for (const storage::TablePtr& table : tables)
+            all.put(table);
+        std::swap(state_->catalogue, all);
         state_->changed = true;
         return {};
     });

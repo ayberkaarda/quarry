@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <format>
 #include <string>
 #include <string_view>
 
@@ -29,6 +30,34 @@ std::uint32_t add(Studio& studio, std::string name, std::string_view text) {
     REQUIRE(id);
     std::ranges::copy(text, studio.csv_bytes(*id));
     return *id;
+}
+
+/// The value after a key, from a place on. Moves the place behind it.
+std::string_view next_value(std::string_view text, std::string_view key, std::size_t& place) {
+    const std::string name = std::format("\"{}\":", key);
+    const std::size_t begin = text.find(name, place);
+    REQUIRE(begin != std::string_view::npos);
+    const std::size_t value = begin + name.size();
+    place = text.find_first_of(",}", value);
+    return text.substr(value, place - value);
+}
+
+/// Each step of a query that has run, its side of a join and how far it came, as in "scan right complete".
+std::string endings(Studio& studio, std::string_view query) {
+    const std::string answer = value(studio.run(query, {}));
+    const std::size_t begin = answer.find("\"steps\":[");
+    const std::string_view steps =
+        std::string_view(answer).substr(begin, answer.find("\"decisions\":") - begin);
+    std::string result;
+    for (std::size_t place = 0; steps.find("\"operation\":", place) != std::string_view::npos;) {
+        for (const std::string_view key : {"operation", "side", "ending"}) {
+            const std::string_view found = next_value(steps, key, place);
+            if (found != "null")
+                result += (key == "operation" ? "" : " ") + std::string(found.substr(1, found.size() - 2));
+        }
+        result += ", ";
+    }
+    return result;
 }
 
 } // namespace
@@ -58,7 +87,8 @@ TEST_CASE("the studio runs a query once for its rows and its plan", "[studio]") 
         value(studio.run("create table t as select 1 a, 'x' b union all select 2, null; select 1 / 0.5;"
                          "select * from t order by a",
                          {}));
-    CHECK(made.starts_with(R"({"messages":["table t created with 2 rows"],"plan":{"version":)"));
+    CHECK(made.starts_with(
+        R"({"statements":3,"messages":["table t created with 2 rows"],"explained":false,"plan":{"version":)"));
     CHECK(made.contains(R"("actual":{"rows":2)"));
     CHECK(made.ends_with(
         R"("result":{"id":1,"columns":[{"name":"a","type":"INTEGER"},{"name":"b","type":"VARCHAR"}],"rowCount":2}})"));
@@ -71,7 +101,95 @@ TEST_CASE("the studio runs a query once for its rows and its plan", "[studio]") 
     CHECK(studio.rows(1, 0, 1));
     studio.free_result(1);
     CHECK(error(studio.rows(1, 0, 1)).contains("not there any more"));
-    CHECK(value(studio.run(" ", {})).starts_with(R"({"messages":[],"plan":null,"tables":null,)"));
+    CHECK(value(studio.run(" ", {}))
+              .starts_with(R"({"statements":0,"messages":[],"explained":false,"plan":null,"tables":null,)"));
+}
+
+TEST_CASE("the studio says what a script has done before it failed", "[studio]") {
+    Studio studio;
+    value(studio.run("create table old as select 1 a", {}));
+    const auto state = [&] { return value(studio.done()); };
+    error(studio.run("create table kept as select 1 a; drop table old; select 1; select 1 / 0", {}));
+    CHECK(state() ==
+          R"({"statements":3,"messages":["table kept created with 1 rows","table old dropped"],"tables":)"
+          R"([{"name":"kept","rows":1,"columns":[{"name":"a","type":"INTEGER"}],"origin":"query"}]})");
+    CHECK(state().starts_with(R"({"statements":0,"messages":[],)"));
+    value(studio.run("select 1", {}));
+    CHECK(state().starts_with(R"({"statements":0,"messages":[],)"));
+    error(studio.run("select no from kept", {}));
+    CHECK(state().starts_with(R"({"statements":0,"messages":[],"tables":[{"name":"kept")"));
+    error(studio.run("select ; drop table kept", {})); // Nothing of a text that is no SQL runs.
+    CHECK(state().contains("kept"));
+}
+
+TEST_CASE("the studio gives the plan of a query that is explained", "[studio]") {
+    Studio studio;
+    const auto run = [&](std::string_view how) {
+        return value(studio.run(std::format("explain {} select 1 x limit 7", how), {}));
+    };
+    for (const std::string_view how : {"", "(orders)", "(format json)"}) {
+        const std::string answer = run(how);
+        CHECK(answer.contains(R"("explained":true,"plan":{"version":)"));
+        CHECK(answer.contains(R"("measured":null)"));
+    }
+    CHECK(run("analyze").contains(R"("measured":{"milliseconds")"));
+}
+
+TEST_CASE("the plan says which steps a LIMIT has ended", "[studio]") {
+    Studio studio;
+    value(studio.open_sample());
+    const auto check = [&](std::string_view query, std::string_view expected) {
+        INFO(query);
+        CHECK(endings(studio, query) == expected);
+    };
+    // The right side is read completely, also if it is the one with more steps.
+    check("select * from plays p join stations s on s.station_id = p.station_id limit 10",
+          "limit complete, project stopped, inner join stopped, scan left stopped, scan right complete, ");
+    check(
+        "select p.seconds from plays p join (select t.track_id from tracks t join credits k on "
+        "k.track_id = t.track_id where k.instrument = 'flute') x on x.track_id = p.track_id limit 10",
+        "limit complete, project stopped, inner join stopped, scan left stopped, inner join right complete, "
+        "scan left complete, project right complete, filter complete, scan complete, ");
+    // All rows of a small table are in the first chunk.
+    check("select * from stations limit 10", "limit complete, project stopped, scan complete, ");
+    check("select * from stations limit 50", "limit complete, project complete, scan complete, ");
+    check("select * from stations offset 5", "limit complete, project complete, scan complete, ");
+    check("select * from plays offset 5", "limit complete, project complete, scan complete, ");
+    // A sort and an aggregate read everything before their first row.
+    check("select track_id, count(*) from plays group by track_id limit 3",
+          "limit complete, project stopped, aggregate stopped, scan complete, ");
+    check("select * from (select * from plays limit 5) x order by listeners",
+          "sort complete, project complete, limit complete, project stopped, scan stopped, ");
+    check("select track_id from plays limit 0", "limit complete, project not run, scan not run, ");
+    check(
+        "select track_id from plays union all select track_id from credits limit 5",
+        "limit complete, union all stopped, project stopped, scan stopped, project not run, scan not run, ");
+    check("select count(*) from plays where seconds < 0",
+          "project complete, aggregate complete, filter complete, scan complete, ");
+}
+
+TEST_CASE("the plan says what a scan and a limit are about", "[studio]") {
+    Studio studio;
+    value(studio.run("create table \"a: b\" as select 1 x; create table t as select 1 x", {}));
+    const std::string scan = value(studio.prepare("select * from \"a: b\" c offset 5", {}));
+    CHECK(scan.contains(R"("limit":{"rows":null,"offset":5})"));
+    CHECK(scan.contains(R"("table":{"name":"a: b","alias":"c"},"limit":null)"));
+    CHECK(value(studio.prepare("select * from t order by x limit 3", {}))
+              .contains(R"("limit":{"rows":3,"offset":0})"));
+
+    // The same short name in two parts of a query.
+    const std::string joins = value(studio.prepare(
+        "select 1 from t a join \"a: b\" b on a.x = b.x where a.x > (select max(a.x) from \"a: b\" a "
+        "join t c on a.x = c.x)",
+        {}));
+    CHECK(joins.contains(R"({"name":"a","table":"t","step":"scan t AS a)"));
+    CHECK(joins.contains(R"({"name":"a","table":"a: b","step":"scan a: b AS a)"));
+    CHECK(joins.contains(R"("exhaustive":true)"));
+
+    std::string many = "select count(*) from t as x0";
+    for (int index = 1; index < 14; ++index)
+        many += std::format(" join t as x{0} on x{0}.x = x0.x", index);
+    CHECK(value(studio.prepare(many, {})).contains(R"("exhaustive":false,"considered":2,)"));
 }
 
 TEST_CASE("the studio plans without rules and in another order", "[studio]") {

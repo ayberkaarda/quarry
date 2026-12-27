@@ -166,6 +166,10 @@ EMSCRIPTEN_KEEPALIVE int quarry_run(unsigned rules, double memory, int with_rows
         return studio().run(texts.at(0), how);
     });
 }
+/// What the last run has done, also if it ended with an error.
+EMSCRIPTEN_KEEPALIVE int quarry_done() {
+    return ask([](const auto&) { return studio().done(); });
+}
 EMSCRIPTEN_KEEPALIVE int quarry_rows(unsigned result, std::size_t begin, std::size_t count) {
     return ask([&](const auto&) { return studio().rows(result, begin, count); });
 }

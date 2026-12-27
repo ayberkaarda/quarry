@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/api/database.hpp"
+#include "engine/common/json.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -52,6 +53,8 @@ class Studio {
     /// The plan document of one query, without running it.
     [[nodiscard]] Answer prepare(std::string_view text, const StudioRun& how);
     [[nodiscard]] Answer run(std::string_view text, const StudioRun& how);
+    /// What the last run has done before its error, and all tables. It is said only once.
+    [[nodiscard]] Answer done();
     [[nodiscard]] Answer rows(std::uint32_t result, std::size_t begin, std::size_t count);
     void free_result(std::uint32_t result) { results_.erase(result); }
 
@@ -68,8 +71,10 @@ class Studio {
         std::optional<storage::CsvLoad> load;
     };
 
-    [[nodiscard]] Result<void> put(storage::TablePtr table, Origin origin);
+    [[nodiscard]] Result<void> put(const std::vector<storage::TablePtr>& tables, Origin origin);
     [[nodiscard]] std::string tables_json();
+    void write_done(JsonWriter& out) const;
+    void forget_done();
     [[nodiscard]] Result<CsvFile*> file(std::uint32_t id);
     [[nodiscard]] std::string free_name(std::string_view file_name) const;
     [[nodiscard]] Result<Connection> connection(const StudioRun& how) const;
@@ -80,6 +85,8 @@ class Studio {
     std::map<std::uint32_t, CsvFile> files_;
     std::map<std::uint32_t, QueryResult> results_;
     std::uint32_t last_id_ = 0;
+    std::uint64_t statements_ = 0;      // of the last run that have worked
+    std::vector<std::string> messages_; // of these
 };
 
 /// An error as JSON. `query` is the text that its place belongs to.

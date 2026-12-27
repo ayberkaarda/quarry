@@ -77,10 +77,13 @@ class QueryResult {
     [[nodiscard]] const std::vector<ColumnInfo>& columns() const { return columns_; }
     [[nodiscard]] std::size_t rows() const { return rows_; }
     /// The plan as JSON, if Options::document is set, and for EXPLAIN (FORMAT JSON), where it is also the
-    /// only value of the only row.
+    /// only value of the only row. For EXPLAIN it is the plan of the explained query.
     /// schema/plan.schema.json describes it.
     [[nodiscard]] const std::optional<std::string>& document() const { return document_; }
     void set_document(std::string document) { document_ = std::move(document); }
+    /// Whether the rows are about a query, and not its own.
+    [[nodiscard]] bool is_explained() const { return is_explained_; }
+    void set_explained() { is_explained_ = true; }
     /// The steps of the query, if Options::trace is set, and of EXPLAIN ANALYZE.
     [[nodiscard]] const std::vector<TracedStep>& steps() const { return steps_; }
     void set_steps(std::vector<TracedStep> steps) { steps_ = std::move(steps); }
@@ -100,6 +103,7 @@ class QueryResult {
     std::size_t given_ = 0;
     std::vector<TracedStep> steps_;
     std::optional<std::string> document_;
+    bool is_explained_ = false;
 };
 
 /// Tables in memory, or in a file that `save` writes. Copies are the same database, and
@@ -131,6 +135,8 @@ class Database {
     [[nodiscard]] storage::Catalogue catalogue() const;
     /// Fails if there is such a table already.
     [[nodiscard]] Result<void> create(storage::TablePtr table);
+    /// Adds tables that take the place of others with the same names. After an error all is as before.
+    [[nodiscard]] Result<void> replace(const std::vector<storage::TablePtr>& tables);
     /// Adds rows to a table with the same columns.
     [[nodiscard]] Result<void> append(const storage::Table& rows, const CancelToken& cancel = {});
     [[nodiscard]] bool drop(std::string_view name);
