@@ -44,6 +44,13 @@ select round(2.675e0, 2), round(-23.075e0, 2), round(123456.785e0, 2), round(0.1
 DOUBLE | DOUBLE | DOUBLE | DOUBLE | DOUBLE | DOUBLE
 2.67 | -23.07 | 123456.79 | 0.13 | -0.38 | 1e+300
 
+# 10^23 and larger powers are no DOUBLE, and above 2^52 there is no half.
+query
+select round(-3.87795e-19, 23), round(8.327974e-31, 37), round(-51924038300341.125e0, 2), round(5.9604644775390625e-8, 23), round(1e-300, 400), round(1.5e-23, 23)
+----
+DOUBLE | DOUBLE | DOUBLE | DOUBLE | DOUBLE | DOUBLE
+-3.878e-19 | 8.327974e-31 | -51924038300341.13 | 5.960464477539063e-08 | 1e-300 | 2e-23
+
 error
 select 2147483647 + 1
 ----

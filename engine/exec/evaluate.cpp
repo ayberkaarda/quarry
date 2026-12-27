@@ -10,6 +10,8 @@
 #include "engine/exec/text_functions.hpp"
 
 #include <algorithm>
+#include <array>
+#include <charconv>
 #include <cmath>
 #include <format>
 #include <type_traits>
@@ -28,6 +30,22 @@ template <class T>
 inline constexpr bool is_word = std::is_same_v<T, std::int32_t> || std::is_same_v<T, std::int64_t>;
 template <class T>
 inline constexpr bool is_exact = is_word<T> || std::is_same_v<T, Int128>;
+
+/// Rounds to more than 22 digits by the exact digits of a value below 2^53 / 10^digits. The text of a double
+/// is exact, and the way back finds the nearest one.
+double round_text(double value, std::size_t digits) {
+    // Half way between two results 5^digits divides the value, and only this one is so small. The text would
+    // become the even one of the two, but the nearest double to the other one is the value itself.
+    if (digits == 23 && std::abs(value) == 0x1p-24)
+        return value;
+    std::array<char, 330> text{}; // no more than 308 digits, or the power of ten would be infinite
+    const auto written = std::to_chars(text.data(), text.data() + text.size(), value, std::chars_format::fixed,
+                                       static_cast<int>(digits));
+    double rounded = value;
+    if (written.ec == std::errc())
+        std::from_chars(text.data(), written.ptr, rounded);
+    return rounded;
+}
 
 std::string_view symbol(Operation operation) {
     switch (operation) {
@@ -363,10 +381,11 @@ class Node {
     Result<Vector> round() {
         const Operation operation = expression_.operation;
         if (type().is(TypeId::real)) {
-            const double factor = std::pow(10.0, static_cast<double>(expression_.count));
+            const std::size_t digits = expression_.count;
+            const double factor = std::pow(10.0, static_cast<double>(digits));
             return map<double, double>(
                 type(), chunk_, selection_,
-                [operation, factor](double value) {
+                [operation, digits, factor](double value) {
                     if (operation == Operation::floor)
                         return std::floor(value);
                     if (operation == Operation::ceiling)
@@ -374,13 +393,25 @@ class Node {
                     if (operation == Operation::square_root)
                         return std::sqrt(value);
                     const double product = value * factor;
+                    // Above this the neighbours of the value are farther away than the last digit.
+                    static constexpr double all_whole = 0x1p53;
+                    if (!(std::abs(product) < all_whole))
+                        return value;
+                    // Larger powers of ten are not exact, so a product near a half can be on the wrong side.
+                    static constexpr std::size_t exact_powers = 22;
+                    if (digits > exact_powers)
+                        return round_text(value, digits);
+                    const double rest = std::fma(value, factor, -product);
+                    // From here on a double has no half. What is missing is in the rest.
+                    if (std::abs(product) >= all_whole / 2)
+                        return (std::abs(rest) == 0.5 && rest * value > 0 ? product + 2 * rest : product) /
+                               factor;
                     double rounded = std::round(product);
                     // 2.675 is a little less than it seems, and its product with 100 is exactly 267.5.
                     if (std::abs(product - std::trunc(product)) == 0.5 &&
-                        std::fma(value, factor, -product) * value < 0)
+                        rest * value < 0)
                         rounded = std::trunc(product);
-                    rounded /= factor;
-                    return std::isfinite(rounded) ? rounded : value; // too many digits to change anything
+                    return rounded / factor;
                 },
                 first());
         }
