@@ -195,10 +195,10 @@ def main() -> None:
             "*Correctness* compares all rows and types, with one thread, with 8, and with 8 and",
             f"{LITTLE} of memory, over tables in a file. *Scaling* looks at the two queries that read",
             "one table and put its rows into groups or a sum. This processor has 6 cores, so 8 threads",
-            "share them. The levels of *Estimates* go from joins of two tables to those with six other joins below them.",
-            "The *Browser* is headless Chromium on this machine, which is no laptop. The sizes are those of",
-            "`gzip -9`. The plan of the *Studio* has 92 steps, and the browser draws at most 60 frames",
-            "per second.",
+            "share them. The levels of *Estimates* go from joins of two tables to those with six other",
+            "joins below them. The *Browser* is headless Chromium on this machine, which is no laptop.",
+            "The sizes are those of `gzip -9`. The plan of the *Studio* has 92 steps, and the browser",
+            "draws at most 60 frames per second.",
         )
     }
 
