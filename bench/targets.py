@@ -212,6 +212,13 @@ def main() -> None:
         )
     }
 
+{
+        text(
+            "One more target is not measured by this command: a cancel within 100 ms. It is **not kept",
+            "while a query writes to files**, see [how a cancel works](../internals/execution.md#cancel).",
+        )
+    }
+
 ## Pages
 
 {table_of(["", ""], [[f"[{Path(link).name}]({link})", about] for link, about in OTHERS], {0, 1})}

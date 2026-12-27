@@ -28,6 +28,9 @@ processor has 6 cores, so 8 threads share them. The levels of *Estimates* go fro
 six other joins below them. The *Browser* is headless Chromium on this machine, which is no laptop. The sizes are
 those of `gzip -9`. The plan of the *Studio* has 92 steps, and the browser draws at most 60 frames per second.
 
+One more target is not measured by this command: a cancel within 100 ms. It is **not kept while a query writes to
+files**, see [how a cancel works](../internals/execution.md#cancel).
+
 ## Pages
 
 |  |  |
