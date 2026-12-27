@@ -59,15 +59,40 @@ test("a script that was cancelled tells what it has done", async ({ page }) => {
 
 test("a run is cancelled while the columns of a new table are measured", async ({ page }) => {
   const studio = await (await Studio.open(page)).ready();
-  await studio.csv("requests.csv", requests());
-  await studio.button("csv.load").click();
-  await studio.go("studio");
   await studio.choose("pairs");
-  await studio.button("run.run").click();
-  await studio.button("run.cancel").click();
+  // Long enough to be still measured when the run begins.
+  const [head = "", ...lines] = requests().trimEnd().split("\n");
+  await studio.csv("requests.csv", [head, ...Array.from({ length: 12 }, () => lines.join("\n"))].join("\n"));
+  await expect(studio.button("csv.load")).toBeVisible();
+  await page.evaluate(
+    async ([load, measuring = "", run, cancel]) => {
+      const frame = () => new Promise(requestAnimationFrame);
+      const press = async (name: string | undefined) => {
+        for (;;) {
+          const button = [...document.querySelectorAll("button")].find((one) => one.textContent.trim() === name);
+          if (button) {
+            button.click();
+            return;
+          }
+          await frame();
+        }
+      };
+      await press(load);
+      while (!document.querySelector("main")?.textContent.includes(measuring)) await frame();
+      location.hash = "#/studio";
+      await press(run);
+      await press(cancel);
+    },
+    [studio.t("csv.load"), studio.t("loaded.measuring"), studio.t("run.run"), studio.t("run.cancel")],
+  );
   await expect(studio.title()).toHaveText(new RegExp(studio.t("cancelled.title", { time: "@" }).replace("@", ".+")), { timeout: 5000 });
+  // The measurement was cancelled too, unless it was quicker, and can be asked for again.
   await studio.go("csv");
-  await expect(page.locator("main")).not.toContainText(studio.t("loaded.measuring"));
+  const measured = page.getByRole("heading", { name: studio.t("storage.title") });
+  const again = studio.button("loaded.measure");
+  await expect(measured.or(again)).toBeVisible();
+  if (await again.isVisible()) await again.click();
+  await expect(measured).toBeVisible();
 });
 
 test("the way out of an error keeps what was written after it", async ({ page }) => {
@@ -117,10 +142,11 @@ test("a damaged plan file is refused, and the tables stay", async ({ page }) => 
   ];
   for (const plan of damaged) {
     await open(studio, plan);
-    await expect(page.getByRole("alert").first()).toBeVisible();
+    await expect(page.getByRole("alert")).toContainText(studio.t("timeline.wrongFile"));
     for (const view of ["timeline", "stages", "studio"] as const) {
       await studio.go(view);
       await expect(studio.title()).toBeVisible({ timeout: 3000 });
+      await expect(studio.title()).not.toHaveText(studio.t("broken.title"));
     }
   }
   await studio.write("SELECT a FROM mine");
