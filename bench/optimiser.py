@@ -6,19 +6,18 @@ the joins as the query has them. All other rules are on in both.
 
 import json
 import math
-import platform
 import statistics
 import subprocess
 import sys
 import tempfile
 from collections import defaultdict
-from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests" / "oracle"))
 
-from storage import memory, number, processor, table_of, text  # noqa: E402
+from machine import description, load  # noqa: E402
+from storage import number, table_of, text  # noqa: E402
 
 from engine import QUERIES, TPCH_QUERIES, binary, run  # noqa: E402
 from plans import setup  # noqa: E402
@@ -221,14 +220,11 @@ def section(scale: str, folder: Path) -> str:
 
 
 def main(scales: list[str]) -> None:
+    before = load()
     with tempfile.TemporaryDirectory() as temporary:
         folder = Path(temporary)
         sections = [section(scale, folder) for scale in scales]
         optimising = shapes(folder)
-    version = subprocess.run(
-        [binary(), "--version"], capture_output=True, text=True, check=True
-    ).stdout.strip()
-    system = f"{platform.system()} {platform.release()}"
     page = f"""# What the order of the joins is worth
 
 {
@@ -242,7 +238,7 @@ def main(scales: list[str]) -> None:
         )
     }
 
-{processor()}, {memory()}, {system}, one thread. {version}, {date.today().isoformat()}.
+{text(description(before), "The queries run on one thread.")}
 
 {
         text(

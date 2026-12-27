@@ -5,14 +5,11 @@ machine meanwhile. The time is what a program that sends the query sees until it
 """
 
 import json
-import os
-import platform
 import statistics
 import subprocess
 import sys
 import tempfile
 import time
-from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
@@ -20,7 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests" / "oracle"))
 
 import duckdb  # noqa: E402
-from storage import memory, processor, table_of, text  # noqa: E402
+from machine import description, load  # noqa: E402
+from storage import table_of, text  # noqa: E402
 
 from data import TPCH, generate  # noqa: E402
 from engine import QUERIES, TPCH_QUERIES, binary, compare  # noqa: E402
@@ -179,6 +177,7 @@ def tracing(file: Path) -> str:
 
 
 def main(scale: str) -> None:
+    before = load()
     data = generate(scale)
     with tempfile.TemporaryDirectory() as temporary:
         folder = Path(temporary)
@@ -202,10 +201,6 @@ def main(scale: str) -> None:
         connection.close()
     table_many, mean_many = against(results[AGAINST], many)
     table_one, mean_one = against(results[1], single)
-    version = subprocess.run(
-        [binary(), "--version"], capture_output=True, text=True, check=True
-    ).stdout.strip()
-    system = f"{platform.system()} {platform.release()}"
     page = f"""# Threads, memory and DuckDB
 
 {
@@ -218,8 +213,7 @@ def main(scale: str) -> None:
         )
     }
 
-{processor()} with {os.cpu_count()} threads, {memory()}, {system}. {version}, DuckDB {duckdb.__version__},
-scale {scale}, {date.today().isoformat()}. All results were compared with those of DuckDB.
+{text(description(before), f"Scale {scale}. All results were compared with those of DuckDB.")}
 
 ## {AGAINST} threads
 
