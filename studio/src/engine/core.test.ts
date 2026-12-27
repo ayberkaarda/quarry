@@ -66,6 +66,11 @@ describe("the sample", () => {
     ]);
   });
 
+  /** The rows that went into the joins and came out: the work of an order of joins, the same in every run. */
+  const joinedRows = (steps: Step[]) =>
+    steps
+      .filter(({ operation }) => operation.includes("join"))
+      .reduce((sum, { actual }) => sum + (actual ? actual.rows + actual.inputRows.reduce((a, b) => a + b, 0) : 0), 0);
   const slowest = (steps: Step[]) => Math.max(...steps.map(({ qError }) => qError ?? 1));
   test.each(sampleQueries.filter(({ shows }) => shows !== "long run"))("$id runs and shows $shows", ({ sql, shows }) => {
     const { plan, result } = valueOf(core.run(sql));
@@ -79,8 +84,7 @@ describe("the sample", () => {
     if (shows === "slow as written") {
       const written = valueOf(core.run(sql, { disabledRules: ["join-order"], withRows: false }));
       expect(written.result).toBeNull();
-      const time = written.plan?.measured?.milliseconds ?? 0;
-      expect(time).toBeGreaterThan(3 * (plan.measured?.milliseconds ?? Infinity));
+      expect(joinedRows(written.plan?.steps ?? [])).toBeGreaterThan(3 * joinedRows(plan.steps));
     }
   });
 });
