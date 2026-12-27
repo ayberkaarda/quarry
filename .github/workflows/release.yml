@@ -1,0 +1,117 @@
+name: release
+
+# Builds everything that a release offers and puts it into a draft. A person reads the draft and publishes it.
+# Nothing comes from a cache, so that no other workflow can change what is in the archives.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  notes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Fails if the tag is not the version of the project.
+      - run: python3 scripts/package.py notes "$GITHUB_REF_NAME"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: notes
+          path: build/release/notes.md
+          if-no-files-found: error
+
+  windows:
+    needs: notes
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python scripts/dev.py setup windows
+      - run: python scripts/dev.py build windows
+      - run: python scripts/package.py cli
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archive-windows
+          path: build/release/quarry-*.zip
+          if-no-files-found: error
+
+  linux:
+    needs: notes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sh scripts/install-clang.sh
+      - run: python3 scripts/dev.py setup linux
+      - run: python3 scripts/dev.py build linux
+      - run: python3 scripts/package.py cli
+      - name: Try it on systems that have nothing installed
+        run: sh scripts/try-linux.sh build/release/quarry-*.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archive-linux
+          path: build/release/quarry-*.tar.gz
+          if-no-files-found: error
+
+  studio:
+    needs: notes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 12.30.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.15.1
+          package-manager-cache: false
+      - run: python3 scripts/dev.py setup browser
+      - run: python3 scripts/dev.py build browser
+      - run: pnpm --dir studio install --frozen-lockfile
+      - run: pnpm --dir studio engine
+      - run: pnpm --dir studio build
+      - run: python3 scripts/package.py studio
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archive-studio
+          path: build/release/quarry-studio-*.zip
+          if-no-files-found: error
+
+  draft:
+    needs: [windows, linux, studio]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # The only job that may change something.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: build/release
+          merge-multiple: true
+      - run: python3 scripts/package.py checksums
+      - name: Make the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd build/release
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "Quarry ${GITHUB_REF_NAME#v}" --notes-file notes.md quarry-*.zip quarry-*.tar.gz SHA256SUMS
