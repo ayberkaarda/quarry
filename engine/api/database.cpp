@@ -361,7 +361,8 @@ struct Database::State {
     std::vector<storage::TablePtr> saved;
 
     // These need the lock.
-    [[nodiscard]] Result<void> write(const std::string& to, const std::string& expected);
+    [[nodiscard]] Result<void> write(const std::string& to, const std::string& expected,
+                                     const CancelToken& cancel);
     void read_from_file();
 };
 
@@ -405,7 +406,8 @@ class MarkSink : public storage::ByteSink {
 
 } // namespace
 
-Result<void> Database::State::write(const std::string& to, const std::string& expected) {
+Result<void> Database::State::write(const std::string& to, const std::string& expected,
+                                    const CancelToken& cancel) {
     QUARRY_TRY_CONST(file, storage::AtomicFile::create(to));
     // From here on no other program of this kind can write it.
     QUARRY_TRY_CONST(now, mark_of(to));
@@ -417,13 +419,21 @@ Result<void> Database::State::write(const std::string& to, const std::string& ex
     }
     std::vector<storage::TablePtr> tables = catalogue.tables();
     MarkSink sink(*file);
-    storage::TableWriter writer(sink, &workers);
-    for (const storage::TablePtr& table : tables)
-        QUARRY_CHECK(writer.write(*table));
-    QUARRY_CHECK(writer.finish());
-    std::string new_mark = sink.mark();
+    storage::TableWriter writer(sink, {&workers, cancel});
+    std::string new_mark;
     std::string new_path = to;
-    QUARRY_CHECK(file->commit());
+    auto done = [&]() -> Result<void> {
+        for (const storage::TablePtr& table : tables)
+            QUARRY_CHECK(writer.write(*table));
+        QUARRY_CHECK(writer.finish());
+        new_mark = sink.mark();
+        return file->commit(cancel);
+    }();
+    if (!done && done.error().code == ErrorCode::cancelled) {
+        return fail(ErrorCode::cancelled, "the save was cancelled",
+                    "the file is as it was before, and the next save writes all changes");
+    }
+    QUARRY_CHECK(std::move(done));
     // The tables are saved, whatever comes now. Nothing here can fail.
     changed = false;
     path = std::move(new_path);
@@ -452,7 +462,10 @@ void Database::State::read_from_file() {
             if (catalogue.find(tables[index]->name) == saved[index])
                 catalogue.put(tables[index]);
         }
-        saved.clear();
+        std::uint64_t bytes = 0;
+        for (const storage::TablePtr& table : saved)
+            bytes += storage::rough_bytes(*table);
+        workers.discard(std::exchange(saved, {}), bytes);
         return {};
     });
     static_cast<void>(done);
@@ -474,19 +487,27 @@ Result<Database> Database::open(const std::string& path, Options options) {
     });
 }
 
+// A token needs memory too.
 Result<void> Database::save() {
+    return guarded([this] { return save(CancelToken()); });
+}
+Result<void> Database::save_as(const std::string& path) {
+    return guarded([&] { return save_as(path, CancelToken()); });
+}
+
+Result<void> Database::save(const CancelToken& cancel) {
     const std::scoped_lock lock(state_->mutex);
-    return guarded([this]() -> Result<void> {
+    return guarded([&]() -> Result<void> {
         state_->read_from_file();
         if (state_->path.empty() || !state_->changed)
             return {};
-        return state_->write(std::string(state_->path), std::string(state_->mark));
+        return state_->write(std::string(state_->path), std::string(state_->mark), cancel);
     });
 }
 
-Result<void> Database::save_as(const std::string& path) {
+Result<void> Database::save_as(const std::string& path, const CancelToken& cancel) {
     const std::scoped_lock lock(state_->mutex);
-    return guarded([&] { return state_->write(path, ""); });
+    return guarded([&] { return state_->write(path, "", cancel); });
 }
 
 std::string Database::path() const {

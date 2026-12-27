@@ -105,7 +105,7 @@ struct StoredTable {
 class TableWriter {
   public:
     /// The columns of a row group are encoded by all `workers`, if there are some.
-    explicit TableWriter(ByteSink& sink, Workers* workers = nullptr);
+    explicit TableWriter(ByteSink& sink, WorkOptions work = {});
     ~TableWriter();
     TableWriter(const TableWriter&) = delete;
     TableWriter(TableWriter&&) = delete;

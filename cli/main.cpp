@@ -77,8 +77,9 @@ int run_queries(Database& database, const std::string& text, Format format,
     const Interruptible running;
     const auto done = connection.run(text, [&](QueryResult result) { write_out(render(result, format)); });
     const int code = done ? 0 : complain(done.error(), text);
-    // Also after an error, because the statements before it have worked.
-    const auto saved = database.save();
+    // Also after an error or Ctrl+C, because the statements before it have worked.
+    running.go_on();
+    const auto saved = database.save(interrupt_token());
     return saved ? code : complain(saved.error());
 }
 
@@ -120,7 +121,7 @@ Result<void> load(Database& database, const LoadArguments& arguments, bool quiet
                     "change a type with --type column=TYPE, or leave these rows out with --skip-bad");
     }
     QUARRY_CHECK(database.create(std::move(loaded.table)));
-    QUARRY_CHECK(database.save());
+    QUARRY_CHECK(database.save(interrupt_token()));
     report(std::to_string(rows) + " rows in table " + name +
            (bad > 0 ? ", " + std::to_string(bad) + " left out" : "") + "\n");
     return {};

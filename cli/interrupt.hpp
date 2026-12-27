@@ -17,6 +17,8 @@ class Interruptible {
   public:
     Interruptible();
     ~Interruptible();
+    /// Something else begins. A Ctrl+C from before does not stop it, but another one does.
+    void go_on() const;
     Interruptible(const Interruptible&) = delete;
     Interruptible(Interruptible&&) = delete;
     Interruptible& operator=(const Interruptible&) = delete;

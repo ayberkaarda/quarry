@@ -5,7 +5,9 @@ the shell goes on, but these tests have none. The unit tests look at every place
 import signal
 import subprocess
 import sys
+import tempfile
 import time
+from pathlib import Path
 
 from engine import binary
 
@@ -24,7 +26,9 @@ def interrupt(options: list[str]) -> tuple[int, str, str]:
         encoding="utf-8",
     )
     try:
-        program.stdin.write(f"create table t as {ROWS};\nselect 'ready' as word;\n{LONG};\n")
+        program.stdin.write(f"create table t as {ROWS};\nselect 'ready' as word;\n")
+        # The shell saves after a line, so the new table is not in the file when the long one begins.
+        program.stdin.write(f"create table u as select x from t; {LONG};\n")
         program.stdin.flush()
         while program.stdout.readline() != "ready\n":
             assert program.poll() is None
@@ -49,10 +53,21 @@ def main(options: list[str]) -> None:
         # A handler of its own, because a program that ignores Ctrl+C passes that on to its children.
         signal.signal(signal.SIGINT, lambda *_: None)
         ctypes.windll.kernel32.SetConsoleCtrlHandler(None, False)
-    code, output, errors = interrupt(options)
-    assert "cancelled" in errors, errors
-    assert output == "", output
-    assert code == 1
+    with tempfile.TemporaryDirectory() as folder:
+        file = str(Path(folder) / "a.qry")
+        code, output, errors = interrupt([*options, file])
+        assert "the query was cancelled" in errors, errors
+        assert "save" not in errors, errors
+        assert output == "table u created with 500 rows\n", output
+        assert code == 1
+        # The same Ctrl+C does not stop the save of the statements that have worked.
+        rows = subprocess.run(
+            [binary(), "--format", "csv", file, "-c", "select count(*) as rows from u"],
+            capture_output=True,
+            encoding="utf-8",
+            check=True,
+        )
+        assert rows.stdout == "rows\n500\n", rows
 
 
 def test_interrupt():

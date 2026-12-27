@@ -203,6 +203,56 @@ TEST_CASE("equal texts of a small file do not fill the memory") {
     }
 }
 
+TEST_CASE("a save can be cancelled at every place, and the old file stays whole") {
+    const Folder folder("cancel-save");
+    const std::string path = folder.file("music.qry");
+    Database database = open(path);
+    // One table that is copied from the old file, and a new one with several row groups.
+    REQUIRE(Connection(database).query("CREATE TABLE digits AS SELECT 0 AS n UNION ALL SELECT 1 UNION ALL "
+                                       "SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 "
+                                       "UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8"));
+    REQUIRE(database.save());
+    const auto before = storage::read_file(path);
+    REQUIRE(Connection(database).query("CREATE TABLE t AS SELECT a.n + 9 * b.n AS x, 'text' AS s FROM "
+                                       "digits a, digits b, digits c, digits d, digits e, digits f"));
+    const std::string rows = answer(database, "SELECT count(*), sum(x) FROM t");
+    std::int64_t places = 0;
+    for (const bool new_file : {true, false}) {
+        const std::string other = folder.file("other.qry");
+        for (places = 0;; ++places) {
+            const CancelToken token;
+            token.cancel_after(places);
+            const auto done = new_file ? database.save_as(other, token) : database.save(token);
+            if (done)
+                break;
+            REQUIRE(done.error().code == ErrorCode::cancelled);
+            REQUIRE(done.error().message == "the save was cancelled");
+            REQUIRE(token.late_questions() <= 8); // one for each worker
+            // Nothing else is left in the folder, and nothing is lost.
+            REQUIRE(folder.count() == 1);
+            REQUIRE(storage::read_file(path) == before);
+            REQUIRE(database.path() == path);
+            REQUIRE(answer(database, "SELECT count(*), sum(x) FROM t") == rows);
+        }
+        CHECK(places > 10);
+        const std::string& saved = new_file ? other : path;
+        CHECK(answer(open(saved), "SELECT count(*), sum(x) FROM t") == rows);
+        if (new_file) {
+            // Back to the old file, where the table is still missing.
+            CHECK(storage::read_file(path) == before);
+            std::filesystem::remove(other);
+            database = open(path);
+            REQUIRE(
+                Connection(database).query("CREATE TABLE t AS SELECT a.n + 9 * b.n AS x, 'text' AS s FROM "
+                                           "digits a, digits b, digits c, digits d, digits e, digits f"));
+        }
+    }
+    // Too late is no error, and a save without changes has nothing to stop.
+    const CancelToken cancelled;
+    cancelled.cancel();
+    CHECK(database.save(cancelled));
+}
+
 TEST_CASE("damage is not hidden by saving") {
     const Folder folder("damage");
     const std::string path = folder.file("music.qry");

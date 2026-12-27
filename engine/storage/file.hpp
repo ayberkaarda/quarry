@@ -68,7 +68,9 @@ class AtomicFile : public ByteSink {
     ~AtomicFile() override;
 
     [[nodiscard]] Result<void> write(std::string_view bytes) override;
-    [[nodiscard]] Result<void> commit();
+    /// Can still be cancelled while the system stores the last bytes. Then the old file stays. Once the
+    /// file has its name, it is there for good, and this succeeds.
+    [[nodiscard]] Result<void> commit(const CancelToken& cancel = {});
 
   private:
     struct State;

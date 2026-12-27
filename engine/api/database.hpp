@@ -107,10 +107,13 @@ class Database {
     /// Without a file it does nothing. If it fails, the file is as it was before, and
     /// the changes stay in memory. Refuses if somebody else has changed the file. If it
     /// succeeds, the file is complete, and the rows are read from it from then on; when
-    /// it cannot be opened, they stay in memory until an access can open it.
+    /// it cannot be opened, they stay in memory until an access can open it. A token stops it like
+    /// any other error, or comes too late.
     [[nodiscard]] Result<void> save();
+    [[nodiscard]] Result<void> save(const CancelToken& cancel);
     /// Writes all tables to a new file, which is the file of the database from then on.
     [[nodiscard]] Result<void> save_as(const std::string& path);
+    [[nodiscard]] Result<void> save_as(const std::string& path, const CancelToken& cancel);
     /// The path of the file, or empty.
     [[nodiscard]] std::string path() const;
 

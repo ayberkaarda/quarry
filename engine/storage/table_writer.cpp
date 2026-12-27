@@ -51,10 +51,10 @@ void put_statistics(std::string& out, const ColumnStatistics& statistics) {
 } // namespace
 
 struct TableWriter::State {
-    State(ByteSink& to, Workers* others) : sink(to), workers(others) {}
+    State(ByteSink& to, WorkOptions how) : sink(to), work(std::move(how)) {}
 
     ByteSink& sink;
-    Workers* workers;
+    WorkOptions work;
     bool begun = false;
     std::uint64_t tables = 0;
     std::vector<std::string> names;
@@ -193,7 +193,8 @@ Result<TableWriter::State::Written> TableWriter::State::make_segment(const Vecto
 Result<void> TableWriter::State::write_group(const std::vector<Vector>& vectors, std::size_t count) {
     QUARRY_CHECK(write_header());
     std::vector<Written> written(vectors.size());
-    QUARRY_CHECK(run_tasks(workers, vectors.size(), [&](std::size_t column) -> Result<void> {
+    QUARRY_CHECK(run_tasks(work.workers, vectors.size(), [&](std::size_t column) -> Result<void> {
+        QUARRY_CHECK(work.check());
         QUARRY_ASSIGN(written[column], make_segment(vectors[column], count, column));
         return {};
     }));
@@ -209,6 +210,7 @@ Result<void> TableWriter::State::copy_segments(const StoredTable& table) {
     QUARRY_CHECK(write_header());
     for (std::size_t group = 0; group < table.groups(); ++group) {
         for (std::size_t column = 0; column < table.data.size(); ++column) {
+            QUARRY_CHECK(work.check());
             QUARRY_TRY_CONST(bytes, table.read_bytes(column, group));
             QUARRY_CHECK(sink.write(bytes));
             const StoredColumn& data = table.data[column];
@@ -220,7 +222,8 @@ Result<void> TableWriter::State::copy_segments(const StoredTable& table) {
     return {};
 }
 
-TableWriter::TableWriter(ByteSink& sink, Workers* workers) : state_(std::make_unique<State>(sink, workers)) {}
+TableWriter::TableWriter(ByteSink& sink, WorkOptions work)
+    : state_(std::make_unique<State>(sink, std::move(work))) {}
 TableWriter::~TableWriter() = default;
 
 Result<void> TableWriter::begin_table(std::string_view name, const std::vector<ColumnInfo>& columns) {

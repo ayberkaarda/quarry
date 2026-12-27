@@ -175,9 +175,10 @@ struct AtomicFile::State {
     Handle file;
     std::string waiting{}; // small pieces are written together
     bool finished = false;
-    bool broken = false; // a part is missing, so it must never get its name
+    bool broken = false;          // a part is missing, so it must never get its name
+    std::uint64_t not_stored = 0; // bytes that the system perhaps has only in memory
 
-    [[nodiscard]] Result<void> write_out(std::string_view bytes) const;
+    [[nodiscard]] Result<void> write_out(std::string_view bytes);
     [[nodiscard]] Result<void> write_waiting();
     [[nodiscard]] Result<void> flush() const;
     [[nodiscard]] Result<void> rename() const;
@@ -225,14 +226,21 @@ Result<Handle> open_to_write(const std::filesystem::path& place, const std::file
 
 } // namespace
 
-Result<void> AtomicFile::State::write_out(std::string_view bytes) const {
+Result<void> AtomicFile::State::write_out(std::string_view bytes) {
+    // In parts, because nobody can stop the system while it stores a file. All at the end would take
+    // seconds, and so would removing the file after a cancel.
+    static constexpr std::uint64_t at_once = std::uint64_t{16} << 20U;
+    not_stored += bytes.size();
     while (!bytes.empty()) {
         const auto done = write_some(file, std::nullopt, bytes);
         if (!done)
             return cannot("written", name, last_problem());
         bytes.remove_prefix(*done);
     }
-    return {};
+    if (not_stored < at_once)
+        return {};
+    not_stored = 0;
+    return flush();
 }
 
 Result<void> AtomicFile::State::write_waiting() {
@@ -334,9 +342,11 @@ Result<void> AtomicFile::write(std::string_view bytes) {
     return done;
 }
 
-Result<void> AtomicFile::commit() {
+Result<void> AtomicFile::commit(const CancelToken& cancel) {
     QUARRY_CHECK(state_->write_waiting());
     QUARRY_CHECK(state_->flush());
+    if (cancel.should_stop())
+        return cancelled();
     QUARRY_CHECK(state_->rename());
     state_->finished = true;
     state_->file.reset();

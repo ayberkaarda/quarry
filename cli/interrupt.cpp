@@ -63,6 +63,7 @@ Interruptible::Interruptible() {
     interrupt_token().reset();
     is_running.store(true);
 }
+void Interruptible::go_on() const { interrupt_token().reset(); }
 Interruptible::~Interruptible() { is_running.store(false); }
 
 } // namespace quarry::cli
