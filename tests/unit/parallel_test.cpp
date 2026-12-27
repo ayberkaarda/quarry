@@ -684,9 +684,10 @@ TEST_CASE("the plan counts what a worker did before an error that a LIMIT does n
                        "select 8 union all select 9) f order by n",
                        [](const QueryResult&) {}));
     // The fourth morsel takes long, so the error is there before the LIMIT has its rows.
-    std::string slow = "n";
+    std::string slow;
     for (int step = 0; step < 90; ++step)
-        slow = "abs(" + slow + ")";
+        slow += "abs(";
+    slow += "n" + std::string(90, ')');
     const std::string sql = "select n + 0 from t where (n < 100 or n >= 300) and "
                             "case when n between 300 and 399 then " +
                             slow + " >= 0 else true end and 10 / (n - 400) < 1 limit 150";
