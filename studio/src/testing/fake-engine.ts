@@ -9,6 +9,7 @@ import type {
   EngineError,
   EngineState,
   ResultInfo,
+  RunAnswer,
   RunOptions,
   RunResult,
   StudioEngine,
@@ -19,6 +20,7 @@ import forced from "./documents/instruments-forced.json" with { type: "json" };
 import main from "./documents/instruments.json" with { type: "json" };
 import large from "./documents/large.json" with { type: "json" };
 import noRows from "./documents/no-rows.json" with { type: "json" };
+import steps from "./documents/steps.json" with { type: "json" };
 
 /**
  * Answers like the engine and computes nothing. The plans were written by the native engine, so they have the shape
@@ -31,6 +33,8 @@ export const documents = {
   large: large as unknown as PlanDocument,
   noRows: noRows as unknown as PlanDocument,
 };
+/** Plans with every kind of join and of step, by what they show. */
+export const stepDocuments = steps as unknown as Record<keyof typeof steps, PlanDocument>;
 
 const column = (text: string): ColumnInfo => {
   const [name = "", type = ""] = text.split(" ");
@@ -118,6 +122,10 @@ export interface FakeOptions {
   loading?: boolean;
   /** It cannot be loaded. */
   broken?: boolean;
+  /** The milliseconds of the runs, one after the other. */
+  times?: number[];
+  /** What each query gives instead of the usual plan. */
+  plan?: PlanDocument;
 }
 
 const good = <T>(value: T): Answer<T> => ({ ok: true, value });
@@ -127,6 +135,9 @@ export class FakeEngine implements StudioEngine {
   /** What was asked, for tests. */
   readonly asked: { text: string; options: RunOptions }[] = [];
   readonly freed: number[] = [];
+  /** The CSV files that it has forgotten, and the ones that it still has. */
+  readonly dropped: number[] = [];
+  readonly drafts = new Set<number>();
 
   #state: EngineState = { phase: "starting", loadedBytes: 0, totalBytes: null };
   readonly #listeners = new Set<() => void>();
@@ -136,6 +147,7 @@ export class FakeEngine implements StudioEngine {
   #nextResult = 1;
   #stop: (() => void) | null = null;
   #rowsInFile = 0;
+  #nextDraft = 1;
 
   constructor(options: FakeOptions = {}) {
     this.#options = options;
@@ -225,8 +237,10 @@ export class FakeEngine implements StudioEngine {
     return this.#busy("csv", () => {
       if (file.name.includes("empty")) return bad(failure("file", "the CSV file is empty"));
       this.#rowsInFile = file.name.includes("bad") ? 24_000 : 23_996;
+      const id = this.#nextDraft++;
+      this.drafts.add(id);
       return good({
-        id: 1,
+        id,
         fileName: file.name,
         tableName: file.name.replace(/\W.*$/, ""),
         bytes: 1_393_664,
@@ -252,9 +266,10 @@ export class FakeEngine implements StudioEngine {
       });
     });
   }
-  async reinspectCsv(_draft: number, { delimiter = ",", header = true }: { delimiter?: string; header?: boolean }) {
+  async reinspectCsv(draft: number, { delimiter = ",", header = true }: { delimiter?: string; header?: boolean }) {
     const answer = await this.inspectCsv(new File([], "requests.csv"));
-    return answer.ok ? good({ ...answer.value, delimiter, header }) : answer;
+    if (answer.ok) this.drafts.delete(answer.value.id);
+    return answer.ok ? good({ ...answer.value, id: draft, delimiter, header }) : answer;
   }
   checkCsv(): Promise<Answer<CsvCheck>> {
     const wrong = this.#rowsInFile === 24_000 ? badRows : [];
@@ -262,40 +277,52 @@ export class FakeEngine implements StudioEngine {
       good({ goodRows: 23_996, badRows: wrong.length, bad: wrong, lines: 27_472, blankLines: 0 }),
     );
   }
-  keepCsv(_draft: number, name: string): Promise<Answer<TableInfo>> {
+  keepCsv(draft: number, name: string): Promise<Answer<TableInfo>> {
     if (/\s/.test(name)) return Promise.resolve(bad(failure("binding", `${name} is no name for a table`)));
     const made = table(name, 23_996, "request_id INTEGER, track_id INTEGER", "csv");
     this.#tables = [...this.#tables, made];
+    this.drafts.delete(draft);
     return Promise.resolve(good(made));
   }
-  dropCsv() {
+  dropCsv(draft: number) {
+    this.dropped.push(draft);
+    this.drafts.delete(draft);
     return Promise.resolve(good(null));
   }
 
   prepare(text: string): Promise<Answer<PlanDocument>> {
     const error = errorOf(text);
     if (error) return Promise.resolve(bad(error));
-    const plan = planOf(text, {});
-    return Promise.resolve(
-      good({ ...plan, query: text, measured: null, steps: plan.steps.map((step) => ({ ...step, actual: null, qError: null })) }),
-    );
+    const plan = this.#options.plan ?? planOf(text, {});
+    return Promise.resolve(good({ ...notRun(plan), query: text }));
   }
 
-  run(text: string, options: RunOptions = {}): Promise<Answer<RunResult>> {
+  run(text: string, options: RunOptions = {}): Promise<RunAnswer> {
     this.asked.push({ text, options });
-    return this.#busy("run", async () => {
-      const error = errorOf(text) ?? tooSmall(options.memoryLimit);
-      if (error) return bad(error);
-      if (text.includes("plays b") && (await new Promise<boolean>((done) => (this.#stop = () => { done(true); }))))
-        return bad(failure("cancelled", "the query was cancelled"));
-      const value: RunResult = { messages: [], result: null, plan: null, tables: null, milliseconds: 66 };
-      if (/^\s*create/i.test(text)) {
-        this.#tables = [...this.#tables, table("small", 3, "a INTEGER", "query")];
-        return good({ ...value, messages: ["table small created with 3 rows"], tables: this.#tables });
+    return this.#busy("run", async (): Promise<RunAnswer> => {
+      const statements = text.split(";").filter((one) => one.trim() !== "");
+      const messages: string[] = [];
+      const value: RunResult = { statements: statements.length, messages, result: null, plan: null, explained: false, tables: null, milliseconds: 66 };
+      for (const [index, statement] of statements.entries()) {
+        let error = errorOf(text) ?? tooSmall(options.memoryLimit);
+        if (!error && statement.includes("plays b") && (await new Promise<boolean>((done) => (this.#stop = () => { done(true); }))))
+          error = failure("cancelled", "the query was cancelled");
+        if (error) return { ok: false, error, done: { statements: index, messages, tables: this.#tables } };
+        const made = /^\s*create table (\w+)/i.exec(statement)?.[1];
+        if (made) {
+          this.#tables = [...this.#tables, table(made, 3, "a INTEGER", "query")];
+          messages.push(`table ${made} created with 3 rows`);
+          value.tables = this.#tables;
+          continue;
+        }
+        const plan = { ...(this.#options.plan ?? planOf(statement, options)), query: text };
+        const [milliseconds] = this.#options.times?.splice(0, 1) ?? [];
+        if (plan.measured && milliseconds !== undefined) plan.measured = { ...plan.measured, milliseconds };
+        value.explained = /^\s*explain/i.test(statement);
+        value.plan = value.explained && !/analyze/i.test(statement) ? notRun(plan) : plan;
+        if (options.withRows !== false) value.result = this.#rows(statement);
       }
-      value.plan = { ...planOf(text, options), query: text };
-      if (options.withRows !== false) value.result = this.#rows(text);
-      return good(value);
+      return { ok: true, value };
     });
   }
 
@@ -303,7 +330,12 @@ export class FakeEngine implements StudioEngine {
     let columns = instrumentColumns;
     let count = instruments.length;
     let row = (index: number): Cell[] => instruments[index] ?? [];
-    if (text.includes("SELECT DISTINCT")) {
+    if (/^\s*explain/i.test(text)) {
+      columns = [column("plan VARCHAR")];
+      const lines = documents.main.steps.map((step) => " ".repeat(2 * step.depth) + step.text);
+      count = lines.length;
+      row = (index) => [lines[index] ?? null];
+    } else if (text.includes("SELECT DISTINCT")) {
       const regions = ["Border", "Capital", "Coast", "Hills", "Islands", "North", "South", "Valley"];
       columns = [column("region VARCHAR")];
       count = regions.length;
@@ -353,6 +385,13 @@ export class FakeEngine implements StudioEngine {
     this.#listeners.clear();
   }
 }
+
+/** The same plan before a run. */
+export const notRun = (plan: PlanDocument): PlanDocument => ({
+  ...plan,
+  measured: null,
+  steps: plan.steps.map((step) => ({ ...step, actual: null, qError: null })),
+});
 
 function planOf(text: string, options: RunOptions): PlanDocument {
   if (text.includes("UNION ALL")) return documents.large;

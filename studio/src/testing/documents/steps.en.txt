@@ -1,0 +1,851 @@
+# inner join
+SELECT count(*) FROM tracks t JOIN plays p ON p.track_id = t.track_id
+after the run
+  Aggregate | 1 -> 1 | as expected
+    all rows in one group
+    All rows become one row.
+  Join tracks | 600000 -> 600000 | as expected
+    hash join on track_id
+    The join was expected to give 100.0% as many rows as came from “Scan plays”, and gave 100.0%.
+  Scan tracks | 30000 -> 30000 | as expected
+    no filter
+    All 30,000 rows are read, because there is no condition on this table alone.
+  Scan plays | 600000 -> 600000 | as expected
+    no filter
+    All 600,000 rows are read, because there is no condition on this table alone.
+before it
+  Aggregate | 1 -> ? | as expected
+    all rows in one group
+    All rows become one row.
+  Join tracks | 600000 -> ? | as expected
+    hash join on track_id
+    The join is expected to give 100.0% as many rows as come from “Scan plays”.
+  Scan tracks | 30000 -> ? | as expected
+    no filter
+    All 30,000 rows are read, because there is no condition on this table alone.
+  Scan plays | 600000 -> ? | as expected
+    no filter
+    All 600,000 rows are read, because there is no condition on this table alone.
+
+# inner join, conditions
+SELECT count(*) FROM stations a JOIN stations b ON a.station_id < b.station_id
+after the run
+  Aggregate | 1 -> 1 | as expected
+    all rows in one group
+    All rows become one row.
+  Join stations | 790 -> 780 | as expected
+    every pair is tested, station_id < b.station_id
+    1,600 pairs of rows were tested. 780 passed, and 790 were expected.
+  Scan stations | 40 -> 40 | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+  Scan stations | 40 -> 40 | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+before it
+  Aggregate | 1 -> ? | as expected
+    all rows in one group
+    All rows become one row.
+  Join stations | 790 -> ? | as expected
+    every pair is tested, station_id < b.station_id
+    Every pair of rows is tested, and 790 are expected to pass.
+  Scan stations | 40 -> ? | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+  Scan stations | 40 -> ? | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+
+# left join
+SELECT count(*) FROM tracks t LEFT JOIN plays p ON p.track_id = t.track_id
+after the run
+  Aggregate | 1 -> 1 | as expected
+    all rows in one group
+    All rows become one row.
+  Left join plays | 602348 -> 602260 | as expected
+    hash join on track_id
+    Every row from “Scan tracks” stays, with or without a partner in “Scan plays”. 30,000 rows became 602,260, because some have several partners.
+  Scan tracks | 30000 -> 30000 | as expected
+    no filter
+    All 30,000 rows are read, because there is no condition on this table alone.
+  Scan plays | 600000 -> 600000 | as expected
+    no filter
+    All 600,000 rows are read, because there is no condition on this table alone.
+before it
+  Aggregate | 1 -> ? | as expected
+    all rows in one group
+    All rows become one row.
+  Left join plays | 602348 -> ? | as expected
+    hash join on track_id
+    Every row from “Scan tracks” stays, with or without a partner in “Scan plays”.
+  Scan tracks | 30000 -> ? | as expected
+    no filter
+    All 30,000 rows are read, because there is no condition on this table alone.
+  Scan plays | 600000 -> ? | as expected
+    no filter
+    All 600,000 rows are read, because there is no condition on this table alone.
+
+# right join
+SELECT count(*) FROM plays p RIGHT JOIN stations s ON s.station_id = p.station_id
+after the run
+  Aggregate | 1 -> 1 | as expected
+    all rows in one group
+    All rows become one row.
+  Left join plays | 600000 -> 600000 | as expected
+    hash join on station_id
+    Every row from “Scan stations” stays, with or without a partner in “Scan plays”. 40 rows became 600,000, because some have several partners.
+  Scan stations | 40 -> 40 | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+  Scan plays | 600000 -> 600000 | as expected
+    no filter
+    All 600,000 rows are read, because there is no condition on this table alone.
+before it
+  Aggregate | 1 -> ? | as expected
+    all rows in one group
+    All rows become one row.
+  Left join plays | 600000 -> ? | as expected
+    hash join on station_id
+    Every row from “Scan stations” stays, with or without a partner in “Scan plays”.
+  Scan stations | 40 -> ? | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+  Scan plays | 600000 -> ? | as expected
+    no filter
+    All 600,000 rows are read, because there is no condition on this table alone.
+
+# full join
+SELECT count(*) FROM tracks t FULL JOIN credits k ON k.track_id = t.track_id AND k.instrument = 'flute'
+after the run
+  Aggregate | 1 -> 1 | as expected
+    all rows in one group
+    All rows become one row.
+  Full join credits | 32120 -> 149184 | 4.6× too few expected
+    hash join on track_id
+    All rows from “Scan tracks” and from “Scan credits” stay, with or without a partner.
+  Scan tracks | 30000 -> 30000 | as expected
+    no filter
+    All 30,000 rows are read, because there is no condition on this table alone.
+  Scan credits | 120265 -> 120265 | as expected
+    no filter
+    All 120,265 rows are read, because there is no condition on this table alone.
+before it
+  Aggregate | 1 -> ? | as expected
+    all rows in one group
+    All rows become one row.
+  Full join credits | 32120 -> ? | as expected
+    hash join on track_id
+    All rows from “Scan tracks” and from “Scan credits” stay, with or without a partner.
+  Scan tracks | 30000 -> ? | as expected
+    no filter
+    All 30,000 rows are read, because there is no condition on this table alone.
+  Scan credits | 120265 -> ? | as expected
+    no filter
+    All 120,265 rows are read, because there is no condition on this table alone.
+
+# semi join
+SELECT count(*) FROM tracks t WHERE EXISTS (SELECT 1 FROM plays p WHERE p.track_id = t.track_id)
+after the run
+  Aggregate | 1 -> 1 | as expected
+    all rows in one group
+    All rows become one row.
+  Semi join plays | 27652 -> 27740 | as expected
+    hash join on track_id
+    27,740 of 30,000 rows from “Scan tracks” found a partner in “Scan plays”, and 27,652 were expected.
+  Scan tracks | 30000 -> 30000 | as expected
+    no filter
+    All 30,000 rows are read, because there is no condition on this table alone.
+  Scan plays | 600000 -> 600000 | as expected
+    no filter
+    All 600,000 rows are read, because there is no condition on this table alone.
+before it
+  Aggregate | 1 -> ? | as expected
+    all rows in one group
+    All rows become one row.
+  Semi join plays | 27652 -> ? | as expected
+    hash join on track_id
+    27,652 of 30,000 rows from “Scan tracks” are expected to find a partner in “Scan plays”.
+  Scan tracks | 30000 -> ? | as expected
+    no filter
+    All 30,000 rows are read, because there is no condition on this table alone.
+  Scan plays | 600000 -> ? | as expected
+    no filter
+    All 600,000 rows are read, because there is no condition on this table alone.
+
+# semi join, no key
+SELECT count(*) FROM tracks t WHERE EXISTS (SELECT 1 FROM plays p WHERE p.seconds > 100000)
+after the run
+  Aggregate | 1 -> 1 | as expected
+    all rows in one group
+    All rows become one row.
+  Semi join plays | 30000 -> 0 | 30,000× inherited
+    no condition
+    No rows came from “Scan plays”, so there was nothing to do here.
+  Scan plays | 1 -> 0 | as expected
+    seconds > 100000
+    The histogram of the column expected under 0.1% of the table. 0 of 600,000 rows passed. 5 of 5 row groups were skipped without being read.
+  Scan tracks | 30000 -> 30000 | as expected
+    no filter
+    All 30,000 rows are read, because there is no condition on this table alone.
+before it
+  Aggregate | 1 -> ? | as expected
+    all rows in one group
+    All rows become one row.
+  Semi join plays | 30000 -> ? | as expected
+    no condition
+    30,000 of 30,000 rows from “Scan tracks” are expected to find a partner in “Scan plays”.
+  Scan plays | 1 -> ? | as expected
+    seconds > 100000
+    The histogram of the column expected under 0.1% of the table.
+  Scan tracks | 30000 -> ? | as expected
+    no filter
+    All 30,000 rows are read, because there is no condition on this table alone.
+
+# semi join, IN
+SELECT count(*) FROM tracks t WHERE t.track_id IN (SELECT track_id FROM credits WHERE instrument = 'harp')
+after the run
+  Aggregate | 1 -> 1 | as expected
+    all rows in one group
+    All rows become one row.
+  Semi join credits | 4432 -> 567 | 7.8× inherited
+    hash join on track_id
+    567 of 30,000 rows from “Scan tracks” found a partner in “Scan credits”, and 4,432 were expected. The error comes from “Scan credits” below.
+  Scan credits | 4756 -> 570 | 8.3× too many expected
+    instrument = 'harp'
+    The number of different values gave an estimate of 4.0% of the table. 570 of 120,265 rows passed.
+  Scan tracks | 30000 -> 30000 | as expected
+    no filter
+    All 30,000 rows are read, because there is no condition on this table alone.
+before it
+  Aggregate | 1 -> ? | as expected
+    all rows in one group
+    All rows become one row.
+  Semi join credits | 4432 -> ? | as expected
+    hash join on track_id
+    4,432 of 30,000 rows from “Scan tracks” are expected to find a partner in “Scan credits”.
+  Scan credits | 4756 -> ? | as expected
+    instrument = 'harp'
+    The number of different values gave an estimate of 4.0% of the table.
+  Scan tracks | 30000 -> ? | as expected
+    no filter
+    All 30,000 rows are read, because there is no condition on this table alone.
+
+# anti join
+SELECT count(*) FROM tracks t WHERE NOT EXISTS (SELECT 1 FROM plays p WHERE p.track_id = t.track_id)
+after the run
+  Aggregate | 1 -> 1 | as expected
+    all rows in one group
+    All rows become one row.
+  Anti join plays | 2348 -> 2260 | as expected
+    hash join on track_id
+    2,260 of 30,000 rows from “Scan tracks” found no partner in “Scan plays”, and 2,348 were expected.
+  Scan tracks | 30000 -> 30000 | as expected
+    no filter
+    All 30,000 rows are read, because there is no condition on this table alone.
+  Scan plays | 600000 -> 600000 | as expected
+    no filter
+    All 600,000 rows are read, because there is no condition on this table alone.
+before it
+  Aggregate | 1 -> ? | as expected
+    all rows in one group
+    All rows become one row.
+  Anti join plays | 2348 -> ? | as expected
+    hash join on track_id
+    2,348 of 30,000 rows from “Scan tracks” are expected to find no partner in “Scan plays”.
+  Scan tracks | 30000 -> ? | as expected
+    no filter
+    All 30,000 rows are read, because there is no condition on this table alone.
+  Scan plays | 600000 -> ? | as expected
+    no filter
+    All 600,000 rows are read, because there is no condition on this table alone.
+
+# anti join, NOT IN
+SELECT count(*) FROM tracks t WHERE t.track_id NOT IN (SELECT track_id FROM credits WHERE instrument = 'harp')
+after the run
+  Aggregate | 1 -> 1 | as expected
+    all rows in one group
+    All rows become one row.
+  Anti join credits | 25568 -> 29433 | as expected
+    hash join on track_id
+    29,433 of 30,000 rows from “Scan tracks” passed NOT IN against “Scan credits”, and 25,568 were expected.
+  Scan credits | 4756 -> 570 | 8.3× too many expected
+    instrument = 'harp'
+    The number of different values gave an estimate of 4.0% of the table. 570 of 120,265 rows passed.
+  Scan tracks | 30000 -> 30000 | as expected
+    no filter
+    All 30,000 rows are read, because there is no condition on this table alone.
+before it
+  Aggregate | 1 -> ? | as expected
+    all rows in one group
+    All rows become one row.
+  Anti join credits | 25568 -> ? | as expected
+    hash join on track_id
+    25,568 of 30,000 rows from “Scan tracks” are expected to pass NOT IN against “Scan credits”.
+  Scan credits | 4756 -> ? | as expected
+    instrument = 'harp'
+    The number of different values gave an estimate of 4.0% of the table.
+  Scan tracks | 30000 -> ? | as expected
+    no filter
+    All 30,000 rows are read, because there is no condition on this table alone.
+
+# mark join
+SELECT count(*) FROM tracks t
+WHERE EXISTS (SELECT 1 FROM credits k WHERE k.track_id = t.track_id AND k.instrument = 'harp') OR t.release_year = 2026
+after the run
+  Aggregate | 1 -> 1 | as expected
+    all rows in one group
+    All rows become one row.
+  Filter | 4998 -> 1185 | 4.2× too many expected
+    mark OR (release_year = 2026)
+    1,185 of 30,000 rows passed, and 4,998 were expected.
+  Mark join credits | 30000 -> 30000 | as expected
+    hash join on track_id
+    Each row from “Scan tracks” stays, and notes whether it found a partner in “Scan credits”.
+  Scan credits | 4756 -> 570 | 8.3× too many expected
+    instrument = 'harp'
+    The number of different values gave an estimate of 4.0% of the table. 570 of 120,265 rows passed.
+  Scan tracks | 30000 -> 30000 | as expected
+    no filter
+    All 30,000 rows are read, because there is no condition on this table alone.
+before it
+  Aggregate | 1 -> ? | as expected
+    all rows in one group
+    All rows become one row.
+  Filter | 4998 -> ? | as expected
+    mark OR (release_year = 2026)
+    4,998 rows are expected to pass.
+  Mark join credits | 30000 -> ? | as expected
+    hash join on track_id
+    Each row from “Scan tracks” stays, and notes whether it found a partner in “Scan credits”.
+  Scan credits | 4756 -> ? | as expected
+    instrument = 'harp'
+    The number of different values gave an estimate of 4.0% of the table.
+  Scan tracks | 30000 -> ? | as expected
+    no filter
+    All 30,000 rows are read, because there is no condition on this table alone.
+
+# mark join, IN
+SELECT count(*) FROM tracks t
+WHERE t.track_id IN (SELECT track_id FROM credits WHERE instrument = 'harp') OR t.release_year = 2026
+after the run
+  Aggregate | 1 -> 1 | as expected
+    all rows in one group
+    All rows become one row.
+  Filter | 4998 -> 1185 | 4.2× too many expected
+    mark OR (release_year = 2026)
+    1,185 of 30,000 rows passed, and 4,998 were expected.
+  Mark join credits | 30000 -> 30000 | as expected
+    hash join on track_id
+    Each row from “Scan tracks” stays, and notes whether it found a partner in “Scan credits”.
+  Scan credits | 4756 -> 570 | 8.3× too many expected
+    instrument = 'harp'
+    The number of different values gave an estimate of 4.0% of the table. 570 of 120,265 rows passed.
+  Scan tracks | 30000 -> 30000 | as expected
+    no filter
+    All 30,000 rows are read, because there is no condition on this table alone.
+before it
+  Aggregate | 1 -> ? | as expected
+    all rows in one group
+    All rows become one row.
+  Filter | 4998 -> ? | as expected
+    mark OR (release_year = 2026)
+    4,998 rows are expected to pass.
+  Mark join credits | 30000 -> ? | as expected
+    hash join on track_id
+    Each row from “Scan tracks” stays, and notes whether it found a partner in “Scan credits”.
+  Scan credits | 4756 -> ? | as expected
+    instrument = 'harp'
+    The number of different values gave an estimate of 4.0% of the table.
+  Scan tracks | 30000 -> ? | as expected
+    no filter
+    All 30,000 rows are read, because there is no condition on this table alone.
+
+# single join
+SELECT t.title, (SELECT count(*) FROM credits k WHERE k.track_id = t.track_id) AS n FROM tracks t ORDER BY n DESC
+after the run
+  Sort | 30000 -> 30000 | as expected
+    by n DESC
+    30,000 rows are put in order.
+  Single join credits | 30000 -> 30000 | as expected
+    hash join on track_id
+    Each row from “Scan tracks” gets one value from “Aggregate”, or NULL. Two values would be an error.
+  Scan tracks | 30000 -> 30000 | as expected
+    no filter
+    All 30,000 rows are read, because there is no condition on this table alone.
+  Aggregate | 30358 -> 30000 | as expected
+    by k.track_id
+    30,000 groups came, about as many as expected.
+  Scan credits | 120265 -> 120265 | as expected
+    no filter
+    All 120,265 rows are read, because there is no condition on this table alone.
+before it
+  Sort | 30000 -> ? | as expected
+    by n DESC
+    30,000 rows are put in order.
+  Single join credits | 30000 -> ? | as expected
+    hash join on track_id
+    Each row from “Scan tracks” gets one value from “Aggregate”, or NULL. Two values would be an error.
+  Scan tracks | 30000 -> ? | as expected
+    no filter
+    All 30,000 rows are read, because there is no condition on this table alone.
+  Aggregate | 30358 -> ? | as expected
+    by k.track_id
+    30,358 groups are expected.
+  Scan credits | 120265 -> ? | as expected
+    no filter
+    All 120,265 rows are read, because there is no condition on this table alone.
+
+# single join, no key
+SELECT count(*) FROM stations s WHERE s.station_id > (SELECT avg(station_id) FROM stations)
+after the run
+  Aggregate | 1 -> 1 | as expected
+    all rows in one group
+    All rows become one row.
+  Filter | 13 -> 20 | as expected
+    CAST(station_id AS DOUBLE) > avg(stations.station_id)
+    20 of 40 rows passed, and 13 were expected.
+  Single join stations | 40 -> 40 | as expected
+    no condition
+    Each row from “Scan stations” gets one value from “Aggregate”, or NULL. Two values would be an error.
+  Scan stations | 40 -> 40 | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+  Aggregate | 1 -> 1 | as expected
+    all rows in one group
+    All rows become one row.
+  Scan stations | 40 -> 40 | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+before it
+  Aggregate | 1 -> ? | as expected
+    all rows in one group
+    All rows become one row.
+  Filter | 13 -> ? | as expected
+    CAST(station_id AS DOUBLE) > avg(stations.station_id)
+    13 rows are expected to pass.
+  Single join stations | 40 -> ? | as expected
+    no condition
+    Each row from “Scan stations” gets one value from “Aggregate”, or NULL. Two values would be an error.
+  Scan stations | 40 -> ? | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+  Aggregate | 1 -> ? | as expected
+    all rows in one group
+    All rows become one row.
+  Scan stations | 40 -> ? | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+
+# cross join
+SELECT count(*) FROM stations a CROSS JOIN tracks b
+after the run
+  Aggregate | 1 -> 1 | as expected
+    all rows in one group
+    All rows become one row.
+  Cross join stations | 1200000 -> 1200000 | as expected
+    every row with every row
+    Every row of one side is paired with every row of the other, 30,000 × 40.
+  Scan stations | 40 -> 40 | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+  Scan tracks | 30000 -> 30000 | as expected
+    no filter
+    All 30,000 rows are read, because there is no condition on this table alone.
+before it
+  Aggregate | 1 -> ? | as expected
+    all rows in one group
+    All rows become one row.
+  Cross join stations | 1200000 -> ? | as expected
+    every row with every row
+    Every row of one side is paired with every row of the other, 30,000 × 40.
+  Scan stations | 40 -> ? | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+  Scan tracks | 30000 -> ? | as expected
+    no filter
+    All 30,000 rows are read, because there is no condition on this table alone.
+
+# union
+SELECT region FROM stations UNION ALL SELECT genre FROM tracks
+after the run
+  Union | 30040 -> 30040 | as expected
+    UNION ALL
+    The rows of 2 parts are put one after the other.
+  Scan stations | 40 -> 40 | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+  Scan tracks | 30000 -> 30000 | as expected
+    no filter
+    All 30,000 rows are read, because there is no condition on this table alone.
+before it
+  Union | 30040 -> ? | as expected
+    UNION ALL
+    The rows of 2 parts are put one after the other.
+  Scan stations | 40 -> ? | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+  Scan tracks | 30000 -> ? | as expected
+    no filter
+    All 30,000 rows are read, because there is no condition on this table alone.
+
+# distinct
+SELECT DISTINCT region FROM stations ORDER BY region
+after the run
+  Sort | 5 -> 5 | as expected
+    by region
+    5 rows are put in order.
+  Distinct | 5 -> 5 | as expected
+    region
+    5 different rows came, about as many as expected.
+  Scan stations | 40 -> 40 | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+before it
+  Sort | 5 -> ? | as expected
+    by region
+    5 rows are put in order.
+  Distinct | 5 -> ? | as expected
+    region
+    5 different rows are expected.
+  Scan stations | 40 -> ? | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+
+# filter
+SELECT region, count(*) AS c FROM stations GROUP BY region HAVING count(*) > 5
+after the run
+  c > 5 | 4 -> 5 | as expected
+    c > 5
+    5 of 5 rows passed, and 4 were expected.
+  Aggregate | 5 -> 5 | as expected
+    by region
+    5 groups came, about as many as expected.
+  Scan stations | 40 -> 40 | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+before it
+  c > 5 | 4 -> ? | as expected
+    c > 5
+    4 rows are expected to pass.
+  Aggregate | 5 -> ? | as expected
+    by region
+    5 groups are expected.
+  Scan stations | 40 -> ? | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+
+# one row
+SELECT 1 AS a
+after the run
+  One row | 1 -> 1 | as expected
+    1 AS a
+    No table is read.
+before it
+  One row | 1 -> ? | as expected
+    1 AS a
+    No table is read.
+
+# limit
+SELECT * FROM plays p JOIN stations s ON s.station_id = p.station_id LIMIT 10
+after the run
+  First 10 | 10 -> 10 | as expected
+    LIMIT 10
+    The query wants no more than 10 rows.
+  Join stations | 600000 -> 10 | stopped early
+    hash join on station_id
+    A limit above had enough rows, so this step ended early, after 10 rows. It may have more, so its estimate cannot be judged.
+  Scan stations | 40 -> 40 | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+  Scan plays | 600000 -> 2048 | stopped early
+    no filter
+    A limit above had enough rows, so this step ended early, after 2,048 rows. It may have more, so its estimate cannot be judged.
+before it
+  First 10 | 10 -> ? | as expected
+    LIMIT 10
+    The query wants no more than 10 rows.
+  Join stations | 600000 -> ? | as expected
+    hash join on station_id
+    The join is expected to give 100.0% as many rows as come from “Scan plays”.
+  Scan stations | 40 -> ? | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+  Scan plays | 600000 -> ? | as expected
+    no filter
+    All 600,000 rows are read, because there is no condition on this table alone.
+
+# limit, large side
+SELECT p.seconds FROM plays p
+JOIN (SELECT t.track_id, k.musician FROM tracks t JOIN credits k ON k.track_id = t.track_id WHERE k.instrument = 'flute') x
+  ON x.track_id = p.track_id LIMIT 10
+after the run
+  First 10 | 10 -> 10 | as expected
+    LIMIT 10
+    The query wants no more than 10 rows.
+  Join plays | 93996 -> 10 | stopped early
+    hash join on track_id
+    A limit above had enough rows, so this step ended early, after 10 rows. It may have more, so its estimate cannot be judged.
+  Scan plays | 600000 -> 2048 | stopped early
+    no filter
+    A limit above had enough rows, so this step ended early, after 2,048 rows. It may have more, so its estimate cannot be judged.
+  Join credits | 4700 -> 1098 | 4.3× inherited
+    hash join on track_id
+    The join was expected to give 15.7% as many rows as came from “Scan tracks”, and gave 3.7%. The error comes from “Scan credits” below.
+  Scan credits | 4756 -> 1098 | 4.3× too many expected
+    instrument = 'flute'
+    The number of different values gave an estimate of 4.0% of the table. 1,098 of 120,265 rows passed.
+  Scan tracks | 30000 -> 30000 | as expected
+    no filter
+    All 30,000 rows are read, because there is no condition on this table alone.
+before it
+  First 10 | 10 -> ? | as expected
+    LIMIT 10
+    The query wants no more than 10 rows.
+  Join plays | 93996 -> ? | as expected
+    hash join on track_id
+    The join is expected to give 20 rows for each row from “Join credits”.
+  Scan plays | 600000 -> ? | as expected
+    no filter
+    All 600,000 rows are read, because there is no condition on this table alone.
+  Join credits | 4700 -> ? | as expected
+    hash join on track_id
+    The join is expected to give 15.7% as many rows as come from “Scan tracks”.
+  Scan credits | 4756 -> ? | as expected
+    instrument = 'flute'
+    The number of different values gave an estimate of 4.0% of the table.
+  Scan tracks | 30000 -> ? | as expected
+    no filter
+    All 30,000 rows are read, because there is no condition on this table alone.
+
+# limit, union
+SELECT region FROM stations UNION ALL SELECT genre FROM tracks LIMIT 3
+after the run
+  First 3 | 3 -> 3 | as expected
+    LIMIT 3
+    The query wants no more than 3 rows.
+  Union | 30040 -> 3 | stopped early
+    UNION ALL
+    A limit above had enough rows, so this step ended early, after 3 rows. It may have more, so its estimate cannot be judged.
+  Scan stations | 40 -> 3 | stopped early
+    no filter
+    A limit above had enough rows, so this step ended early, after 3 rows. It may have more, so its estimate cannot be judged.
+  Scan tracks | 30000 -> 0 | not run
+    no filter
+    A limit above had enough rows before this step began.
+before it
+  First 3 | 3 -> ? | as expected
+    LIMIT 3
+    The query wants no more than 3 rows.
+  Union | 30040 -> ? | as expected
+    UNION ALL
+    The rows of 2 parts are put one after the other.
+  Scan stations | 40 -> ? | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+  Scan tracks | 30000 -> ? | as expected
+    no filter
+    All 30,000 rows are read, because there is no condition on this table alone.
+
+# limit, not reached
+SELECT * FROM stations LIMIT 100
+after the run
+  First 100 | 40 -> 40 | as expected
+    LIMIT 100
+    The query wants no more than 100 rows.
+  Scan stations | 40 -> 40 | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+before it
+  First 100 | 40 -> ? | as expected
+    LIMIT 100
+    The query wants no more than 100 rows.
+  Scan stations | 40 -> ? | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+
+# limit, nothing
+SELECT * FROM stations LIMIT 0
+after the run
+  First 0 | 1 -> 0 | as expected
+    LIMIT 0
+    The query wants no rows.
+  Scan stations | 40 -> 0 | not run
+    no filter
+    A limit above had enough rows before this step began.
+before it
+  First 0 | 1 -> ? | as expected
+    LIMIT 0
+    The query wants no rows.
+  Scan stations | 40 -> ? | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+
+# limit, offset
+SELECT * FROM stations LIMIT 10 OFFSET 5
+after the run
+  Rows 6 to 15 | 10 -> 10 | as expected
+    LIMIT 10 OFFSET 5
+    The query wants no more than 10 rows. The first 5 rows are left out.
+  Scan stations | 40 -> 10 | stopped early
+    no filter
+    A limit above had enough rows, so this step ended early, after 10 rows. It may have more, so its estimate cannot be judged.
+before it
+  Rows 6 to 15 | 10 -> ? | as expected
+    LIMIT 10 OFFSET 5
+    The query wants no more than 10 rows. The first 5 rows are left out.
+  Scan stations | 40 -> ? | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+
+# offset
+SELECT * FROM stations OFFSET 5
+after the run
+  Skip 5 | 35 -> 35 | as expected
+    OFFSET 5
+    The first 5 rows are left out.
+  Scan stations | 40 -> 35 | as expected
+    no filter
+    All 35 rows are read, because there is no condition on this table alone.
+before it
+  Skip 5 | 35 -> ? | as expected
+    OFFSET 5
+    The first 5 rows are left out.
+  Scan stations | 40 -> ? | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+
+# top
+SELECT * FROM stations ORDER BY name LIMIT 10
+after the run
+  Top 10 | 10 -> 10 | as expected
+    by name
+    Only the first 10 rows are kept while all others are compared with them.
+  Scan stations | 40 -> 40 | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+before it
+  Top 10 | 10 -> ? | as expected
+    by name
+    Only the first 10 rows are kept while all others are compared with them.
+  Scan stations | 40 -> ? | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+
+# top, offset
+SELECT * FROM stations ORDER BY name LIMIT 10 OFFSET 5
+after the run
+  Rows 6 to 15 | 10 -> 10 | as expected
+    by name
+    Only the first 15 rows are kept while all others are compared with them. The first 5 rows are left out.
+  Scan stations | 40 -> 40 | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+before it
+  Rows 6 to 15 | 10 -> ? | as expected
+    by name
+    Only the first 15 rows are kept while all others are compared with them. The first 5 rows are left out.
+  Scan stations | 40 -> ? | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+
+# no rows
+SELECT count(*) FROM tracks t JOIN credits k ON k.track_id = t.track_id
+WHERE t.genre = 'folk' AND k.musician = 'Nobody'
+after the run
+  Aggregate | 1 -> 1 | as expected
+    all rows in one group
+    All rows become one row.
+  Join credits | 7 -> 0 | 7.0× inherited
+    hash join on track_id
+    No rows came from “Scan credits”, so there was nothing to do here.
+  Scan credits | 51 -> 0 | 51.0× too many expected
+    musician = 'Nobody'
+    The number of different values gave an estimate of under 0.1% of the table. 0 of 120,265 rows passed.
+  Scan tracks | 4286 -> 4272 | as expected
+    genre = 'folk'
+    The number of different values gave an estimate of 14.3% of the table. 4,272 of 30,000 rows passed.
+before it
+  Aggregate | 1 -> ? | as expected
+    all rows in one group
+    All rows become one row.
+  Join credits | 7 -> ? | as expected
+    hash join on track_id
+    The join is expected to give 0.2% as many rows as come from “Scan tracks”.
+  Scan credits | 51 -> ? | as expected
+    musician = 'Nobody'
+    The number of different values gave an estimate of under 0.1% of the table.
+  Scan tracks | 4286 -> ? | as expected
+    genre = 'folk'
+    The number of different values gave an estimate of 14.3% of the table.
+
+# same names
+SELECT count(*) FROM plays a JOIN stations b ON b.station_id = a.station_id JOIN tracks c ON c.track_id = a.track_id
+WHERE a.seconds > (SELECT avg(b.seconds) FROM plays b JOIN credits a ON a.track_id = b.track_id)
+after the run
+  Aggregate | 1 -> 1 | as expected
+    all rows in one group
+    All rows become one row.
+  Join tracks | 200000 -> 308296 | as expected
+    hash join on track_id
+    The join was expected to give 100.0% as many rows as came from “Join plays”, and gave 100.0%.
+  Scan tracks | 30000 -> 30000 | as expected
+    no filter
+    All 30,000 rows are read, because there is no condition on this table alone.
+  Join plays | 200000 -> 308296 | as expected
+    hash join on station_id
+    The join was expected to give 5,000 rows for each row from “Single join plays ⋈ credits”, and gave 7,707.4.
+  Scan plays | 600000 -> 600000 | as expected
+    no filter
+    All 600,000 rows are read, because there is no condition on this table alone.
+  Single join plays ⋈ credits | 40 -> 40 | as expected
+    no condition
+    Each row from “Scan stations” gets one value from “Aggregate”, or NULL. Two values would be an error.
+  Scan stations | 40 -> 40 | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+  Aggregate | 1 -> 1 | as expected
+    all rows in one group
+    All rows become one row.
+  Join credits | 2376935 -> 2384135 | as expected
+    hash join on track_id
+    The join was expected to give 3.96 rows for each row from “Scan plays”, and gave 3.97.
+  Scan credits | 120265 -> 120265 | as expected
+    no filter
+    All 120,265 rows are read, because there is no condition on this table alone.
+  Scan plays | 600000 -> 600000 | as expected
+    no filter
+    All 600,000 rows are read, because there is no condition on this table alone.
+before it
+  Aggregate | 1 -> ? | as expected
+    all rows in one group
+    All rows become one row.
+  Join tracks | 200000 -> ? | as expected
+    hash join on track_id
+    The join is expected to give 100.0% as many rows as come from “Join plays”.
+  Scan tracks | 30000 -> ? | as expected
+    no filter
+    All 30,000 rows are read, because there is no condition on this table alone.
+  Join plays | 200000 -> ? | as expected
+    hash join on station_id
+    The join is expected to give 5,000 rows for each row from “Single join plays ⋈ credits”.
+  Scan plays | 600000 -> ? | as expected
+    no filter
+    All 600,000 rows are read, because there is no condition on this table alone.
+  Single join plays ⋈ credits | 40 -> ? | as expected
+    no condition
+    Each row from “Scan stations” gets one value from “Aggregate”, or NULL. Two values would be an error.
+  Scan stations | 40 -> ? | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+  Aggregate | 1 -> ? | as expected
+    all rows in one group
+    All rows become one row.
+  Join credits | 2376935 -> ? | as expected
+    hash join on track_id
+    The join is expected to give 3.96 rows for each row from “Scan plays”.
+  Scan credits | 120265 -> ? | as expected
+    no filter
+    All 120,265 rows are read, because there is no condition on this table alone.
+  Scan plays | 600000 -> ? | as expected
+    no filter
+    All 600,000 rows are read, because there is no condition on this table alone.

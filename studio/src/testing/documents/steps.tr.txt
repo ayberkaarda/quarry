@@ -1,0 +1,851 @@
+# inner join
+SELECT count(*) FROM tracks t JOIN plays p ON p.track_id = t.track_id
+after the run
+  Gruplama | 1 -> 1 | beklendiği gibi
+    bütün satırlar tek grupta
+    Bütün satırlar tek satır olur.
+  tracks birleşimi | 600000 -> 600000 | beklendiği gibi
+    track_id üzerinden karma birleşim
+    Birleşimin “plays taraması” adımından gelen satır sayısının %100,0 kadarını vermesi beklendi, %100,0 kadarını verdi.
+  tracks taraması | 30000 -> 30000 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 30.000 satırın hepsi okunur.
+  plays taraması | 600000 -> 600000 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 600.000 satırın hepsi okunur.
+before it
+  Gruplama | 1 -> ? | beklendiği gibi
+    bütün satırlar tek grupta
+    Bütün satırlar tek satır olur.
+  tracks birleşimi | 600000 -> ? | beklendiği gibi
+    track_id üzerinden karma birleşim
+    Birleşimin “plays taraması” adımından gelen satır sayısının %100,0 kadarını vermesi bekleniyor.
+  tracks taraması | 30000 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 30.000 satırın hepsi okunur.
+  plays taraması | 600000 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 600.000 satırın hepsi okunur.
+
+# inner join, conditions
+SELECT count(*) FROM stations a JOIN stations b ON a.station_id < b.station_id
+after the run
+  Gruplama | 1 -> 1 | beklendiği gibi
+    bütün satırlar tek grupta
+    Bütün satırlar tek satır olur.
+  stations birleşimi | 790 -> 780 | beklendiği gibi
+    her çift sınanır, station_id < b.station_id
+    1.600 satır çifti sınandı. 780 tanesi geçti, 790 bekleniyordu.
+  stations taraması | 40 -> 40 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+  stations taraması | 40 -> 40 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+before it
+  Gruplama | 1 -> ? | beklendiği gibi
+    bütün satırlar tek grupta
+    Bütün satırlar tek satır olur.
+  stations birleşimi | 790 -> ? | beklendiği gibi
+    her çift sınanır, station_id < b.station_id
+    Her satır çifti sınanır, 790 tanesinin geçmesi bekleniyor.
+  stations taraması | 40 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+  stations taraması | 40 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+
+# left join
+SELECT count(*) FROM tracks t LEFT JOIN plays p ON p.track_id = t.track_id
+after the run
+  Gruplama | 1 -> 1 | beklendiği gibi
+    bütün satırlar tek grupta
+    Bütün satırlar tek satır olur.
+  plays sol birleşimi | 602348 -> 602260 | beklendiği gibi
+    track_id üzerinden karma birleşim
+    “tracks taraması” adımından gelen her satır, “plays taraması” içinde eşi olsa da olmasa da kalır. Bazılarının birden çok eşi olduğu için 30.000 satır 602.260 oldu.
+  tracks taraması | 30000 -> 30000 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 30.000 satırın hepsi okunur.
+  plays taraması | 600000 -> 600000 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 600.000 satırın hepsi okunur.
+before it
+  Gruplama | 1 -> ? | beklendiği gibi
+    bütün satırlar tek grupta
+    Bütün satırlar tek satır olur.
+  plays sol birleşimi | 602348 -> ? | beklendiği gibi
+    track_id üzerinden karma birleşim
+    “tracks taraması” adımından gelen her satır, “plays taraması” içinde eşi olsa da olmasa da kalır.
+  tracks taraması | 30000 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 30.000 satırın hepsi okunur.
+  plays taraması | 600000 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 600.000 satırın hepsi okunur.
+
+# right join
+SELECT count(*) FROM plays p RIGHT JOIN stations s ON s.station_id = p.station_id
+after the run
+  Gruplama | 1 -> 1 | beklendiği gibi
+    bütün satırlar tek grupta
+    Bütün satırlar tek satır olur.
+  plays sol birleşimi | 600000 -> 600000 | beklendiği gibi
+    station_id üzerinden karma birleşim
+    “stations taraması” adımından gelen her satır, “plays taraması” içinde eşi olsa da olmasa da kalır. Bazılarının birden çok eşi olduğu için 40 satır 600.000 oldu.
+  stations taraması | 40 -> 40 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+  plays taraması | 600000 -> 600000 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 600.000 satırın hepsi okunur.
+before it
+  Gruplama | 1 -> ? | beklendiği gibi
+    bütün satırlar tek grupta
+    Bütün satırlar tek satır olur.
+  plays sol birleşimi | 600000 -> ? | beklendiği gibi
+    station_id üzerinden karma birleşim
+    “stations taraması” adımından gelen her satır, “plays taraması” içinde eşi olsa da olmasa da kalır.
+  stations taraması | 40 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+  plays taraması | 600000 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 600.000 satırın hepsi okunur.
+
+# full join
+SELECT count(*) FROM tracks t FULL JOIN credits k ON k.track_id = t.track_id AND k.instrument = 'flute'
+after the run
+  Gruplama | 1 -> 1 | beklendiği gibi
+    bütün satırlar tek grupta
+    Bütün satırlar tek satır olur.
+  credits tam birleşimi | 32120 -> 149184 | 4,6× eksik beklendi
+    track_id üzerinden karma birleşim
+    “tracks taraması” ve “credits taraması” adımlarından gelen bütün satırlar, eşleri olsa da olmasa da kalır.
+  tracks taraması | 30000 -> 30000 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 30.000 satırın hepsi okunur.
+  credits taraması | 120265 -> 120265 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 120.265 satırın hepsi okunur.
+before it
+  Gruplama | 1 -> ? | beklendiği gibi
+    bütün satırlar tek grupta
+    Bütün satırlar tek satır olur.
+  credits tam birleşimi | 32120 -> ? | beklendiği gibi
+    track_id üzerinden karma birleşim
+    “tracks taraması” ve “credits taraması” adımlarından gelen bütün satırlar, eşleri olsa da olmasa da kalır.
+  tracks taraması | 30000 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 30.000 satırın hepsi okunur.
+  credits taraması | 120265 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 120.265 satırın hepsi okunur.
+
+# semi join
+SELECT count(*) FROM tracks t WHERE EXISTS (SELECT 1 FROM plays p WHERE p.track_id = t.track_id)
+after the run
+  Gruplama | 1 -> 1 | beklendiği gibi
+    bütün satırlar tek grupta
+    Bütün satırlar tek satır olur.
+  plays yarı birleşimi | 27652 -> 27740 | beklendiği gibi
+    track_id üzerinden karma birleşim
+    “tracks taraması” adımından gelen 30.000 satırdan 27.740 tanesi “plays taraması” içinde eş buldu, 27.652 bekleniyordu.
+  tracks taraması | 30000 -> 30000 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 30.000 satırın hepsi okunur.
+  plays taraması | 600000 -> 600000 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 600.000 satırın hepsi okunur.
+before it
+  Gruplama | 1 -> ? | beklendiği gibi
+    bütün satırlar tek grupta
+    Bütün satırlar tek satır olur.
+  plays yarı birleşimi | 27652 -> ? | beklendiği gibi
+    track_id üzerinden karma birleşim
+    “tracks taraması” adımından gelen 30.000 satırdan 27.652 tanesinin “plays taraması” içinde eş bulması bekleniyor.
+  tracks taraması | 30000 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 30.000 satırın hepsi okunur.
+  plays taraması | 600000 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 600.000 satırın hepsi okunur.
+
+# semi join, no key
+SELECT count(*) FROM tracks t WHERE EXISTS (SELECT 1 FROM plays p WHERE p.seconds > 100000)
+after the run
+  Gruplama | 1 -> 1 | beklendiği gibi
+    bütün satırlar tek grupta
+    Bütün satırlar tek satır olur.
+  plays yarı birleşimi | 30000 -> 0 | 30.000× devralındı
+    koşul yok
+    “plays taraması” adımından satır gelmedi, bu yüzden burada yapılacak iş yoktu.
+  plays taraması | 1 -> 0 | beklendiği gibi
+    seconds > 100000
+    Sütunun histogramı tablonun en çok %0,1 kadarını bekledi. 600.000 satırdan 0 tanesi geçti. 5 satır grubundan 5 tanesi hiç okunmadan atlandı.
+  tracks taraması | 30000 -> 30000 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 30.000 satırın hepsi okunur.
+before it
+  Gruplama | 1 -> ? | beklendiği gibi
+    bütün satırlar tek grupta
+    Bütün satırlar tek satır olur.
+  plays yarı birleşimi | 30000 -> ? | beklendiği gibi
+    koşul yok
+    “tracks taraması” adımından gelen 30.000 satırdan 30.000 tanesinin “plays taraması” içinde eş bulması bekleniyor.
+  plays taraması | 1 -> ? | beklendiği gibi
+    seconds > 100000
+    Sütunun histogramı tablonun en çok %0,1 kadarını bekledi.
+  tracks taraması | 30000 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 30.000 satırın hepsi okunur.
+
+# semi join, IN
+SELECT count(*) FROM tracks t WHERE t.track_id IN (SELECT track_id FROM credits WHERE instrument = 'harp')
+after the run
+  Gruplama | 1 -> 1 | beklendiği gibi
+    bütün satırlar tek grupta
+    Bütün satırlar tek satır olur.
+  credits yarı birleşimi | 4432 -> 567 | 7,8× devralındı
+    track_id üzerinden karma birleşim
+    “tracks taraması” adımından gelen 30.000 satırdan 567 tanesi “credits taraması” içinde eş buldu, 4.432 bekleniyordu. Hata aşağıdaki “credits taraması” adımından geliyor.
+  credits taraması | 4756 -> 570 | 8,3× fazla beklendi
+    instrument = 'harp'
+    Farklı değerlerin sayısından tablonun %4,0 kadarı beklendi. 120.265 satırdan 570 tanesi geçti.
+  tracks taraması | 30000 -> 30000 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 30.000 satırın hepsi okunur.
+before it
+  Gruplama | 1 -> ? | beklendiği gibi
+    bütün satırlar tek grupta
+    Bütün satırlar tek satır olur.
+  credits yarı birleşimi | 4432 -> ? | beklendiği gibi
+    track_id üzerinden karma birleşim
+    “tracks taraması” adımından gelen 30.000 satırdan 4.432 tanesinin “credits taraması” içinde eş bulması bekleniyor.
+  credits taraması | 4756 -> ? | beklendiği gibi
+    instrument = 'harp'
+    Farklı değerlerin sayısından tablonun %4,0 kadarı beklendi.
+  tracks taraması | 30000 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 30.000 satırın hepsi okunur.
+
+# anti join
+SELECT count(*) FROM tracks t WHERE NOT EXISTS (SELECT 1 FROM plays p WHERE p.track_id = t.track_id)
+after the run
+  Gruplama | 1 -> 1 | beklendiği gibi
+    bütün satırlar tek grupta
+    Bütün satırlar tek satır olur.
+  plays karşıt birleşimi | 2348 -> 2260 | beklendiği gibi
+    track_id üzerinden karma birleşim
+    “tracks taraması” adımından gelen 30.000 satırdan 2.260 tanesi “plays taraması” içinde eş bulamadı, 2.348 bekleniyordu.
+  tracks taraması | 30000 -> 30000 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 30.000 satırın hepsi okunur.
+  plays taraması | 600000 -> 600000 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 600.000 satırın hepsi okunur.
+before it
+  Gruplama | 1 -> ? | beklendiği gibi
+    bütün satırlar tek grupta
+    Bütün satırlar tek satır olur.
+  plays karşıt birleşimi | 2348 -> ? | beklendiği gibi
+    track_id üzerinden karma birleşim
+    “tracks taraması” adımından gelen 30.000 satırdan 2.348 tanesinin “plays taraması” içinde eş bulmaması bekleniyor.
+  tracks taraması | 30000 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 30.000 satırın hepsi okunur.
+  plays taraması | 600000 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 600.000 satırın hepsi okunur.
+
+# anti join, NOT IN
+SELECT count(*) FROM tracks t WHERE t.track_id NOT IN (SELECT track_id FROM credits WHERE instrument = 'harp')
+after the run
+  Gruplama | 1 -> 1 | beklendiği gibi
+    bütün satırlar tek grupta
+    Bütün satırlar tek satır olur.
+  credits karşıt birleşimi | 25568 -> 29433 | beklendiği gibi
+    track_id üzerinden karma birleşim
+    “tracks taraması” adımından gelen 30.000 satırdan 29.433 tanesi “credits taraması” ile NOT IN koşulunu geçti, 25.568 bekleniyordu.
+  credits taraması | 4756 -> 570 | 8,3× fazla beklendi
+    instrument = 'harp'
+    Farklı değerlerin sayısından tablonun %4,0 kadarı beklendi. 120.265 satırdan 570 tanesi geçti.
+  tracks taraması | 30000 -> 30000 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 30.000 satırın hepsi okunur.
+before it
+  Gruplama | 1 -> ? | beklendiği gibi
+    bütün satırlar tek grupta
+    Bütün satırlar tek satır olur.
+  credits karşıt birleşimi | 25568 -> ? | beklendiği gibi
+    track_id üzerinden karma birleşim
+    “tracks taraması” adımından gelen 30.000 satırdan 25.568 tanesinin “credits taraması” ile NOT IN koşulunu geçmesi bekleniyor.
+  credits taraması | 4756 -> ? | beklendiği gibi
+    instrument = 'harp'
+    Farklı değerlerin sayısından tablonun %4,0 kadarı beklendi.
+  tracks taraması | 30000 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 30.000 satırın hepsi okunur.
+
+# mark join
+SELECT count(*) FROM tracks t
+WHERE EXISTS (SELECT 1 FROM credits k WHERE k.track_id = t.track_id AND k.instrument = 'harp') OR t.release_year = 2026
+after the run
+  Gruplama | 1 -> 1 | beklendiği gibi
+    bütün satırlar tek grupta
+    Bütün satırlar tek satır olur.
+  Süzme | 4998 -> 1185 | 4,2× fazla beklendi
+    mark OR (release_year = 2026)
+    30.000 satırdan 1.185 tanesi geçti, 4.998 bekleniyordu.
+  credits işaret birleşimi | 30000 -> 30000 | beklendiği gibi
+    track_id üzerinden karma birleşim
+    “tracks taraması” adımından gelen her satır kalır ve “credits taraması” içinde eş bulup bulmadığını not eder.
+  credits taraması | 4756 -> 570 | 8,3× fazla beklendi
+    instrument = 'harp'
+    Farklı değerlerin sayısından tablonun %4,0 kadarı beklendi. 120.265 satırdan 570 tanesi geçti.
+  tracks taraması | 30000 -> 30000 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 30.000 satırın hepsi okunur.
+before it
+  Gruplama | 1 -> ? | beklendiği gibi
+    bütün satırlar tek grupta
+    Bütün satırlar tek satır olur.
+  Süzme | 4998 -> ? | beklendiği gibi
+    mark OR (release_year = 2026)
+    4.998 satırın geçmesi bekleniyor.
+  credits işaret birleşimi | 30000 -> ? | beklendiği gibi
+    track_id üzerinden karma birleşim
+    “tracks taraması” adımından gelen her satır kalır ve “credits taraması” içinde eş bulup bulmadığını not eder.
+  credits taraması | 4756 -> ? | beklendiği gibi
+    instrument = 'harp'
+    Farklı değerlerin sayısından tablonun %4,0 kadarı beklendi.
+  tracks taraması | 30000 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 30.000 satırın hepsi okunur.
+
+# mark join, IN
+SELECT count(*) FROM tracks t
+WHERE t.track_id IN (SELECT track_id FROM credits WHERE instrument = 'harp') OR t.release_year = 2026
+after the run
+  Gruplama | 1 -> 1 | beklendiği gibi
+    bütün satırlar tek grupta
+    Bütün satırlar tek satır olur.
+  Süzme | 4998 -> 1185 | 4,2× fazla beklendi
+    mark OR (release_year = 2026)
+    30.000 satırdan 1.185 tanesi geçti, 4.998 bekleniyordu.
+  credits işaret birleşimi | 30000 -> 30000 | beklendiği gibi
+    track_id üzerinden karma birleşim
+    “tracks taraması” adımından gelen her satır kalır ve “credits taraması” içinde eş bulup bulmadığını not eder.
+  credits taraması | 4756 -> 570 | 8,3× fazla beklendi
+    instrument = 'harp'
+    Farklı değerlerin sayısından tablonun %4,0 kadarı beklendi. 120.265 satırdan 570 tanesi geçti.
+  tracks taraması | 30000 -> 30000 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 30.000 satırın hepsi okunur.
+before it
+  Gruplama | 1 -> ? | beklendiği gibi
+    bütün satırlar tek grupta
+    Bütün satırlar tek satır olur.
+  Süzme | 4998 -> ? | beklendiği gibi
+    mark OR (release_year = 2026)
+    4.998 satırın geçmesi bekleniyor.
+  credits işaret birleşimi | 30000 -> ? | beklendiği gibi
+    track_id üzerinden karma birleşim
+    “tracks taraması” adımından gelen her satır kalır ve “credits taraması” içinde eş bulup bulmadığını not eder.
+  credits taraması | 4756 -> ? | beklendiği gibi
+    instrument = 'harp'
+    Farklı değerlerin sayısından tablonun %4,0 kadarı beklendi.
+  tracks taraması | 30000 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 30.000 satırın hepsi okunur.
+
+# single join
+SELECT t.title, (SELECT count(*) FROM credits k WHERE k.track_id = t.track_id) AS n FROM tracks t ORDER BY n DESC
+after the run
+  Sıralama | 30000 -> 30000 | beklendiği gibi
+    n DESC ile
+    30.000 satır sıraya konur.
+  credits tekil birleşimi | 30000 -> 30000 | beklendiği gibi
+    track_id üzerinden karma birleşim
+    “tracks taraması” adımından gelen her satır “Gruplama” içinden tek bir değer ya da NULL alır. İki değer hata olurdu.
+  tracks taraması | 30000 -> 30000 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 30.000 satırın hepsi okunur.
+  Gruplama | 30358 -> 30000 | beklendiği gibi
+    k.track_id ile
+    30.000 grup geldi, beklenene yakın.
+  credits taraması | 120265 -> 120265 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 120.265 satırın hepsi okunur.
+before it
+  Sıralama | 30000 -> ? | beklendiği gibi
+    n DESC ile
+    30.000 satır sıraya konur.
+  credits tekil birleşimi | 30000 -> ? | beklendiği gibi
+    track_id üzerinden karma birleşim
+    “tracks taraması” adımından gelen her satır “Gruplama” içinden tek bir değer ya da NULL alır. İki değer hata olurdu.
+  tracks taraması | 30000 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 30.000 satırın hepsi okunur.
+  Gruplama | 30358 -> ? | beklendiği gibi
+    k.track_id ile
+    30.358 grup bekleniyor.
+  credits taraması | 120265 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 120.265 satırın hepsi okunur.
+
+# single join, no key
+SELECT count(*) FROM stations s WHERE s.station_id > (SELECT avg(station_id) FROM stations)
+after the run
+  Gruplama | 1 -> 1 | beklendiği gibi
+    bütün satırlar tek grupta
+    Bütün satırlar tek satır olur.
+  Süzme | 13 -> 20 | beklendiği gibi
+    CAST(station_id AS DOUBLE) > avg(stations.station_id)
+    40 satırdan 20 tanesi geçti, 13 bekleniyordu.
+  stations tekil birleşimi | 40 -> 40 | beklendiği gibi
+    koşul yok
+    “stations taraması” adımından gelen her satır “Gruplama” içinden tek bir değer ya da NULL alır. İki değer hata olurdu.
+  stations taraması | 40 -> 40 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+  Gruplama | 1 -> 1 | beklendiği gibi
+    bütün satırlar tek grupta
+    Bütün satırlar tek satır olur.
+  stations taraması | 40 -> 40 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+before it
+  Gruplama | 1 -> ? | beklendiği gibi
+    bütün satırlar tek grupta
+    Bütün satırlar tek satır olur.
+  Süzme | 13 -> ? | beklendiği gibi
+    CAST(station_id AS DOUBLE) > avg(stations.station_id)
+    13 satırın geçmesi bekleniyor.
+  stations tekil birleşimi | 40 -> ? | beklendiği gibi
+    koşul yok
+    “stations taraması” adımından gelen her satır “Gruplama” içinden tek bir değer ya da NULL alır. İki değer hata olurdu.
+  stations taraması | 40 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+  Gruplama | 1 -> ? | beklendiği gibi
+    bütün satırlar tek grupta
+    Bütün satırlar tek satır olur.
+  stations taraması | 40 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+
+# cross join
+SELECT count(*) FROM stations a CROSS JOIN tracks b
+after the run
+  Gruplama | 1 -> 1 | beklendiği gibi
+    bütün satırlar tek grupta
+    Bütün satırlar tek satır olur.
+  stations çapraz birleşimi | 1200000 -> 1200000 | beklendiği gibi
+    her satır her satırla
+    Bir tarafın her satırı ötekinin her satırıyla eşlenir, 30.000 × 40.
+  stations taraması | 40 -> 40 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+  tracks taraması | 30000 -> 30000 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 30.000 satırın hepsi okunur.
+before it
+  Gruplama | 1 -> ? | beklendiği gibi
+    bütün satırlar tek grupta
+    Bütün satırlar tek satır olur.
+  stations çapraz birleşimi | 1200000 -> ? | beklendiği gibi
+    her satır her satırla
+    Bir tarafın her satırı ötekinin her satırıyla eşlenir, 30.000 × 40.
+  stations taraması | 40 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+  tracks taraması | 30000 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 30.000 satırın hepsi okunur.
+
+# union
+SELECT region FROM stations UNION ALL SELECT genre FROM tracks
+after the run
+  Birlik | 30040 -> 30040 | beklendiği gibi
+    UNION ALL
+    2 parçanın satırları art arda eklenir.
+  stations taraması | 40 -> 40 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+  tracks taraması | 30000 -> 30000 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 30.000 satırın hepsi okunur.
+before it
+  Birlik | 30040 -> ? | beklendiği gibi
+    UNION ALL
+    2 parçanın satırları art arda eklenir.
+  stations taraması | 40 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+  tracks taraması | 30000 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 30.000 satırın hepsi okunur.
+
+# distinct
+SELECT DISTINCT region FROM stations ORDER BY region
+after the run
+  Sıralama | 5 -> 5 | beklendiği gibi
+    region ile
+    5 satır sıraya konur.
+  Tekilleştirme | 5 -> 5 | beklendiği gibi
+    region
+    Birbirinden farklı 5 satır geldi, beklenene yakın.
+  stations taraması | 40 -> 40 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+before it
+  Sıralama | 5 -> ? | beklendiği gibi
+    region ile
+    5 satır sıraya konur.
+  Tekilleştirme | 5 -> ? | beklendiği gibi
+    region
+    Birbirinden farklı 5 satır bekleniyor.
+  stations taraması | 40 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+
+# filter
+SELECT region, count(*) AS c FROM stations GROUP BY region HAVING count(*) > 5
+after the run
+  c > 5 | 4 -> 5 | beklendiği gibi
+    c > 5
+    5 satırdan 5 tanesi geçti, 4 bekleniyordu.
+  Gruplama | 5 -> 5 | beklendiği gibi
+    region ile
+    5 grup geldi, beklenene yakın.
+  stations taraması | 40 -> 40 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+before it
+  c > 5 | 4 -> ? | beklendiği gibi
+    c > 5
+    4 satırın geçmesi bekleniyor.
+  Gruplama | 5 -> ? | beklendiği gibi
+    region ile
+    5 grup bekleniyor.
+  stations taraması | 40 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+
+# one row
+SELECT 1 AS a
+after the run
+  Tek satır | 1 -> 1 | beklendiği gibi
+    1 AS a
+    Hiçbir tablo okunmaz.
+before it
+  Tek satır | 1 -> ? | beklendiği gibi
+    1 AS a
+    Hiçbir tablo okunmaz.
+
+# limit
+SELECT * FROM plays p JOIN stations s ON s.station_id = p.station_id LIMIT 10
+after the run
+  Baştan 10 | 10 -> 10 | beklendiği gibi
+    LIMIT 10
+    Sorgu en çok 10 satır istiyor.
+  stations birleşimi | 600000 -> 10 | erken bitti
+    station_id üzerinden karma birleşim
+    Yukarıdaki bir sınır yeterli satırı aldı; bu adım 10 satırdan sonra erken bitti. Daha çok satırı olabilir, bu yüzden tahmini değerlendirilemez.
+  stations taraması | 40 -> 40 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+  plays taraması | 600000 -> 2048 | erken bitti
+    süzgeç yok
+    Yukarıdaki bir sınır yeterli satırı aldı; bu adım 2.048 satırdan sonra erken bitti. Daha çok satırı olabilir, bu yüzden tahmini değerlendirilemez.
+before it
+  Baştan 10 | 10 -> ? | beklendiği gibi
+    LIMIT 10
+    Sorgu en çok 10 satır istiyor.
+  stations birleşimi | 600000 -> ? | beklendiği gibi
+    station_id üzerinden karma birleşim
+    Birleşimin “plays taraması” adımından gelen satır sayısının %100,0 kadarını vermesi bekleniyor.
+  stations taraması | 40 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+  plays taraması | 600000 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 600.000 satırın hepsi okunur.
+
+# limit, large side
+SELECT p.seconds FROM plays p
+JOIN (SELECT t.track_id, k.musician FROM tracks t JOIN credits k ON k.track_id = t.track_id WHERE k.instrument = 'flute') x
+  ON x.track_id = p.track_id LIMIT 10
+after the run
+  Baştan 10 | 10 -> 10 | beklendiği gibi
+    LIMIT 10
+    Sorgu en çok 10 satır istiyor.
+  plays birleşimi | 93996 -> 10 | erken bitti
+    track_id üzerinden karma birleşim
+    Yukarıdaki bir sınır yeterli satırı aldı; bu adım 10 satırdan sonra erken bitti. Daha çok satırı olabilir, bu yüzden tahmini değerlendirilemez.
+  plays taraması | 600000 -> 2048 | erken bitti
+    süzgeç yok
+    Yukarıdaki bir sınır yeterli satırı aldı; bu adım 2.048 satırdan sonra erken bitti. Daha çok satırı olabilir, bu yüzden tahmini değerlendirilemez.
+  credits birleşimi | 4700 -> 1098 | 4,3× devralındı
+    track_id üzerinden karma birleşim
+    Birleşimin “tracks taraması” adımından gelen satır sayısının %15,7 kadarını vermesi beklendi, %3,7 kadarını verdi. Hata aşağıdaki “credits taraması” adımından geliyor.
+  credits taraması | 4756 -> 1098 | 4,3× fazla beklendi
+    instrument = 'flute'
+    Farklı değerlerin sayısından tablonun %4,0 kadarı beklendi. 120.265 satırdan 1.098 tanesi geçti.
+  tracks taraması | 30000 -> 30000 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 30.000 satırın hepsi okunur.
+before it
+  Baştan 10 | 10 -> ? | beklendiği gibi
+    LIMIT 10
+    Sorgu en çok 10 satır istiyor.
+  plays birleşimi | 93996 -> ? | beklendiği gibi
+    track_id üzerinden karma birleşim
+    Birleşimin “credits birleşimi” adımından gelen her satır için 20 satır vermesi bekleniyor.
+  plays taraması | 600000 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 600.000 satırın hepsi okunur.
+  credits birleşimi | 4700 -> ? | beklendiği gibi
+    track_id üzerinden karma birleşim
+    Birleşimin “tracks taraması” adımından gelen satır sayısının %15,7 kadarını vermesi bekleniyor.
+  credits taraması | 4756 -> ? | beklendiği gibi
+    instrument = 'flute'
+    Farklı değerlerin sayısından tablonun %4,0 kadarı beklendi.
+  tracks taraması | 30000 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 30.000 satırın hepsi okunur.
+
+# limit, union
+SELECT region FROM stations UNION ALL SELECT genre FROM tracks LIMIT 3
+after the run
+  Baştan 3 | 3 -> 3 | beklendiği gibi
+    LIMIT 3
+    Sorgu en çok 3 satır istiyor.
+  Birlik | 30040 -> 3 | erken bitti
+    UNION ALL
+    Yukarıdaki bir sınır yeterli satırı aldı; bu adım 3 satırdan sonra erken bitti. Daha çok satırı olabilir, bu yüzden tahmini değerlendirilemez.
+  stations taraması | 40 -> 3 | erken bitti
+    süzgeç yok
+    Yukarıdaki bir sınır yeterli satırı aldı; bu adım 3 satırdan sonra erken bitti. Daha çok satırı olabilir, bu yüzden tahmini değerlendirilemez.
+  tracks taraması | 30000 -> 0 | çalışmadı
+    süzgeç yok
+    Yukarıdaki bir sınır, bu adım başlamadan yeterli satırı aldı.
+before it
+  Baştan 3 | 3 -> ? | beklendiği gibi
+    LIMIT 3
+    Sorgu en çok 3 satır istiyor.
+  Birlik | 30040 -> ? | beklendiği gibi
+    UNION ALL
+    2 parçanın satırları art arda eklenir.
+  stations taraması | 40 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+  tracks taraması | 30000 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 30.000 satırın hepsi okunur.
+
+# limit, not reached
+SELECT * FROM stations LIMIT 100
+after the run
+  Baştan 100 | 40 -> 40 | beklendiği gibi
+    LIMIT 100
+    Sorgu en çok 100 satır istiyor.
+  stations taraması | 40 -> 40 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+before it
+  Baştan 100 | 40 -> ? | beklendiği gibi
+    LIMIT 100
+    Sorgu en çok 100 satır istiyor.
+  stations taraması | 40 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+
+# limit, nothing
+SELECT * FROM stations LIMIT 0
+after the run
+  Baştan 0 | 1 -> 0 | beklendiği gibi
+    LIMIT 0
+    Sorgu hiç satır istemiyor.
+  stations taraması | 40 -> 0 | çalışmadı
+    süzgeç yok
+    Yukarıdaki bir sınır, bu adım başlamadan yeterli satırı aldı.
+before it
+  Baştan 0 | 1 -> ? | beklendiği gibi
+    LIMIT 0
+    Sorgu hiç satır istemiyor.
+  stations taraması | 40 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+
+# limit, offset
+SELECT * FROM stations LIMIT 10 OFFSET 5
+after the run
+  6–15. satırlar | 10 -> 10 | beklendiği gibi
+    LIMIT 10 OFFSET 5
+    Sorgu en çok 10 satır istiyor. İlk 5 satır atlanır.
+  stations taraması | 40 -> 10 | erken bitti
+    süzgeç yok
+    Yukarıdaki bir sınır yeterli satırı aldı; bu adım 10 satırdan sonra erken bitti. Daha çok satırı olabilir, bu yüzden tahmini değerlendirilemez.
+before it
+  6–15. satırlar | 10 -> ? | beklendiği gibi
+    LIMIT 10 OFFSET 5
+    Sorgu en çok 10 satır istiyor. İlk 5 satır atlanır.
+  stations taraması | 40 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+
+# offset
+SELECT * FROM stations OFFSET 5
+after the run
+  İlk 5 satırı atla | 35 -> 35 | beklendiği gibi
+    OFFSET 5
+    İlk 5 satır atlanır.
+  stations taraması | 40 -> 35 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 35 satırın hepsi okunur.
+before it
+  İlk 5 satırı atla | 35 -> ? | beklendiği gibi
+    OFFSET 5
+    İlk 5 satır atlanır.
+  stations taraması | 40 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+
+# top
+SELECT * FROM stations ORDER BY name LIMIT 10
+after the run
+  İlk 10 | 10 -> 10 | beklendiği gibi
+    name ile
+    Yalnız ilk 10 satır tutulur, ötekiler onlarla karşılaştırılır.
+  stations taraması | 40 -> 40 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+before it
+  İlk 10 | 10 -> ? | beklendiği gibi
+    name ile
+    Yalnız ilk 10 satır tutulur, ötekiler onlarla karşılaştırılır.
+  stations taraması | 40 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+
+# top, offset
+SELECT * FROM stations ORDER BY name LIMIT 10 OFFSET 5
+after the run
+  6–15. satırlar | 10 -> 10 | beklendiği gibi
+    name ile
+    Yalnız ilk 15 satır tutulur, ötekiler onlarla karşılaştırılır. İlk 5 satır atlanır.
+  stations taraması | 40 -> 40 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+before it
+  6–15. satırlar | 10 -> ? | beklendiği gibi
+    name ile
+    Yalnız ilk 15 satır tutulur, ötekiler onlarla karşılaştırılır. İlk 5 satır atlanır.
+  stations taraması | 40 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+
+# no rows
+SELECT count(*) FROM tracks t JOIN credits k ON k.track_id = t.track_id
+WHERE t.genre = 'folk' AND k.musician = 'Nobody'
+after the run
+  Gruplama | 1 -> 1 | beklendiği gibi
+    bütün satırlar tek grupta
+    Bütün satırlar tek satır olur.
+  credits birleşimi | 7 -> 0 | 7,0× devralındı
+    track_id üzerinden karma birleşim
+    “credits taraması” adımından satır gelmedi, bu yüzden burada yapılacak iş yoktu.
+  credits taraması | 51 -> 0 | 51,0× fazla beklendi
+    musician = 'Nobody'
+    Farklı değerlerin sayısından tablonun en çok %0,1 kadarı beklendi. 120.265 satırdan 0 tanesi geçti.
+  tracks taraması | 4286 -> 4272 | beklendiği gibi
+    genre = 'folk'
+    Farklı değerlerin sayısından tablonun %14,3 kadarı beklendi. 30.000 satırdan 4.272 tanesi geçti.
+before it
+  Gruplama | 1 -> ? | beklendiği gibi
+    bütün satırlar tek grupta
+    Bütün satırlar tek satır olur.
+  credits birleşimi | 7 -> ? | beklendiği gibi
+    track_id üzerinden karma birleşim
+    Birleşimin “tracks taraması” adımından gelen satır sayısının %0,2 kadarını vermesi bekleniyor.
+  credits taraması | 51 -> ? | beklendiği gibi
+    musician = 'Nobody'
+    Farklı değerlerin sayısından tablonun en çok %0,1 kadarı beklendi.
+  tracks taraması | 4286 -> ? | beklendiği gibi
+    genre = 'folk'
+    Farklı değerlerin sayısından tablonun %14,3 kadarı beklendi.
+
+# same names
+SELECT count(*) FROM plays a JOIN stations b ON b.station_id = a.station_id JOIN tracks c ON c.track_id = a.track_id
+WHERE a.seconds > (SELECT avg(b.seconds) FROM plays b JOIN credits a ON a.track_id = b.track_id)
+after the run
+  Gruplama | 1 -> 1 | beklendiği gibi
+    bütün satırlar tek grupta
+    Bütün satırlar tek satır olur.
+  tracks birleşimi | 200000 -> 308296 | beklendiği gibi
+    track_id üzerinden karma birleşim
+    Birleşimin “plays birleşimi” adımından gelen satır sayısının %100,0 kadarını vermesi beklendi, %100,0 kadarını verdi.
+  tracks taraması | 30000 -> 30000 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 30.000 satırın hepsi okunur.
+  plays birleşimi | 200000 -> 308296 | beklendiği gibi
+    station_id üzerinden karma birleşim
+    Birleşimin “plays ⋈ credits tekil birleşimi” adımından gelen her satır için 5.000 satır vermesi beklendi, 7.707,4 verdi.
+  plays taraması | 600000 -> 600000 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 600.000 satırın hepsi okunur.
+  plays ⋈ credits tekil birleşimi | 40 -> 40 | beklendiği gibi
+    koşul yok
+    “stations taraması” adımından gelen her satır “Gruplama” içinden tek bir değer ya da NULL alır. İki değer hata olurdu.
+  stations taraması | 40 -> 40 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+  Gruplama | 1 -> 1 | beklendiği gibi
+    bütün satırlar tek grupta
+    Bütün satırlar tek satır olur.
+  credits birleşimi | 2376935 -> 2384135 | beklendiği gibi
+    track_id üzerinden karma birleşim
+    Birleşimin “plays taraması” adımından gelen her satır için 3,96 satır vermesi beklendi, 3,97 verdi.
+  credits taraması | 120265 -> 120265 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 120.265 satırın hepsi okunur.
+  plays taraması | 600000 -> 600000 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 600.000 satırın hepsi okunur.
+before it
+  Gruplama | 1 -> ? | beklendiği gibi
+    bütün satırlar tek grupta
+    Bütün satırlar tek satır olur.
+  tracks birleşimi | 200000 -> ? | beklendiği gibi
+    track_id üzerinden karma birleşim
+    Birleşimin “plays birleşimi” adımından gelen satır sayısının %100,0 kadarını vermesi bekleniyor.
+  tracks taraması | 30000 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 30.000 satırın hepsi okunur.
+  plays birleşimi | 200000 -> ? | beklendiği gibi
+    station_id üzerinden karma birleşim
+    Birleşimin “plays ⋈ credits tekil birleşimi” adımından gelen her satır için 5.000 satır vermesi bekleniyor.
+  plays taraması | 600000 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 600.000 satırın hepsi okunur.
+  plays ⋈ credits tekil birleşimi | 40 -> ? | beklendiği gibi
+    koşul yok
+    “stations taraması” adımından gelen her satır “Gruplama” içinden tek bir değer ya da NULL alır. İki değer hata olurdu.
+  stations taraması | 40 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+  Gruplama | 1 -> ? | beklendiği gibi
+    bütün satırlar tek grupta
+    Bütün satırlar tek satır olur.
+  credits birleşimi | 2376935 -> ? | beklendiği gibi
+    track_id üzerinden karma birleşim
+    Birleşimin “plays taraması” adımından gelen her satır için 3,96 satır vermesi bekleniyor.
+  credits taraması | 120265 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 120.265 satırın hepsi okunur.
+  plays taraması | 600000 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 600.000 satırın hepsi okunur.
