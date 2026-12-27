@@ -7,6 +7,7 @@ subqueries, and random_memory.py more memory.
 """
 
 import random
+import re
 import sys
 import tempfile
 import time
@@ -14,13 +15,13 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from decimal import ROUND_HALF_UP, Decimal, localcontext
 from functools import partial
-from itertools import count
+from itertools import count, pairwise
 from pathlib import Path
 
 import duckdb
 
 from engine import RULES, as_actual, as_expected, compare, expected_type, is_ordered, run, same, sort_key
-from reasons import MEMORY, Reasons, is_about_values, is_wrong
+from reasons import MEMORY, Reasons, is_about_values, is_wrong, with_large_products
 
 COLUMNS = {
     "i": "INTEGER",
@@ -360,29 +361,31 @@ def equal(left: dict | str, right: dict | str, ordered: bool) -> bool:
 
 def differs_from_itself(
     source: random.Random, text: str, cut: dict, one, query: str, folder: Path
-) -> tuple[str | None, bool]:
-    """What goes wrong if the query runs in another way, or nothing, and whether only the query as it is
-    written has an error."""
+) -> tuple[str | None, bool, list[str]]:
+    """What goes wrong if the query runs in another way, or nothing, whether only the query as it is
+    written has an error, and the errors that need a reason."""
     many = attempt(text, threads=8, **cut)
     if not equal(one, many, True):
-        return f"8 threads {cut}\n{one}\n{many}", False
+        return f"8 threads {cut}\n{one}\n{many}", False, []
+    errors = [one] if isinstance(one, str) else []
     memory = source.choice(["8KB", "64KB", "400KB"])
     little = attempt(text, threads=source.choice([1, 8]), memory=memory, **cut)
-    # Another one of several errors can come first.
-    both = isinstance(one, str) and isinstance(little, str) and is_about_values(little)
-    if not (isinstance(little, str) and MEMORY.match(little)) and not both and not equal(one, little, True):
-        return f"{memory} {cut}\n{one}\n{little}", False
+    if not (isinstance(little, str) and MEMORY.match(little)) and not equal(one, little, True):
+        # Another one of several errors can come first.
+        if not (errors and isinstance(little, str) and is_about_values(little)):
+            return f"{memory} {cut}\n{one}\n{little}", False, []
+        errors.append(little)
     without = source.choice([RULES, [source.choice(RULES)]])
     file = folder / "t.qry" if source.random() < 0.5 else None
     written = attempt(text, file, without=without, threads=2)
     if equal(one, written, is_ordered(query)):
-        return None, False
+        return None, False, errors
     # The query as it is written may have an error that a rule takes away, but not the other way round. It
     # comes from the values, so it is the same without the file and with one thread.
     if isinstance(written, str) and is_about_values(written):
         if attempt(text, without=without, threads=1) == written:
-            return None, not isinstance(one, str)
-    return f"without {without}, file {file is not None}\n{one}\n{written}", False
+            return None, not errors, [*errors, written]
+    return f"without {without}, file {file is not None}\n{one}\n{written}", False, []
 
 
 def check(seed: int, number: int) -> tuple[str, str]:
@@ -396,13 +399,17 @@ def check(seed: int, number: int) -> tuple[str, str]:
         where = f"{seed} {number}\n{query}"
         cut = {"vector_size": source.choice([3, 100, 2048]), "morsel_rows": source.choice([1, 7, 300])}
         ours = attempt(text, threads=1, **cut)
-        problem, only_written = differs_from_itself(source, text, cut, ours, query, Path(name))
+        problem, only_written, errors = differs_from_itself(source, text, cut, ours, query, Path(name))
         if problem:
             return "the engine disagrees with itself", f"{where}\n{problem}"
         with duckdb.connect(config={"threads": 1}) as connection:
             # An empty text in quotes is null there without this. See docs/sql/README.md.
             connection.execute(tables.replace("(header,", "(header, allow_quoted_nulls false,"))
             kind, text = compare_with(connection, ours, query, where, generator.parts)
+            if kind in GOOD:
+                reasons = Reasons(connection, query, generator.parts)
+                if wrong := next((error for error in errors if not reasons.has_error(error)), None):
+                    return "an error that DuckDB does not confirm", f"{where}\n{kind}\n{wrong}"
     return ("same, and an error without the rules" if kind == "same" and only_written else kind), text
 
 
@@ -418,7 +425,7 @@ def compare_with(connection, ours: dict | str, query: str, where: str, parts: di
         # It computes a condition for rows that a join leaves out, and the engine does not. If the join comes
         # first, the error is gone.
         kind = "error only in DuckDB"
-        if is_wrong(str(error)):
+        if is_wrong(str(error)) and is_right(connection, ours, with_large_products(connection, query)):
             kind = "error only in DuckDB, for a product that fits"
         elif parts["word"] and is_right_in_stages(connection, ours, query, parts):
             kind = "error only in DuckDB, in rows that a join leaves out"
@@ -454,16 +461,25 @@ def compare_with(connection, ours: dict | str, query: str, where: str, parts: di
     return "same", ""
 
 
-def is_right_in_stages(connection, ours: dict, query: str, parts: dict) -> bool:
+def is_right(connection, ours: dict, query: str) -> bool:
     try:
-        compare(ours, connection, Reasons(connection, query, parts).staged_query())
+        compare(ours, connection, query)
     except (AssertionError, duckdb.Error):
         return False
     return True
 
 
+def is_right_in_stages(connection, ours: dict, query: str, parts: dict) -> bool:
+    try:
+        staged = Reasons(connection, query, parts).staged_query()
+    except duckdb.Error:
+        return False
+    return is_right(connection, ours, staged)
+
+
 def has_other_nulls_only(ours: dict, connection, query: str) -> bool:
-    """Whether nothing differs but a BIGINT that is a DOUBLE in DuckDB and null in all rows."""
+    """Whether nothing differs but the year, month or day of a constant null, a BIGINT that is a DOUBLE in
+    DuckDB."""
     names = [column[0] for column in connection.execute(query).description]
     types = [expected_type(str(column[1])) for column in connection.description]
     casts = []
@@ -471,22 +487,44 @@ def has_other_nulls_only(ours: dict, connection, query: str) -> bool:
         if column["type"] == name:
             casts.append(names[number])
             continue
-        if (column["type"], name) != ("BIGINT", "DOUBLE") or any(
-            row[number] is not None for row in ours["rows"]
-        ):
+        made = re.search(rf"(?:select |distinct |, )((?:(?! as c\d).)*) as {names[number]}\b", query)
+        has_values = any(row[number] is not None for row in ours["rows"])
+        if (column["type"], name) != ("BIGINT", "DOUBLE") or has_values:
+            return False
+        if made is None or not re.search(r"\b(extract|year|month|day)\(", made[1]):
             return False
         casts.append(f"cast({names[number]} as bigint) as {names[number]}")
     order = " order by " + query.rpartition(" order by ")[2] if is_ordered(query) else ""
-    try:
-        compare(ours, connection, f"select {', '.join(casts)} from ({query}) as q{order.split(' limit ')[0]}")
-    except AssertionError:
-        return False
-    return True
+    return is_right(
+        connection, ours, f"select {', '.join(casts)} from ({query}) as q{order.split(' limit ')[0]}"
+    )
+
+
+def is_in_order(rows: list[list], query: str) -> bool:
+    """Whether rows are in the order that the query asks for by numbers. A NULL comes last without a word."""
+    order = re.search(r" order by ((?:\d+(?: desc)?(?: nulls (?:first|last))?(?:, )?)+)[^()]*$", query)
+    if order is None:
+        return not is_ordered(query)
+    keys = [item.split() for item in order[1].split(", ")]
+
+    def before(left: list, right: list) -> bool:
+        for key in keys:
+            a, b = left[int(key[0]) - 1], right[int(key[0]) - 1]
+            if (a is None) != (b is None):
+                return (a is None) == ("first" in key)
+            if a is None or a == b or (a != a and b != b):
+                continue
+            # NaN is above everything else.
+            smaller = b != b or (a == a and a < b)
+            return smaller != ("desc" in key)
+        return True
+
+    return all(before(*pair) for pair in pairwise(rows))
 
 
 def has_other_digits_only(ours: dict, connection, query: str) -> bool:
-    """Whether the types differ in nothing but the digits after the point of a DECIMAL(38, ...), and the
-    values are the same if both have as many digits as the shorter one."""
+    """Whether nothing differs but the digits after the point of a DECIMAL(38, ...): as many rows, the same
+    values if both have as many digits as the shorter one, and the order that the query asks for."""
     cursor = connection.execute(query)
     theirs = [expected_type(str(column[1])) for column in cursor.description]
     types = [column["type"] for column in ours["columns"]]
@@ -505,22 +543,14 @@ def has_other_digits_only(ours: dict, connection, query: str) -> bool:
             for value, scale in zip(row, scales, strict=True)
         ]
 
+    mine = [[as_actual(*pair) for pair in zip(row, types, strict=True)] for row in ours["rows"]]
+    others = [[as_expected(*pair) for pair in zip(row, theirs, strict=True)] for row in cursor.fetchall()]
+    if len(mine) != len(others) or not is_in_order(mine, query):
+        return False
     with localcontext(prec=80):
-        both = (ours["rows"], types, as_actual), (cursor.fetchall(), theirs, as_expected)
-        left, right = (
-            [rounded([read(*pair) for pair in zip(row, names, strict=True)]) for row in rows]
-            for rows, names, read in both
-        )
-    if len(left) != len(right):
-        # Without the last digits two groups can become one. Then only the numbers themselves are compared.
-        wide = [number for number, scale in enumerate(scales) if scale is not None]
-        left, right = (
-            [list(row) for row in {tuple(row[number] for number in wide) for row in rows}]
-            for rows in (left, right)
-        )
-    # With other digits the order of equal rows can be another one.
-    left, right = (sorted(rows, key=sort_key) for rows in (left, right))
-    return len(left) == len(right) and all(all(map(same, *rows)) for rows in zip(left, right, strict=True))
+        # Rows that are equal without the last digits can come in another order.
+        left, right = (sorted(map(rounded, rows), key=sort_key) for rows in (mine, others))
+    return all(all(map(same, *rows)) for rows in zip(left, right, strict=True))
 
 
 # What differs on purpose. See docs/sql/README.md.

@@ -5,6 +5,7 @@ import pytest
 
 from random_joins import divides_by_zero, fails_alone, is_behind_limit, is_right_with_any_row
 from random_queries import GOOD, compare_with
+from reasons import Reasons, says_nonsense
 
 TABLES = """create table a as select 1 as k, 2147483647 as i union all select 2, 5;
 create table b as select 1 as k, 7 as i union all select 3, 2147483647;"""
@@ -12,8 +13,8 @@ create table b as select 1 as k, 7 as i union all select 3, 2147483647;"""
 
 def kind_of(query: str, ours, conditions: list[str], where: str = "") -> str:
     parts = {
-        "rows": f"a as x join b as y on {' and '.join(conditions)}",
-        "word": "join",
+        "rows": f"a as x join b as y on {' and '.join(conditions)}" if conditions else "a as x",
+        "word": "join" if conditions else "",
         "conditions": conditions,
         "where": where,
     }
@@ -124,3 +125,80 @@ def test_a_subquery_with_too_many_rows():
         connection.execute(TABLES)
         assert is_right_with_any_row(connection, query.format(5), ours)
         assert not is_right_with_any_row(connection, query.format(0), ours)
+
+
+def typed(types: list[str], *rows: list) -> dict:
+    return {
+        "columns": [{"name": f"c{number}", "type": name} for number, name in enumerate(types)],
+        "rows": [list(row) for row in rows],
+    }
+
+
+def test_other_digits_need_the_same_rows_values_and_order():
+    query = "select cast(1 as decimal(38,2)) as c0, x.k as c1 from a as x"
+    types = ["DECIMAL(38,1)", "INTEGER"]
+    assert kind_of(query, typed(types, ["1.0", 1], ["1.0", 2]), []) == "another type of a wide decimal"
+    assert kind_of(query, typed(types, ["1.0", 999]), []) == "different"
+    assert kind_of(query, typed(types, ["1.0", 1], ["1.0", 999]), []) == "different"
+    assert kind_of(query, typed(types, ["1.0", 1]), []) == "different"
+    assert kind_of(query, typed(types, ["1.1", 1], ["1.0", 2]), []) == "different"
+    ordered = f"{query} order by 2 desc nulls first, 1"
+    assert kind_of(ordered, typed(types, ["1.0", 2], ["1.0", 1]), []) == "another type of a wide decimal"
+    assert kind_of(ordered, typed(types, ["1.0", 1], ["1.0", 2]), []) == "different"
+
+
+def test_a_double_that_is_null_is_no_bigint():
+    query = "select cast(null as double) as c0 from a as x"
+    assert kind_of(query, typed(["BIGINT"], [None], [None]), []) == "different"
+    query = (
+        "select cast(null as double) as c0, extract(year from cast(null as date)) as c1 from a as x limit 1"
+    )
+    assert kind_of(query, typed(["BIGINT", "BIGINT"], [None, None]), []) == "different"
+
+
+def test_a_product_that_fits_has_to_be_right():
+    query = "select (cast(-2147483648 as bigint) * cast(4294967296 as bigint)) as c0 from a as x"
+    right = typed(["BIGINT"], [-(2**63)], [-(2**63)])
+    assert kind_of(query, right, []) == "error only in DuckDB, for a product that fits"
+    assert kind_of(query, typed(["BIGINT"], [0], [0]), []) not in GOOD
+    assert kind_of(query, typed(["BIGINT"], [-(2**63)]), []) not in GOOD
+
+
+def test_another_error_beside_the_same_null():
+    query = "select (cast(null as integer) + ((x.i + 1) + (x.k + 1))) as c0 from a as x"
+    message = "overflow: 2147483647 + 1 does not fit in INTEGER"
+    assert (
+        kind_of(query, error_at(query, "x.i + 1", message), []) == "error only in the engine, beside a null"
+    )
+    assert kind_of(query, error_at(query, "x.k + 1", message), []) not in GOOD
+
+
+@pytest.mark.parametrize(
+    "text, message, confirmed",
+    [
+        ("x.i + 1", "overflow: 2147483647 + 1 does not fit in INTEGER", True),
+        ("x.i + 1", "overflow: 5 + 1 does not fit in INTEGER", False),
+        ("x.k + 1", "overflow: 2147483647 + 1 does not fit in INTEGER", False),
+        ("7 / (x.k - 1)", "error: division by zero: 7.0 / 0", True),
+        ("7 / (x.k - 9)", "error: division by zero: 7.0 / 0", False),
+    ],
+)
+def test_an_error_in_both(text, message, confirmed):
+    """An error of DuckDB does not excuse any error of the engine."""
+    query = (
+        "select (x.i + 1) as c0, (x.k + 1) as c1, (7 / (x.k - 1)) as c2, (7 / (x.k - 9)) as c3 from a as x"
+    )
+    parts = {"rows": "a as x", "word": "", "conditions": [], "where": ""}
+    with duckdb.connect() as connection:
+        connection.execute(TABLES)
+        assert Reasons(connection, query, parts).has_error(error_at(query, text, message)) == confirmed
+
+
+def test_messages_with_numbers_that_fit():
+    for text in ("7 + 1 does not fit in INTEGER", "-(5) does not fit in BIGINT",
+                 "abs(-3) does not fit in INTEGER", "99.994 does not fit in DECIMAL(4,2)",
+                 "1e+15 does not fit in DECIMAL(38,2)"):  # fmt: skip
+        assert says_nonsense(f"overflow: {text}\n")
+    for text in ("-(-2147483648) does not fit in INTEGER", "99.995 does not fit in DECIMAL(4,2)",
+                 "-9223372036854775808 * -1 does not fit in BIGINT"):  # fmt: skip
+        assert not says_nonsense(f"overflow: {text}\n")

@@ -441,8 +441,10 @@ def check(seed: int, number: int, many: bool = False) -> tuple[str, str]:
         except (duckdb.ParserException, duckdb.BinderException) as error:
             return "DuckDB does not take the query", f"{text}{error}"
         except duckdb.Error as error:
-            if isinstance(ours, str):
+            if isinstance(ours, str) and is_confirmed(connection, query, ours):
                 return "error in both", f"{query}\n{ours}"
+            if isinstance(ours, str):
+                return "an error that DuckDB does not confirm", f"{text}{ours}\n{error}"
             many_rows = TOO_MANY in str(error)
             if many_rows and is_right_with_any_row(connection, query, ours):
                 return "too many rows matter only in one", f"{query}\n{error}"
@@ -539,6 +541,13 @@ def has_too_many_rows(connection, query: str) -> bool:
     except duckdb.Error as error:
         return TOO_MANY in str(error)
     return False
+
+
+def is_confirmed(connection, query: str, error: str) -> bool:
+    """Whether the part of the query that an error names has this error in DuckDB too."""
+    if "division by zero" in error:
+        return divides_by_zero(connection, query) or fails_alone(connection, query, error)
+    return has_too_many_rows(connection, query) or fails_alone(connection, query, error, has_too_many_rows)
 
 
 def is_right_with_any_row(connection, query: str, ours: dict) -> bool:

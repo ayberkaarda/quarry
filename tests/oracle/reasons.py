@@ -6,6 +6,7 @@ none of the reasons is a finding, and somebody has to look at it.
 """
 
 import re
+from decimal import ROUND_HALF_UP, Decimal, localcontext
 
 import duckdb
 
@@ -31,6 +32,32 @@ def is_wrong(error: str) -> bool:
         return False
     bits, left, right = map(int, found.groups())
     return -(2 ** (bits - 1)) <= left * right < 2 ** (bits - 1)
+
+
+def says_nonsense(error: str) -> bool:
+    """Whether an error says that a number does not fit that does, as "7 + 1 does not fit in INTEGER"."""
+    number = r"(-?[\d.]+(?:e[+-]?\d+)?)"
+    found = re.match(
+        rf"overflow: (?:{number} ([-+*]) {number}|(-|abs)\({number}\)|{number})"
+        r" does not fit in (INTEGER|BIGINT|DECIMAL\((\d+),(\d+)\))\n",
+        error,
+    )
+    if not found:
+        return False
+    left, sign, right, call, inside, alone, kind, width, scale = found.groups()
+    with localcontext(prec=100):
+        if sign:
+            left, right = Decimal(left), Decimal(right)
+            value = {"+": left + right, "-": left - right, "*": left * right}[sign]
+        else:
+            value = -Decimal(inside) if call == "-" else abs(Decimal(inside or alone))
+            value = Decimal(alone) if alone else value
+        if width:
+            return abs(value.quantize(Decimal(1).scaleb(-int(scale)), ROUND_HALF_UP)) < 10 ** (
+                int(width) - int(scale)
+            )
+        most = 2 ** (31 if kind == "INTEGER" else 63)
+        return -most <= value.to_integral_value() < most
 
 
 def split(text: str, pattern: str) -> list[str]:
@@ -110,6 +137,29 @@ class Reasons:
             return True
         return False
 
+    def has_error(self, error: str) -> bool:
+        """Whether the expression that an error names fails in DuckDB too, for some row of the tables."""
+        place = place_of(error, self.query)
+        if place is None or not is_about_values(error) or says_nonsense(error):
+            return False
+        text = self.query[slice(*place)]
+        names = set(re.findall(r"\b([xyz])\.", text))
+        every = {"x": self.parts["rows"], "z": "b as z"}
+        if self.parts["word"]:
+            # A row without a partner has nulls instead.
+            for name, table in ("x", "a"), ("y", "b"):
+                every[name] = f"(from {table} union all by name select null as k) as {name}"
+        rows = ", ".join(every[name] for name in sorted(names)) or "(select 1) as one"
+        try:
+            if "division by zero" in error:
+                operands = divided(text)
+                return len(operands) == 2 and self.has_rows(rows, "true", f"try({operands[1]}) = 0")
+            if "between the years" in error:
+                return self.has_rows(rows, "true", f"try(year({text})) not between 1 and 9999")
+            return self.fails(f"select {text} from {rows}")
+        except duckdb.Error:
+            return False
+
     def one(self, sql: str):
         return self.connection.execute(sql).fetchone()[0]
 
@@ -187,7 +237,7 @@ class Reasons:
 
     def look_at(self, error: str) -> str | None:
         place = place_of(error, self.query)
-        if place is None or not is_about_values(error):
+        if place is None or not is_about_values(error) or says_nonsense(error):
             return None
         begin, end = place
         text = self.query[begin:end]
@@ -198,9 +248,7 @@ class Reasons:
         if condition != "true" and self.fails(f"select {condition} from {rows}"):
             condition = "true"
         if "division by zero" in error:
-            operands = split(text, "[/%]")
-            if len(operands) == 1 and text.startswith("mod("):
-                operands = split_arguments(text)
+            operands = divided(text)
             if len(operands) == 2 and self.has_rows(rows, condition, f"try({operands[1]}) = 0"):
                 return "division by zero"
             return None
@@ -213,8 +261,10 @@ class Reasons:
                 if len(sides) == 2 and text in part:
                     own, other = sides if text in sides[0] else reversed(sides)
                     # No row has a partner if one side has no key.
-                    if self.fails(f"select {own} from {self.table_of(own)}") and self.is_null(
-                        self.table_of(other), "true", other
+                    if (
+                        self.fails(f"select {own} from {self.table_of(own)}")
+                        and self.fails(f"select {text} from {self.table_of(own)}")
+                        and self.is_null(self.table_of(other), "true", other)
                     ):
                         return "error only in the engine, beside a null"
         for first, last in groups(self.query, begin, end):
@@ -227,30 +277,66 @@ class Reasons:
                 continue
             if clause == "join":
                 rows = "a as x, b as y"
-            if self.is_skipped(mine[0], others, rows, condition):
+            if self.is_skipped(text, mine[0], others, rows, condition):
                 return "error only in the engine, beside a null"
         if clause == "where":
             for part in split(self.parts["where"], "and|or"):
                 operands = split(part, OPERATORS)
                 mine = [operand for operand in operands if text in operand]
                 others = [operand for operand in operands if text not in operand]
-                if mine and self.is_skipped(mine[0], others, rows, condition):
+                if mine and self.is_skipped(text, mine[0], others, rows, condition):
                     return "error only in the engine, beside a null"
         subject = subject_of(self.query, begin)
         if subject:
             own = self.query[subject[1] : end_of_when(self.query, subject[1])]
-            if self.is_skipped(own, [subject[0]], rows, condition):
+            if self.is_skipped(text, own, [subject[0]], rows, condition):
                 return "error only in the engine, beside a null"
         return None
 
-    def is_skipped(self, own: str, others: list[str], rows: str, condition: str) -> bool:
-        """Whether DuckDB finds the error too if it has to compute this side, and the other one is null."""
+    def is_skipped(self, text: str, own: str, others: list[str], rows: str, condition: str) -> bool:
+        """Whether DuckDB finds the error too if it has to compute this side, and the other one is null. The
+        side can have another error than the one in `text`, so that has to fail alone too."""
         parts = [condition]
         if rows == "joined":
             # Rows without a partner come after the others and are computed for themselves.
             parts = [f"({condition}) and {pair}" for pair in PARTNERS]
-        bad = [part for part in parts if self.fails(f"select {own} from {rows} where {part}")]
+        bad = [
+            part
+            for part in parts
+            if all(self.fails(f"select {side} from {rows} where {part}") for side in (own, text))
+        ]
         return bool(bad) and all(any(self.is_null(rows, part, other) for other in others) for part in bad)
+
+
+def divided(text: str) -> list[str]:
+    """Both sides of a division."""
+    operands = split(text, "[/%]")
+    return split_arguments(text) if len(operands) == 1 and text.startswith("mod(") else operands
+
+
+def with_large_products(connection, query: str) -> str:
+    """The query with each product of BIGINTs computed with more bits, and then cast. DuckDB says of some that
+    they do not fit, and they do."""
+    place = 0
+    while (place := query.find("(", place)) >= 0:
+        place += 1
+        group = next(((begin, end) for begin, end in groups(query, place, place) if begin == place), None)
+        if group is None:
+            continue
+        inside = query[slice(*group)]
+        operands = split(inside, r"\*")
+        if len(operands) != 2:
+            continue
+        try:
+            rows = "a as x, b as y, b as z"
+            kind = connection.execute(f"describe select ({inside}) from {rows}").fetchone()[1]
+        except duckdb.Error:
+            continue
+        if kind == "BIGINT":
+            larger = f"(cast(cast({operands[0]} as hugeint) * {operands[1]} as bigint))"
+            query = query.replace(f"({inside})", larger)
+            place += len("cast(cast(")
+    return query
 
 
 def words(text: str, begin: int):
