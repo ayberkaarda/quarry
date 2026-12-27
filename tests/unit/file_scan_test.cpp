@@ -255,6 +255,38 @@ TEST_CASE("zone maps skip row groups and only the needed columns are read") {
     CHECK(answer(written, "SELECT id FROM t WHERE id < 0 AND 1 / (id - 7) > 5").empty());
 }
 
+TEST_CASE("a filter over a file is complete if the rest of the file is known to have nothing") {
+    const Database made({.threads = 1});
+    Connection connection(made);
+    // The first row group has nothing but Inland, and the end of the second one has all of the others.
+    REQUIRE(connection.run("create table d as select 0 as n union all select 1 union all select 2 union all "
+                           "select 3 union all select 4 union all select 5 union all select 6 union all "
+                           "select 7 union all select 8 union all select 9;"
+                           "create table t as select n, case when n < 122900 then 'Inland' else 'Coast' end "
+                           "as region from (select a.n + 10 * b.n + 100 * c.n + 1000 * d.n + 10000 * e.n + "
+                           "100000 * f.n as n from d a, d b, d c, d, d e, d f where f.n < 2) x "
+                           "where n < 122908 order by n",
+                           [](const QueryResult&) {}));
+    const auto table = made.catalogue().find("t");
+    REQUIRE(table);
+    Database database({.threads = 1, .document = true});
+    REQUIRE(database.create(stored(*table)));
+    const auto ending = [&](const std::string& sql) {
+        const auto result = Connection(database).query(sql);
+        REQUIRE(result);
+        const std::string document = result->document().value_or("");
+        const std::size_t filter = document.find("\"operation\":\"filter\"");
+        REQUIRE(filter != std::string::npos);
+        const std::size_t begin = document.find("\"ending\":\"", filter);
+        REQUIRE(begin != std::string::npos);
+        return document.substr(begin + 10, document.find('"', begin + 10) - begin - 10);
+    };
+    CHECK(ending("select n from t where region = 'Coast' limit 3") == "complete");
+    // Here the second row group could have more, and nobody has looked at it.
+    CHECK(ending("select n from t where region = 'Inland' limit 3") == "stopped");
+    CHECK(ending("select n from t where n % 2 = 0 limit 3") == "stopped");
+}
+
 TEST_CASE("steps of a query are measured if somebody wants to know") {
     const Database database({.trace = true});
     Connection connection(database);

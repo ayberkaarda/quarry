@@ -34,7 +34,10 @@ class Endings {
         : traces_(trace.steps), has_error_(trace.has_error) {
         add(plan, false);
     }
-    [[nodiscard]] const std::vector<Ending>& all() const { return all_; }
+    /// Not of a temporary: before C++23 a loop over the result does not keep it alive, and not all compilers do
+    /// it now.
+    [[nodiscard]] const std::vector<Ending>& all() const& { return all_; }
+    void all() const&& = delete;
 
   private:
     /// `is_over`: a LIMIT above this step has all the rows that it wants. Gives the number of the step.
@@ -47,7 +50,9 @@ class Endings {
         // Every step that begins has a worker, also if there are no rows.
         const bool has_run = trace.workers > 0 || is_full;
         const auto* const scan = std::get_if<bind::Scan>(&plan.node);
-        bool gave_all = is_full || (scan != nullptr && trace.rows == scan->table->rows);
+        // Row groups without a wanted row are not read, but it is known what is in them.
+        const std::uint64_t skipped = trace.file ? trace.file->rows_skipped : 0;
+        bool gave_all = is_full || (scan != nullptr && trace.rows + skipped == scan->table->rows);
         all_.emplace_back();
         const bool keeps_rows = std::holds_alternative<bind::Aggregate>(plan.node) ||
                                 std::holds_alternative<bind::Sort>(plan.node);
@@ -182,8 +187,10 @@ class DocumentWriter {
         }
         std::vector<const bind::Plan*> plans;
         add_steps(*document_.optimised.plan, plans);
-        if (document_.trace != nullptr)
-            endings_ = Endings(*document_.optimised.plan, *document_.trace).all();
+        if (document_.trace != nullptr) {
+            const Endings endings(*document_.optimised.plan, *document_.trace);
+            endings_ = endings.all();
+        }
         out_.key("steps").open('[');
         for (std::size_t index = 0; index < count; ++index) {
             const opt::StepEstimate& estimate = document_.optimised.estimates[index];
@@ -394,7 +401,8 @@ std::string plan_json(const PlanDocument& document) { return DocumentWriter(docu
 
 std::vector<std::uint64_t> rows_left_out(const bind::Plan& plan, const exec::QueryTrace& trace) {
     std::vector<std::uint64_t> result;
-    for (const Ending& ending : Endings(plan, trace).all())
+    const Endings endings(plan, trace);
+    for (const Ending& ending : endings.all())
         result.push_back(ending.left_out);
     return result;
 }

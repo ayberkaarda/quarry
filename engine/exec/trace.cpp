@@ -66,6 +66,7 @@ void Tracer::add(const WorkerTrace& worker, bool failed) {
             FileTrace& all = into.file ? *into.file : into.file.emplace();
             all.groups_read += file->groups_read;
             all.groups_skipped += file->groups_skipped;
+            all.rows_skipped += file->rows_skipped;
             all.segments_read += file->segments_read;
             all.segments_skipped += file->segments_skipped;
             all.bytes_read += file->bytes_read;

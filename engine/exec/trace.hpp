@@ -19,6 +19,7 @@ namespace quarry::exec {
 struct FileTrace {
     std::uint64_t groups_read = 0;
     std::uint64_t groups_skipped = 0; // by their zone maps alone
+    std::uint64_t rows_skipped = 0;   // of row groups that have no wanted row, for any reason
     std::uint64_t segments_read = 0;
     std::uint64_t segments_skipped = 0;
     std::uint64_t bytes_read = 0;
