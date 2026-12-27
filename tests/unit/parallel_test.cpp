@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -452,6 +453,7 @@ TEST_CASE("a join counts all that it needs at once in its error") {
                                      "' as s union all select 2, 'b'; create table b as select * from a",
                                  [](const QueryResult&) {}));
     // With some of these limits there is room for the longest row, but not for the table of pointers too.
+    int errors = 0;
     for (std::uint64_t limit = 124'000;; limit += 20) {
         Database database(
             {.threads = 1, .memory_limit = limit, .spill_files = std::make_shared<TestFiles>()});
@@ -460,6 +462,7 @@ TEST_CASE("a join counts all that it needs at once in its error") {
         const auto result = Connection(database).query("select a.s, b.s from a join b on a.id = b.id");
         if (result)
             break;
+        ++errors;
         INFO(limit << ": " << result.error().message);
         REQUIRE(result.error().details);
         const auto need = result.error().details->memory;
@@ -467,6 +470,7 @@ TEST_CASE("a join counts all that it needs at once in its error") {
         CHECK(need->needed > need->available);
         CHECK(need->needed >= 100'000);
     }
+    CHECK(errors > 20); // so the limits begin low enough
 }
 
 TEST_CASE("a file that fails at any place gives its error and leaves nothing") {
@@ -625,6 +629,41 @@ TEST_CASE("steps whose rows have no order give the same error with any number of
                 with_tables({.threads = round < 6 ? std::size_t{3} : std::size_t{16}, .morsel_rows = 100});
             CHECK(text_of(Connection(database).query(sql)) == expected);
         }
+    }
+}
+
+TEST_CASE("the plan counts what a worker did before an error that a LIMIT does not need") {
+    const Database database({.vector_size = 100, .threads = 4, .morsel_rows = 100, .document = true});
+    Connection connection(database);
+    // 100 rows of the first morsel are wanted and 50 of the fourth, and the fifth one has the error.
+    REQUIRE(connection.run("create table t as select d.n * 100 + e.n * 10 + f.n as n from "
+                           "(select 0 as n union all select 1 union all select 2 union all select 3 union all "
+                           "select 4 union all select 5) d, "
+                           "(select 0 as n union all select 1 union all select 2 union all select 3 union all "
+                           "select 4 union all select 5 union all select 6 union all select 7 union all "
+                           "select 8 union all select 9) e, "
+                           "(select 0 as n union all select 1 union all select 2 union all select 3 union all "
+                           "select 4 union all select 5 union all select 6 union all select 7 union all "
+                           "select 8 union all select 9) f order by n",
+                           [](const QueryResult&) {}));
+    for (int round = 0; round < 300; ++round) {
+        const auto result = connection.query(
+            "select n + 0 from t where (n < 100 or n >= 300) and 10 / (n - 400) < 1 limit 150");
+        REQUIRE(result);
+        REQUIRE(result->rows() == 150);
+        const std::string document = result->document().value_or("");
+        // The numbers of the filter: the rows that it gave, or more if a morsel after them was at an end.
+        std::uint64_t rows = 0;
+        const std::size_t step = document.find("\"operation\":\"filter\"");
+        REQUIRE(step != std::string::npos);
+        const std::size_t place = document.find("\"actual\":{\"rows\":", step) + 17;
+        std::from_chars(document.data() + place, document.data() + document.size(), rows);
+        INFO(round);
+        CHECK(rows >= 150);
+        std::uint64_t left_out = 0;
+        const std::size_t project = document.find("\"leftOut\":", document.find("\"operation\":\"project\"")) + 10;
+        std::from_chars(document.data() + project, document.data() + document.size(), left_out);
+        CHECK(left_out <= 600);
     }
 }
 

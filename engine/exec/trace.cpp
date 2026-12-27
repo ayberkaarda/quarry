@@ -53,8 +53,9 @@ void Tracer::add_plan(const bind::Plan& plan) {
         add_plan(*input);
 }
 
-void Tracer::add(const WorkerTrace& worker) {
+void Tracer::add(const WorkerTrace& worker, bool failed) {
     const std::scoped_lock lock(mutex_);
+    has_error_ = has_error_ || failed;
     for (std::size_t index = 0; index < steps_.size(); ++index) {
         StepTrace& into = steps_[index];
         const StepTrace& from = worker.steps()[index];

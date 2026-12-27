@@ -108,13 +108,16 @@ class Execution::Run {
             const WorkerTrace::Timer timer(&*trace, step_);
             return take_morsels(worker);
         });
-        if (done && trace) {
-            done = guarded([&]() -> Result<void> {
-                tracer_->add(*trace);
+        // Also after an error, because a LIMIT that is full does not need it, and the query goes on.
+        if (trace) {
+            auto counted = guarded([&]() -> Result<void> {
+                tracer_->add(*trace, !done);
                 const std::scoped_lock lock(mutex_);
                 slices_.insert(slices_.end(), trace->slices().begin(), trace->slices().end());
                 return {};
             });
+            if (done)
+                done = std::move(counted);
         }
         if (!done)
             keep(std::move(done.error()), worker.morsel());
