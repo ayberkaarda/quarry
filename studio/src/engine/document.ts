@@ -32,15 +32,40 @@ function decode(bytes: Uint8Array): string {
   return new TextDecoder(encoding, { fatal: true }).decode(bytes);
 }
 
+type Tree = [name: string, lines: readonly { depth: number }[]];
+const treesOf = ({ syntax, steps, decisions }: PlanDocument): Tree[] => {
+  return [
+    ["syntax", syntax],
+    ["steps", steps],
+    ["decisions.written", decisions.written],
+    ...decisions.rules.flatMap((rule): [string, readonly Line[]][] => [
+      [`before of ${rule.name}`, rule.before ?? []],
+      [`after of ${rule.name}`, rule.after ?? []],
+    ]),
+  ];
+};
+
+const more = (count: number, what: string) => `more than ${count.toLocaleString("en")} ${what}`;
+
+/** What is right but too much for the page, such as a list of 25,000 numbers in the query. */
+function findTooMuch(document: PlanDocument): string | null {
+  const { query, steps, syntax } = document;
+  if (steps.length > mostSteps) return more(mostSteps, "steps");
+  if (syntax.length > mostNodes) return more(mostNodes, "parts in the syntax tree");
+  if (treesOf(document).some(([, lines]) => lines !== syntax && lines.length > mostSteps))
+    return more(mostSteps, "steps before or after a rule");
+  if (query.split("\n", mostLines + 1).length > mostLines) return more(mostLines, "lines in the query");
+  if (query.length > longestQuery) return more(longestQuery, "characters in the query");
+  return null;
+}
+
 /** Finds places that are outside of the query, or on another line than they say. */
 function findWrongPlace(document: PlanDocument): string | null {
   const bytes = new TextEncoder().encode(document.query);
-  if (bytes.length > longestQuery) return `the query is longer than ${String(longestQuery)} bytes`;
   const breaks: number[] = [];
   bytes.forEach((byte, index) => {
     if (byte === 10) breaks.push(index);
   });
-  if (breaks.length >= mostLines) return `the query has more than ${String(mostLines)} lines`;
   const lineOf = (at: number): number => {
     let [low, high] = [0, breaks.length];
     while (low < high) {
@@ -106,27 +131,16 @@ function findWrongMeasurement({ steps, measured }: PlanDocument): string | null 
 
 /** The first thing that the schema cannot say, or null. */
 function findContradiction(document: PlanDocument): string | null {
-  const { steps, decisions, syntax } = document;
+  const { steps } = document;
   if (steps.length === 0) return "there is no step";
-  if (steps.length > mostSteps) return `there are more than ${String(mostSteps)} steps`;
 
   const isTree = (lines: readonly { depth: number }[]) =>
     lines.every((line, index) => {
       const before = lines[index - 1];
       return before ? line.depth >= 1 && line.depth <= before.depth + 1 : line.depth === 0;
     });
-  const trees: [string, readonly { depth: number }[]][] = [
-    ["syntax", syntax],
-    ["steps", steps],
-    ["decisions.written", decisions.written],
-    ...decisions.rules.flatMap((rule): [string, readonly Line[]][] => [
-      [`before of ${rule.name}`, rule.before ?? []],
-      [`after of ${rule.name}`, rule.after ?? []],
-    ]),
-  ];
-  for (const [name, lines] of trees) {
+  for (const [name, lines] of treesOf(document)) {
     if (!isTree(lines)) return `${name}: the depths make no tree`;
-    if (lines.length > (lines === syntax ? mostNodes : mostSteps)) return `${name} is too long`;
   }
   for (const [index, step] of steps.entries()) {
     const parent = step.parent === null ? undefined : steps[step.parent];
@@ -176,6 +190,9 @@ function parsePlanDocument(text: string, howTo: string): Answer<PlanDocument> {
   const mismatch = findMismatch(value, schema);
   if (mismatch !== null) return wrong("damaged", `the plan is wrong: ${mismatch}`);
   const document = value as PlanDocument;
+  const tooMuch = findTooMuch(document);
+  if (tooMuch !== null)
+    return wrong("file", `the plan is too large to be shown: it has ${tooMuch}`, "the command line shows it with EXPLAIN");
   const contradiction = findContradiction(document);
   if (contradiction !== null) return wrong("damaged", `the plan is wrong: ${contradiction}`);
   countInUtf16(document, document.query);
