@@ -55,7 +55,10 @@ test("the focus can be seen on everything that has it", async ({ page }) => {
   const studio = await (await Studio.open(page)).ready();
   await studio.run();
   for (const view of ["studio", "why", "stages", "timeline", "csv", "errors", "marks"] as const) {
+    const title = await page.title();
     await studio.go(view);
+    // The page sets its title and then moves the focus to the new view. A Tab before that would be lost.
+    if (view !== "studio") await expect(page).not.toHaveTitle(title);
     let seen = 0;
     // A new view leaves the starting point where it was, so the way goes once past the end of the page.
     let ends = 0;
