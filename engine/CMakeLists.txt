@@ -44,6 +44,7 @@ add_library(quarry_engine STATIC
   sql/lexer.cpp
   sql/parser.cpp
   sql/print.cpp
+  sql/syntax.cpp
   storage/catalogue.cpp
   storage/checksum.cpp
   storage/csv.cpp

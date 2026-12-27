@@ -1,6 +1,7 @@
 #include "engine/api/plan_json.hpp"
 
 #include "engine/common/text.hpp"
+#include "engine/sql/syntax.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -69,7 +70,12 @@ class Writer {
 
 class DocumentWriter {
   public:
-    explicit DocumentWriter(const PlanDocument& document) : document_(document) {}
+    explicit DocumentWriter(const PlanDocument& document) : document_(document) {
+        for (std::size_t place = 0; place < document.query.size(); ++place) {
+            if (document.query[place] == '\n')
+                line_ends_.push_back(place);
+        }
+    }
 
     std::string write() {
         const auto& settings = document_.settings;
@@ -86,6 +92,15 @@ class DocumentWriter {
         out_.key("statistics").value(opt::name_of(settings.statistics));
         out_.list("joinOrders", settings.join_orders, [&](const std::string& order) { out_.value(order); });
         out_.close('}');
+        out_.list("syntax", sql::syntax_of(document_.syntax), [&](const sql::SyntaxNode& node) {
+            out_.open('{');
+            out_.key("kind").value(node.kind);
+            out_.key("text").value(node.text);
+            out_.key("depth").value(std::uint64_t{node.depth});
+            out_.key("where");
+            write_place(node.where);
+            out_.close('}');
+        });
         write_steps();
         write_decisions(document_.optimised.decisions);
         out_.key("measured");
@@ -130,7 +145,12 @@ class DocumentWriter {
         out_.key("operation").value(line.operation);
         out_.key("text").value(line.text);
         out_.key("depth").value(std::uint64_t{line.depth});
+        write_places(line);
         out_.close('}');
+    }
+
+    void write_places(const bind::PlanLine& line) {
+        out_.list("places", line.places, [&](const SourceRange& place) { write_place(place); });
     }
 
     void write_steps() {
@@ -160,6 +180,7 @@ class DocumentWriter {
             out_.key("depth").value(std::uint64_t{lines[index].depth});
             out_.key("operation").value(lines[index].operation);
             out_.key("text").value(lines[index].text);
+            write_places(lines[index]);
             out_.key("estimate").open('{');
             out_.key("rows").rows(estimate.rows);
             out_.key("milliseconds").milliseconds(estimate.nanoseconds);
@@ -263,8 +284,8 @@ class DocumentWriter {
     }
 
     void write_place(const SourceRange& where) {
-        const std::string_view before = document_.query.substr(0, where.begin);
-        const auto line = static_cast<std::uint64_t>(std::ranges::count(before, '\n'));
+        const auto line = static_cast<std::uint64_t>(std::ranges::lower_bound(line_ends_, where.begin) -
+                                                     line_ends_.begin());
         out_.open('{');
         out_.key("begin").value(std::uint64_t{where.begin});
         out_.key("end").value(std::uint64_t{where.end});
@@ -303,6 +324,7 @@ class DocumentWriter {
     }
 
     const PlanDocument& document_;
+    std::vector<std::size_t> line_ends_;
     Writer out_;
 };
 

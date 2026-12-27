@@ -215,3 +215,40 @@ TEST_CASE("the deepest plans run", "[api]") {
     // Every second level gets a cast that is not in the query.
     CHECK(connection.query("select " + repeat("length(", 90) + "a" + repeat(" || 'x')", 90) + " from t"));
 }
+
+TEST_CASE("a connection has options of its own", "[api]") {
+    const Database database;
+    Connection one(database);
+    Connection other(database);
+    one.options().max_result_rows = 1;
+    one.options().rules.fold_constants = false;
+    one.options().document = true;
+    REQUIRE(one.query("create table t as select 1 a union all select 2"));
+    CHECK_FALSE(one.query("select a from t"));
+    const auto rows = other.query("select a from t");
+    REQUIRE(rows);
+    CHECK(rows->rows() == 2);
+    CHECK_FALSE(rows->document());
+
+    const auto result = one.query("select a from t where a > 2 - 1");
+    REQUIRE(result);
+    CHECK(result->rows() == 1);
+    REQUIRE(result->document());
+    CHECK(result->document()->contains(R"("disabledRules":["fold-constants"])"));
+    CHECK(result->document()->contains(R"("actual":{"rows":1)"));
+    CHECK_FALSE(result->document()->contains(R"("measured":null)"));
+}
+
+TEST_CASE("a plan is made without running the query", "[api]") {
+    const Database database;
+    Connection connection(database);
+    REQUIRE(connection.query("create table t as select 0 a"));
+    for (const std::string_view text : {"select 1 / a from t", "explain analyze select 1 / a from t"}) {
+        const auto plan = connection.plan(text);
+        REQUIRE(plan);
+        CHECK(plan->contains(R"("measured":null)"));
+        CHECK(plan->contains(R"("kind":"operator","text":"/")"));
+    }
+    CHECK_FALSE(connection.plan("drop table t"));
+    CHECK(database.catalogue().find("t") != nullptr);
+}

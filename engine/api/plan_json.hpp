@@ -2,6 +2,7 @@
 
 #include "engine/exec/trace.hpp"
 #include "engine/opt/optimiser.hpp"
+#include "engine/sql/ast.hpp"
 
 #include <chrono>
 #include <cstddef>
@@ -13,10 +14,11 @@
 namespace quarry {
 
 /// Changes only with the form of the document. A new part that is optional does not count.
-inline constexpr int plan_json_version = 2;
+inline constexpr int plan_json_version = 3;
 
 struct PlanDocument {
     std::string_view query;
+    const sql::Query& syntax;
     const opt::Settings& settings;
     const opt::Optimised& optimised;
     /// What the steps have done and how long all of them took, if the query has run.

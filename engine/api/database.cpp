@@ -27,6 +27,7 @@ namespace {
 struct Runner {
     std::string_view text;
     Database& database;
+    const Options& options;
     const std::vector<std::string>& join_orders;
     CancelToken cancel;
 
@@ -37,7 +38,7 @@ struct Runner {
     [[nodiscard]] WorkOptions work() const { return {&database.workers(), cancel}; }
 
     [[nodiscard]] opt::Settings settings(bool explain) const {
-        return {database.options().rules, database.options().statistics, join_orders, explain, cancel};
+        return {options.rules, options.statistics, join_orders, explain, cancel};
     }
 
     [[nodiscard]] Result<opt::Optimised> plan_of(const sql::Query& query, bool explain) const {
@@ -50,27 +51,28 @@ struct Runner {
 
     /// Fills `trace` if it is wanted.
     [[nodiscard]] Result<void> run_plan(bind::Plan& plan, exec::Stage& stage, exec::QueryTrace* trace) const {
-        const Options& chosen = database.options();
-        exec::ExecuteOptions options{.vector_size = chosen.vector_size,
-                                     .morsel_rows = chosen.morsel_rows,
-                                     .workers = &database.workers(),
-                                     .memory_limit = chosen.memory_limit,
-                                     .spill_files = chosen.spill_files,
-                                     .cancel = cancel,
-                                     .worker_memory = chosen.worker_memory};
+        exec::ExecuteOptions execution{.vector_size = options.vector_size,
+                                       .morsel_rows = options.morsel_rows,
+                                       .workers = &database.workers(),
+                                       .memory_limit = options.memory_limit,
+                                       .spill_files = options.spill_files,
+                                       .cancel = cancel,
+                                       .worker_memory = options.worker_memory};
         QUARRY_CHECK(bind::place_columns(plan));
         if (trace == nullptr)
-            return exec::execute(plan, options, stage);
+            return exec::execute(plan, execution, stage);
         exec::Tracer tracer(plan);
-        options.tracer = &tracer;
-        QUARRY_CHECK(exec::execute(plan, options, stage));
+        execution.tracer = &tracer;
+        QUARRY_CHECK(exec::execute(plan, execution, stage));
         *trace = tracer.take();
         return {};
     }
 
     [[nodiscard]] Result<storage::Table> rows_of(const sql::Query& query, std::size_t most,
-                                                 std::vector<TracedStep>* steps = nullptr) const {
-        QUARRY_TRY_CONST(optimised, plan_of(query, steps != nullptr));
+                                                 std::vector<TracedStep>* steps = nullptr,
+                                                 std::string* document = nullptr) const {
+        const bool traced = steps != nullptr || document != nullptr;
+        QUARRY_TRY_CONST(optimised, plan_of(query, traced));
         const bind::PlanPtr& plan = optimised.plan;
         std::vector<ColumnInfo> columns;
         columns.reserve(plan->columns.size());
@@ -78,8 +80,11 @@ struct Runner {
             columns.push_back({column.name, column.type});
         exec::CollectStage stage(exec::types_of(plan->columns), most, work());
         exec::QueryTrace trace;
-        QUARRY_CHECK(run_plan(*plan, stage, steps == nullptr ? nullptr : &trace));
+        const auto begin = std::chrono::steady_clock::now();
+        QUARRY_CHECK(run_plan(*plan, stage, traced ? &trace : nullptr));
         QUARRY_CHECK(stage.finish());
+        if (document != nullptr)
+            *document = document_of(query, optimised, &trace, std::chrono::steady_clock::now() - begin);
         if (steps != nullptr)
             *steps = steps_of(optimised, trace.steps);
         return storage::Table{"", std::move(columns), stage.columns(), stage.rows(), nullptr, nullptr};
@@ -87,12 +92,29 @@ struct Runner {
 
     [[nodiscard]] Result<QueryResult> execute(const sql::QueryPtr& query) const {
         std::vector<TracedStep> steps;
-        QUARRY_TRY(rows, rows_of(*query, database.options().max_result_rows,
-                                 database.options().trace ? &steps : nullptr));
-        QueryResult result(std::move(rows.columns), std::move(rows.data), rows.rows,
-                           database.options().vector_size);
+        std::string document;
+        QUARRY_TRY(rows, rows_of(*query, options.max_result_rows, options.trace ? &steps : nullptr,
+                                 options.document ? &document : nullptr));
+        QueryResult result(std::move(rows.columns), std::move(rows.data), rows.rows, options.vector_size);
         result.set_steps(std::move(steps));
+        if (options.document)
+            result.set_document(std::move(document));
         return result;
+    }
+
+    /// Without a trace the plan has not run.
+    [[nodiscard]] std::string document_of(const sql::Query& query, const opt::Optimised& optimised,
+                                          const exec::QueryTrace* trace,
+                                          std::chrono::nanoseconds time) const {
+        const opt::Settings used = settings(true);
+        return plan_json({.query = text,
+                          .syntax = query,
+                          .settings = used,
+                          .optimised = optimised,
+                          .trace = trace,
+                          .time = time,
+                          .threads = database.workers().count(),
+                          .memory_limit = options.memory_limit});
     }
 
     static std::vector<TracedStep> steps_of(const opt::Optimised& optimised,
@@ -197,17 +219,11 @@ struct Runner {
         if (explain.output == sql::Explain::Output::orders)
             return orders_of(optimised.decisions);
         if (explain.output == sql::Explain::Output::json) {
-            const opt::Settings used = settings(true);
-            std::string document = plan_json({.query = text,
-                                              .settings = used,
-                                              .optimised = optimised,
-                                              .trace = explain.analyze ? &trace : nullptr,
-                                              .time = time,
-                                              .threads = database.workers().count(),
-                                              .memory_limit = database.options().memory_limit});
+            std::string document =
+                document_of(*explain.query, optimised, explain.analyze ? &trace : nullptr, time);
             const auto column = std::make_shared<Column>(Type{TypeId::varchar});
             column->append_value(std::string_view(document));
-            QueryResult result({{"plan", column->type()}}, {column}, 1, database.options().vector_size);
+            QueryResult result({{"plan", column->type()}}, {column}, 1, options.vector_size);
             result.set_document(std::move(document));
             return result;
         }
@@ -232,7 +248,7 @@ struct Runner {
         }
         const std::size_t rows = plan->size();
         return QueryResult({{"plan", plan->type()}, {"estimated_rows", estimated->type()}}, {plan, estimated},
-                           rows, database.options().vector_size);
+                           rows, options.vector_size);
     }
 
     [[nodiscard]] QueryResult orders_of(const opt::Decisions& decisions) const {
@@ -260,8 +276,7 @@ struct Runner {
                 data[5]->append_value(std::string_view(order.reason));
             }
         }
-        return QueryResult(columns, {data.begin(), data.end()}, data[0]->size(),
-                           database.options().vector_size);
+        return QueryResult(columns, {data.begin(), data.end()}, data[0]->size(), options.vector_size);
     }
 
     static std::int64_t whole_rows(double rows) { return std::llround(std::min(rows, 1e18)); }
@@ -319,7 +334,7 @@ struct Runner {
             put(14, keeps, memory.partitions);
             put(15, keeps, memory.spilled_partitions);
         }
-        QueryResult result(columns, {data.begin(), data.end()}, steps.size(), database.options().vector_size);
+        QueryResult result(columns, {data.begin(), data.end()}, steps.size(), options.vector_size);
         result.set_steps(std::move(steps));
         return result;
     }
@@ -573,7 +588,22 @@ bool Database::drop(std::string_view name) {
 Result<QueryResult> Connection::query(std::string_view text) {
     return guarded([&]() -> Result<QueryResult> {
         QUARRY_TRY_CONST(statement, sql::parse_one(text));
-        return Runner{text, database_, join_orders_, cancel_ ? *cancel_ : CancelToken()}.run(statement);
+        return Runner{text, database_, options_, join_orders_, cancel_ ? *cancel_ : CancelToken()}.run(
+            statement);
+    });
+}
+
+Result<std::string> Connection::plan(std::string_view text) {
+    return guarded([&]() -> Result<std::string> {
+        QUARRY_TRY_CONST(statement, sql::parse_one(text));
+        const auto* query = std::get_if<sql::QueryPtr>(&statement.node);
+        if (const auto* explain = std::get_if<sql::Explain>(&statement.node))
+            query = &explain->query;
+        if (query == nullptr)
+            return fail(ErrorCode::unsupported, "only a query has a plan");
+        const Runner runner{text, database_, options_, join_orders_, cancel_ ? *cancel_ : CancelToken()};
+        QUARRY_TRY_CONST(optimised, runner.plan_of(**query, true));
+        return runner.document_of(**query, optimised, nullptr, {});
     });
 }
 
@@ -581,8 +611,9 @@ Result<void> Connection::run(std::string_view text, const std::function<void(Que
     QUARRY_TRY_CONST(statements, guarded([&] { return sql::parse(text); }));
     for (const sql::Statement& statement : statements) {
         QUARRY_TRY(result, guarded([&] {
-                       return Runner{text, database_, join_orders_, cancel_ ? *cancel_ : CancelToken()}.run(
-                           statement);
+                       return Runner{text, database_, options_, join_orders_,
+                                     cancel_ ? *cancel_ : CancelToken()}
+                           .run(statement);
                    }));
         each(std::move(result));
     }

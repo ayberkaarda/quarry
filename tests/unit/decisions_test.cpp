@@ -417,3 +417,27 @@ TEST_CASE("an order of the joins needs the rule for it", "[decisions]") {
     connection.set_join_orders({});
     CHECK(connection.query("select 1"));
 }
+
+TEST_CASE("steps know the parts of the query that they come from") {
+    Database database;
+    Connection connection(database);
+    fill(connection);
+    const std::string text = "select s.g, count(*) from small s join middle m on s.k = m.k "
+                             "where m.g > 1 and s.g + m.g < 7 group by s.g order by 2 limit 3 offset 1";
+    const opt::Optimised result = explained(text, database);
+    const auto places = [&](std::string_view operation) {
+        std::string found;
+        for (const bind::PlanLine& line : result.decisions.written) {
+            if (line.operation != operation)
+                continue;
+            for (const SourceRange& place : line.places)
+                found += "[" + text.substr(place.begin, place.end - place.begin) + "]";
+        }
+        return found;
+    };
+    CHECK(places("scan") == "[small s][middle m]");
+    CHECK(places("filter") == "[m.g > 1][s.g + m.g < 7]");
+    CHECK(places("aggregate") == "[count(*)][s.g]");
+    CHECK(places("sort") == "[2]");
+    CHECK(places("limit") == "[3 offset 1]");
+}

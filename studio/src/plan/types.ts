@@ -1,14 +1,16 @@
 // Made from schema/plan.schema.json by scripts/plan_types.py. Change the schema and not this file.
 
-export const PLAN_VERSION = 2;
+export const PLAN_VERSION = 3;
 
 /** The plan of a query, every decision of the optimiser, and what was measured if the query ran. */
 export interface PlanDocument {
   /** Changes if an older reader could not use the document any more. */
-  version: 2;
+  version: 3;
   /** The text of the query. */
   query: string;
   settings: Settings;
+  /** The query as the parser has read it. The parts of a node follow it. */
+  syntax: SyntaxNode[];
   /** The plan that runs. The inputs of a step follow it. */
   steps: Step[];
   decisions: Decisions;
@@ -25,6 +27,17 @@ export type Basis = "counted" | "common values" | "histogram" | "distinct values
 /** How the order of the joins was found. */
 export type Algorithm = "dynamic programming" | "greedy search" | "as written" | "forced";
 
+/** One part of the query before any name is looked up. */
+export interface SyntaxNode {
+  /** What it is, such as "select", "join", "operator" or "column". */
+  kind: string;
+  /** What tells it from others of its kind, such as a name, an operator or a value. Long ones are cut. */
+  text: string;
+  /** How far the node is below the first one, which has 0. Its parts follow it. */
+  depth: number;
+  where: Place;
+}
+
 /** One step of a plan as EXPLAIN shows it. */
 export interface Line {
   /** The kind of the step, such as "inner join". */
@@ -33,6 +46,8 @@ export interface Line {
   text: string;
   /** How far the step is below the last one, which has 0. The inputs of a step follow it. */
   depth: number;
+  /** The parts of the query that the step comes from, from the first to the last. Empty if a rule made it. */
+  places: Place[];
 }
 
 /** The estimate for one condition. */
@@ -111,6 +126,8 @@ export interface Step {
   operation: string;
   /** The step with its columns and conditions. */
   text: string;
+  /** The parts of the query that the step comes from, from the first to the last. Empty if a rule made it. */
+  places: Place[];
   estimate: Estimate;
   /** Only if the query has run. */
   actual: Actual | null;

@@ -50,6 +50,8 @@ struct Options {
     std::uint64_t worker_memory = 0;
     /// Measure the steps of every query, for QueryResult::steps().
     bool trace = false;
+    /// Measure them too, and write down every decision, for QueryResult::document().
+    bool document = false;
 };
 
 /// A step of a plan and what it has done.
@@ -75,7 +77,8 @@ class QueryResult {
     [[nodiscard]] const std::string& message() const { return message_; }
     [[nodiscard]] const std::vector<ColumnInfo>& columns() const { return columns_; }
     [[nodiscard]] std::size_t rows() const { return rows_; }
-    /// The plan as JSON, for EXPLAIN (FORMAT JSON). It is also the only value of the only row.
+    /// The plan as JSON, if Options::document is set, and for EXPLAIN (FORMAT JSON), where it is also the
+    /// only value of the only row.
     /// schema/plan.schema.json describes it.
     [[nodiscard]] const std::optional<std::string>& document() const { return document_; }
     void set_document(std::string document) { document_ = std::move(document); }
@@ -139,13 +142,19 @@ class Database {
 /// Runs statements one after another. Not for several threads at once.
 class Connection {
   public:
-    explicit Connection(Database database) : database_(std::move(database)) {}
+    explicit Connection(Database database) : database_(std::move(database)), options_(database_.options()) {}
+
+    /// At first those of the database. Changes count for the next statements of this connection, but
+    /// the number of threads belongs to the database.
+    [[nodiscard]] Options& options() { return options_; }
 
     /// Runs one statement.
     [[nodiscard]] Result<QueryResult> query(std::string_view text);
     /// Runs statements separated by semicolons until one fails. Nothing runs if
     /// the text cannot be read as SQL.
     [[nodiscard]] Result<void> run(std::string_view text, const std::function<void(QueryResult)>& each);
+    /// The plan of one query as JSON, without running it, also if there is an EXPLAIN in front of it.
+    [[nodiscard]] Result<std::string> plan(std::string_view text);
     /// Joins in this order from now on, to compare it with the one that the optimiser takes. Each
     /// text is one that EXPLAIN (ORDERS) lists. A query fails if it has joins, but none of exactly these
     /// tables, or if the rule for the order of the joins is off.
@@ -157,6 +166,7 @@ class Connection {
 
   private:
     Database database_;
+    Options options_;
     std::vector<std::string> join_orders_;
     std::optional<CancelToken> cancel_;
 };

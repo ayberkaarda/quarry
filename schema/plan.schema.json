@@ -8,6 +8,7 @@
     "version",
     "query",
     "settings",
+    "syntax",
     "steps",
     "decisions",
     "measured"
@@ -15,7 +16,7 @@
   "properties": {
     "version": {
       "description": "Changes if an older reader could not use the document any more.",
-      "const": 2
+      "const": 3
     },
     "query": {
       "description": "The text of the query.",
@@ -23,6 +24,13 @@
     },
     "settings": {
       "$ref": "#/$defs/Settings"
+    },
+    "syntax": {
+      "description": "The query as the parser has read it. The parts of a node follow it.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SyntaxNode"
+      }
     },
     "steps": {
       "description": "The plan that runs. The inputs of a step follow it.",
@@ -79,6 +87,35 @@
         "forced"
       ]
     },
+    "SyntaxNode": {
+      "description": "One part of the query before any name is looked up.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "text",
+        "depth",
+        "where"
+      ],
+      "properties": {
+        "kind": {
+          "description": "What it is, such as \"select\", \"join\", \"operator\" or \"column\".",
+          "type": "string"
+        },
+        "text": {
+          "description": "What tells it from others of its kind, such as a name, an operator or a value. Long ones are cut.",
+          "type": "string"
+        },
+        "depth": {
+          "description": "How far the node is below the first one, which has 0. Its parts follow it.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "where": {
+          "$ref": "#/$defs/Place"
+        }
+      }
+    },
     "Line": {
       "description": "One step of a plan as EXPLAIN shows it.",
       "type": "object",
@@ -86,7 +123,8 @@
       "required": [
         "operation",
         "text",
-        "depth"
+        "depth",
+        "places"
       ],
       "properties": {
         "operation": {
@@ -101,6 +139,13 @@
           "description": "How far the step is below the last one, which has 0. The inputs of a step follow it.",
           "type": "integer",
           "minimum": 0
+        },
+        "places": {
+          "description": "The parts of the query that the step comes from, from the first to the last. Empty if a rule made it.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Place"
+          }
         }
       }
     },
@@ -309,6 +354,7 @@
         "depth",
         "operation",
         "text",
+        "places",
         "estimate",
         "actual",
         "qError"
@@ -343,6 +389,13 @@
         "text": {
           "description": "The step with its columns and conditions.",
           "type": "string"
+        },
+        "places": {
+          "description": "The parts of the query that the step comes from, from the first to the last. Empty if a rule made it.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Place"
+          }
         },
         "estimate": {
           "$ref": "#/$defs/Estimate"

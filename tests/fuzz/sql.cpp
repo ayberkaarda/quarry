@@ -121,7 +121,7 @@ Planned plan(const quarry::sql::Query& query, std::string_view text, const quarr
     if (optimised->lines.empty() || optimised->lines.size() != optimised->estimates.size())
         complain("the plan has steps without an estimate", print(query), {});
     const std::string json =
-        quarry::plan_json({.query = text, .settings = settings, .optimised = *optimised});
+        quarry::plan_json({.query = text, .syntax = query, .settings = settings, .optimised = *optimised});
     if (!is_closed(json))
         complain("the document is broken", print(query), json);
     if (!optimised->decisions.joins.empty())
