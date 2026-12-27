@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstddef>
 #include <functional>
+#include <memory>
 #include <set>
 #include <thread>
 #include <vector>
@@ -81,4 +82,39 @@ TEST_CASE("a token is cancelled by any copy, and after a number of questions") {
     CHECK_FALSE(token.should_stop());
     CHECK(token.should_stop());
     CHECK(token.should_stop());
+}
+
+TEST_CASE("large values are destroyed later, but before their workers are") {
+    static constexpr std::uint64_t large = 1'000'000;
+    // Says when the last one of its copies is gone.
+    const auto value = std::make_shared<int>(1);
+    {
+        Workers workers(1);
+        workers.hold_discarded(true);
+        workers.discard(std::shared_ptr(value), 10);
+        CHECK(value.use_count() == 1); // so little is not worth it
+        std::shared_ptr<int> gone = value;
+        workers.discard(std::move(gone), large);
+        CHECK(gone == nullptr); // NOLINT(bugprone-use-after-move)
+        if (!Workers::has_threads()) {
+            CHECK(value.use_count() == 1);
+            CHECK(workers.discarded_bytes() == 0);
+            CHECK(workers.wait_for_discarded({}));
+            return;
+        }
+        workers.discard(std::shared_ptr(value), 2 * large);
+        CHECK(value.use_count() == 3);
+        CHECK(workers.discarded_bytes() == 3 * large);
+        const CancelToken cancel;
+        cancel.cancel();
+        CHECK(workers.wait_for_discarded(cancel).error().code == ErrorCode::cancelled);
+        workers.hold_discarded(false);
+        CHECK(workers.wait_for_discarded({}));
+        CHECK(value.use_count() == 1);
+        CHECK(workers.discarded_bytes() == 0);
+        workers.hold_discarded(true);
+        workers.discard(std::shared_ptr(value), large);
+        CHECK(value.use_count() == 2);
+    }
+    CHECK(value.use_count() == 1);
 }
