@@ -8,8 +8,15 @@ import { findMismatch, type Schema } from "./schema.ts";
 
 /** The largest plan of the 22 queries of TPC-H has 200 KB. */
 export const largestDocument = 16 * 1024 * 1024;
-/** Nobody can look at more, and drawing them would stop the page. */
+/** Nobody can look at more of these, and drawing them would stop the page. The engine makes them for no usual query. */
 export const mostSteps = 2_000;
+export const mostNodes = 20_000;
+export const mostLines = 10_000;
+/** The engine reads no longer queries. */
+const longestQuery = 1024 * 1024;
+/** So much does it write down of the workers. */
+const mostPipelines = 256;
+const mostSlices = 128;
 
 const schema: Schema = planSchema;
 export const documentVersion = planSchema.properties.version.const;
@@ -25,9 +32,81 @@ function decode(bytes: Uint8Array): string {
   return new TextDecoder(encoding, { fatal: true }).decode(bytes);
 }
 
+/** Finds places that are outside of the query, or on another line than they say. */
+function findWrongPlace(document: PlanDocument): string | null {
+  const bytes = new TextEncoder().encode(document.query);
+  if (bytes.length > longestQuery) return `the query is longer than ${String(longestQuery)} bytes`;
+  const breaks: number[] = [];
+  bytes.forEach((byte, index) => {
+    if (byte === 10) breaks.push(index);
+  });
+  if (breaks.length >= mostLines) return `the query has more than ${String(mostLines)} lines`;
+  const lineOf = (at: number): number => {
+    let [low, high] = [0, breaks.length];
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if ((breaks[middle] ?? 0) < at) low = middle + 1;
+      else high = middle;
+    }
+    return low + 1;
+  };
+  let wrong: string | null = null;
+  const visit = (value: unknown): void => {
+    if (wrong !== null || typeof value !== "object" || value === null) return;
+    if ("begin" in value && "end" in value && "line" in value) {
+      const { begin, end, line } = value as { begin: number; end: number; line: number };
+      const place = `a place from ${String(begin)} to ${String(end)}`;
+      if (begin > end || end > bytes.length) wrong = `${place} is outside of the query`;
+      else if (line !== lineOf(begin)) wrong = `${place} is not on line ${String(line)}`;
+      return;
+    }
+    Object.values(value).forEach(visit);
+  };
+  visit(document);
+  return wrong;
+}
+
+/** Numbers of what was measured belong to the steps, and the page draws workers, times and parts. */
+function findWrongMeasurement({ steps, measured }: PlanDocument): string | null {
+  for (const { id, actual, qError } of steps) {
+    const name = `steps[${String(id)}]`;
+    if ((actual === null) !== (measured === null) || (qError === null) !== (measured === null))
+      return `${name} was measured and the query not, or the other way round`;
+    if (!actual || !measured) continue;
+    const inputs = steps.filter(({ parent }) => parent === id).map((step) => step.actual?.rows);
+    if (actual.inputRows.length !== inputs.length || actual.inputRows.some((rows, index) => rows !== inputs[index]))
+      return `${name} has other input rows than its inputs gave`;
+    if (actual.workers > measured.threads) return `${name} has more workers than there are threads`;
+    const { memory } = actual;
+    if (memory && (memory.spilledPartitions > memory.partitions || (memory.spilledBytes > 0 && memory.partitions === 0)))
+      return `${name} has more parts in files than parts`;
+  }
+  if (!measured) return null;
+  if (measured.pipelines.length > mostPipelines) return `there are more than ${String(mostPipelines)} pipelines`;
+  for (const [index, pipeline] of measured.pipelines.entries()) {
+    const { workers, morsels, begin, end, slices } = pipeline;
+    const good =
+      pipeline.steps.every((step) => step < steps.length) &&
+      begin <= end &&
+      end <= measured.milliseconds &&
+      workers <= measured.threads &&
+      slices.length <= workers * mostSlices &&
+      slices.every(
+        (slice) =>
+          slice.worker < workers &&
+          slice.firstMorsel + slice.morsels <= morsels &&
+          begin <= slice.begin &&
+          slice.begin <= slice.end &&
+          slice.end <= end,
+      );
+    if (!good) return `measured.pipelines[${String(index)}] does not fit the steps, the threads or the time`;
+  }
+  return null;
+}
+
 /** The first thing that the schema cannot say, or null. */
 function findContradiction(document: PlanDocument): string | null {
-  const { steps, measured, decisions, syntax } = document;
+  const { steps, decisions, syntax } = document;
   if (steps.length === 0) return "there is no step";
   if (steps.length > mostSteps) return `there are more than ${String(mostSteps)} steps`;
 
@@ -47,37 +126,14 @@ function findContradiction(document: PlanDocument): string | null {
   ];
   for (const [name, lines] of trees) {
     if (!isTree(lines)) return `${name}: the depths make no tree`;
-    if (lines.length > 50 * mostSteps) return `${name} is too long`;
+    if (lines.length > (lines === syntax ? mostNodes : mostSteps)) return `${name} is too long`;
   }
   for (const [index, step] of steps.entries()) {
     const parent = step.parent === null ? undefined : steps[step.parent];
     const fits = index === 0 ? step.parent === null : parent && parent.id < index && parent.depth === step.depth - 1;
     if (step.id !== index || !fits) return `steps[${String(index)}] has a wrong number or parent`;
   }
-
-  if (measured) {
-    for (const [index, pipeline] of measured.pipelines.entries()) {
-      const good =
-        pipeline.steps.every((step) => step < steps.length) &&
-        pipeline.begin <= pipeline.end &&
-        pipeline.slices.every((slice) => slice.worker < measured.threads && slice.begin <= slice.end);
-      if (!good) return `measured.pipelines[${String(index)}] does not fit the steps, the threads or the time`;
-    }
-  }
-
-  const bytes = new TextEncoder().encode(document.query).length;
-  let place: string | null = null;
-  const visit = (value: unknown): void => {
-    if (typeof value !== "object" || value === null) return;
-    if ("begin" in value && "end" in value && "line" in value) {
-      const { begin, end } = value as { begin: number; end: number };
-      if (begin > end || end > bytes) place = `a place from ${String(begin)} to ${String(end)} is outside of the query`;
-      return;
-    }
-    Object.values(value).forEach(visit);
-  };
-  visit(document);
-  return place;
+  return findWrongMeasurement(document) ?? findWrongPlace(document);
 }
 
 export const readPlanDocument: ReadPlanDocument = async (source) => {

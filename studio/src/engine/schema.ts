@@ -8,6 +8,7 @@ export interface Schema {
   enum?: unknown[];
   anyOf?: Schema[];
   minimum?: number;
+  maximum?: number;
   items?: Schema;
   properties?: Record<string, Schema>;
   required?: string[];
@@ -16,7 +17,7 @@ export interface Schema {
 
 /** What this file knows. A keyword that it does not know would be ignored silently, so a test looks for one. */
 export const knownKeywords: readonly string[] = [
-  ...["$ref", "$defs", "type", "const", "enum", "anyOf", "minimum", "items", "properties", "required"],
+  ...["$ref", "$defs", "type", "const", "enum", "anyOf", "minimum", "maximum", "items", "properties", "required"],
   ...["additionalProperties", "$schema", "title", "description"],
 ];
 
@@ -58,6 +59,7 @@ export function findMismatch(value: unknown, root: Schema): string | null {
     if (schema.enum && !schema.enum.includes(part)) return `${name} is no known word`;
     if (schema.type !== undefined && !hasType(part, schema.type)) return `${name} is no ${schema.type}`;
     if (schema.minimum !== undefined && (part as number) < schema.minimum) return `${name} is too small`;
+    if (schema.maximum !== undefined && (part as number) > schema.maximum) return `${name} is too large`;
     if (schema.items) {
       for (const [index, item] of (part as unknown[]).entries()) {
         const problem = check(item, schema.items, `${path}[${String(index)}]`);

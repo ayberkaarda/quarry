@@ -2,7 +2,7 @@
 import { beforeAll, expect, test } from "vitest";
 import planSchema from "../../../schema/plan.schema.json";
 import type { PlanDocument } from "../plan/types.ts";
-import { largestDocument, mostSteps, readPlanDocument } from "./document.ts";
+import { largestDocument, mostLines, mostNodes, mostSteps, readPlanDocument } from "./document.ts";
 import { knownKeywords } from "./schema.ts";
 import { errorOf, startCore, valueOf } from "./testing.ts";
 
@@ -55,8 +55,35 @@ test("every part of a plan is checked", async () => {
   expect(await changed((plan) => (plan.steps = []))).toMatch(/there is no step/);
   expect(await changed((plan) => Object.assign(plan.steps[1] ?? {}, { depth: 5 }))).toMatch(/make no tree/);
   expect(await changed((plan) => Object.assign(plan.steps[1] ?? {}, { parent: 1 }))).toMatch(/wrong number or parent/);
-  expect(await changed((plan) => plan.measured?.pipelines[0]?.steps.push(99))).toMatch(/does not fit the steps/);
+  const wrongPipeline = /does not fit the steps, the threads or the time/;
+  type Pipelines = NonNullable<PlanDocument["measured"]>["pipelines"];
+  const changedPipeline = (change: (pipeline: Pipelines[number]) => unknown) =>
+    changed((plan) => {
+      const pipeline = plan.measured?.pipelines.find(({ slices }) => slices.length > 0);
+      if (pipeline) change(pipeline);
+    });
+  expect(await changedPipeline(({ steps }) => steps.push(99))).toMatch(wrongPipeline);
+  const backwards = (pipeline: Pipelines[number]) => Object.assign(pipeline, { begin: pipeline.end + 1, slices: [] });
+  expect(await changedPipeline(backwards)).toMatch(wrongPipeline);
+  expect(await changedPipeline((pipeline) => (pipeline.end = 1e9))).toMatch(wrongPipeline);
+  expect(await changedPipeline((pipeline) => (pipeline.workers = 2))).toMatch(wrongPipeline);
+  for (const key of ["worker", "firstMorsel", "morsels", "end"] as const)
+    expect(await changedPipeline(({ slices }) => slices.map((slice) => (slice[key] = 1e9)))).toMatch(wrongPipeline);
+  expect(
+    await changedPipeline((pipeline) => {
+      const [slice] = pipeline.slices;
+      if (slice) pipeline.slices = Array.from({ length: 129 }, () => slice);
+    }),
+  ).toMatch(wrongPipeline);
   expect(await changed((plan) => Object.assign(plan.syntax[0]?.where ?? {}, { end: 9_999 }))).toMatch(/outside of the query/);
+
+  const first = (change: object) => changed((plan) => Object.assign(plan.steps[0]?.actual ?? {}, change));
+  expect(await first({ inputRows: [] })).toMatch(/other input rows/);
+  expect(await first({ workers: 2 })).toMatch(/more workers than there are threads/);
+  for (const [partitions, spilledPartitions] of [[1, 2], [0, 0]])
+    expect(await first({ memory: { peakBytes: 1, spilledBytes: 1, partitions, spilledPartitions } })).toMatch(/more parts/);
+  expect(await changed((plan) => (plan.measured = null))).toMatch(/was measured and the query not/);
+  expect(await changed((plan) => Object.assign(plan.steps[0] ?? {}, { actual: null }))).toMatch(/or the other way round/);
   const many = (plan: PlanDocument) => {
     const [first, second] = plan.steps;
     if (!first || !second) return;
@@ -65,6 +92,27 @@ test("every part of a plan is checked", async () => {
   expect(await changed(many)).toMatch(/more than 2000 steps/);
   const infinite = text.replace(/"milliseconds":[\d.e-]+/, '"milliseconds":1e999');
   expect(errorOf(await readPlanDocument(infinite)).message).toMatch(/milliseconds is no number/);
+});
+
+test("numbers that the page draws are small enough", async () => {
+  for (const threads of [1025, 3e6, 5e9])
+    expect(await changed((plan) => Object.assign(plan.measured ?? {}, { threads }))).toMatch(/threads is too large/);
+  const lines = "\n".repeat(3);
+  const moved = (line: number) =>
+    changed((plan) => {
+      plan.query = lines + plan.query;
+      for (const { where } of plan.syntax) Object.assign(where, { begin: where.begin + 3, end: where.end + 3, line });
+      for (const all of [plan.steps, plan.decisions.written, ...plan.decisions.rules.flatMap(({ before, after }) => [before ?? [], after ?? []])])
+        for (const step of all) step.places = [];
+      for (const { changes } of plan.decisions.rules) for (const change of changes) change.where = null;
+    }).catch(() => "fine");
+  expect(await moved(4)).toBe("fine");
+  for (const line of [1, 3, 5, 2e8]) expect(await moved(line)).toMatch(/is not on line/);
+  expect(await changed((plan) => (plan.query += "\n".repeat(mostLines)))).toMatch(/more than 10000 lines/);
+  expect(await changed((plan) => (plan.query += " ".repeat(1024 * 1024)))).toMatch(/longer than 1048576 bytes/);
+  const [node] = (JSON.parse(text) as PlanDocument).syntax;
+  const nodes = Array.from({ length: mostNodes }, () => ({ ...node, depth: 1 }));
+  expect(await changed((plan) => Object.assign(plan, { syntax: [...plan.syntax, ...nodes] }))).toMatch(/syntax is too long/);
 });
 
 test("names like __proto__ are nothing special", async () => {
