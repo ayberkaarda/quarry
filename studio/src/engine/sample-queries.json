@@ -1,0 +1,32 @@
+[
+  {
+    "id": "regions",
+    "shows": "first look",
+    "sql": "SELECT s.region,\n       count(*) AS plays,\n       sum(p.seconds) / 3600 AS hours\nFROM plays p\nJOIN stations s\n  ON s.station_id = p.station_id\nWHERE p.played_on >= DATE '2026-06-01'\nGROUP BY s.region\nORDER BY plays DESC;"
+  },
+  {
+    "id": "instruments",
+    "shows": "wrong estimate",
+    "sql": "SELECT k.instrument,\n       count(*) AS plays,\n       sum(p.seconds) / 3600 AS hours\nFROM plays p\nJOIN tracks t\n  ON t.track_id = p.track_id\nJOIN credits k\n  ON k.track_id = t.track_id\nJOIN stations s\n  ON s.station_id = p.station_id\nWHERE t.release_year = 2026\n  AND s.region = 'Coast'\n  AND p.played_on >= DATE '2026-12-01' - 180\nGROUP BY k.instrument\nORDER BY plays DESC\nLIMIT 8;"
+  },
+  {
+    "id": "one-station",
+    "shows": "slow as written",
+    "sql": "SELECT k.musician,\n       count(*) AS plays,\n       count(DISTINCT t.track_id) AS tracks\nFROM plays p\nJOIN credits k\n  ON k.track_id = p.track_id\nJOIN tracks t\n  ON t.track_id = p.track_id\nJOIN stations s\n  ON s.station_id = p.station_id\nWHERE s.name = 'Gullhaven Radio'\n  AND t.genre = 'folk'\nGROUP BY k.musician\nORDER BY plays DESC, k.musician\nLIMIT 10;"
+  },
+  {
+    "id": "longer-than-usual",
+    "shows": "rewrites",
+    "sql": "SELECT t.genre,\n       count(*) AS plays\nFROM plays p, tracks t, stations s\nWHERE ((p.track_id = t.track_id AND s.region = 'Hills')\n    OR (p.track_id = t.track_id AND s.region = 'Islands'))\n  AND s.station_id = p.station_id\n  AND p.listeners > 100 * 20\n  AND p.seconds > (SELECT avg(q.seconds)\n                   FROM plays q\n                   WHERE q.station_id = p.station_id)\nGROUP BY t.genre\nORDER BY plays DESC;"
+  },
+  {
+    "id": "log",
+    "shows": "large result",
+    "sql": "SELECT p.played_on,\n       s.name AS station,\n       t.title,\n       t.release_year,\n       p.seconds,\n       p.listeners\nFROM plays p\nJOIN tracks t\n  ON t.track_id = p.track_id\nJOIN stations s\n  ON s.station_id = p.station_id\nWHERE p.listeners >= 1000;"
+  },
+  {
+    "id": "pairs",
+    "shows": "long run",
+    "sql": "SELECT count(*) AS pairs,\n       sum(a.seconds + b.seconds) / 3600 AS hours\nFROM plays a\nJOIN plays b\n  ON b.track_id = a.track_id\n AND b.played_on > a.played_on;"
+  }
+]
