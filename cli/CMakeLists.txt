@@ -57,7 +57,7 @@ add_test(NAME cli_order_without_rule COMMAND quarry --order "(b a)" --without jo
 set_tests_properties(cli_order_without_rule PROPERTIES PASS_REGULAR_EXPRESSION
                      "the order \\(b a\\) was asked for, but the rule join-order is off")
 add_test(NAME cli_plan_json COMMAND quarry --without fold-constants -c "explain (format json) select 1 + 1")
-set_tests_properties(cli_plan_json PROPERTIES PASS_REGULAR_EXPRESSION "^{\"version\":3,.*\"disabledRules\":\\[\"fold-constants\"\\]")
+set_tests_properties(cli_plan_json PROPERTIES PASS_REGULAR_EXPRESSION "^{\"version\":4,.*\"disabledRules\":\\[\"fold-constants\"\\]")
 add_test(NAME cli_unknown_rule COMMAND quarry --without nothing -c "select 1")
 set_tests_properties(cli_unknown_rule PROPERTIES WILL_FAIL ON)
 
