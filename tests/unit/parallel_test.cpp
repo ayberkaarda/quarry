@@ -446,6 +446,28 @@ TEST_CASE("every operator says so if the limit is too small even for files") {
     CHECK(Connection(database).query("select id + 1 from t where g < 4"));
 }
 
+TEST_CASE("a join counts all that it needs at once in its error") {
+    const Database made({.threads = 1});
+    REQUIRE(Connection(made).run("create table a as select 1 as id, '" + std::string(100'000, 'a') +
+                                     "' as s union all select 2, 'b'; create table b as select * from a",
+                                 [](const QueryResult&) {}));
+    // With some of these limits there is room for the longest row, but not for the table of pointers too.
+    for (std::uint64_t limit = 124'000;; limit += 20) {
+        Database database({.threads = 1, .memory_limit = limit});
+        for (const TablePtr& table : made.catalogue().tables())
+            REQUIRE(database.create(table));
+        const auto result = Connection(database).query("select a.s, b.s from a join b on a.id = b.id");
+        if (result)
+            break;
+        INFO(limit << ": " << result.error().message);
+        REQUIRE(result.error().details);
+        const auto need = result.error().details->memory;
+        REQUIRE(need);
+        CHECK(need->needed > need->available);
+        CHECK(need->needed >= 100'000);
+    }
+}
+
 TEST_CASE("a file that fails at any place gives its error and leaves nothing") {
     for (const Case& query : cases) {
         if (!query.keeps_rows)

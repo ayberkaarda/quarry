@@ -1041,7 +1041,14 @@ class HashJoin::SpilledSource::Work : public MorselWork {
                 bytes = more;
                 rows += spilled.count;
             }
-            QUARRY_CHECK(join_.make_table(part, space_.memory(), worker_));
+            Result<void> made = join_.make_table(part, space_.memory(), worker_);
+            if (made ? left.largest_spilled() > space_.memory().available()
+                     : made.error().code == ErrorCode::memory) {
+                // The error counts all that is needed at once, and not only what came last.
+                parts.clear();
+                return space_.memory().too_small(bytes + join_.table_cost(rows));
+            }
+            QUARRY_CHECK(std::move(made));
             QUARRY_CHECK(probe(left, parts, answers, next == right.spilled.size()));
             if (join_.shape_.node.kind == JoinKind::full)
                 QUARRY_CHECK(prober_.push_unused(part.rows));
