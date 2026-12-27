@@ -8,6 +8,7 @@ from pathlib import Path
 import duckdb
 import pytest
 
+import random_memory
 from engine import QUERIES, TPCH_QUERIES, compare, run
 from random_joins import GOOD, check_many
 
@@ -99,3 +100,11 @@ def test_random_joins():
     assert not wrong, "\n\n".join(wrong)
     # The generator should not drift into queries that say nothing.
     assert sum(kind == "same" for kind, _ in results) > 300
+
+
+def test_random_memory():
+    """`uv run random_memory.py SEED SECONDS` runs more of them."""
+    results = random_memory.check_many(1, range(48))
+    wrong = [f"{kind}\n{text}" for kind, text in results if kind not in random_memory.GOOD]
+    assert not wrong, "\n\n".join(wrong)
+    assert sum(kind == "same" for kind, _ in results) > 40
