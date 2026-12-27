@@ -74,11 +74,28 @@ std::uint64_t OperatorMemory::peak() const {
 }
 
 std::unexpected<Error> OperatorMemory::too_small(std::uint64_t needed) const {
-    return fail(ErrorCode::memory,
-                std::format("{} needs {} at once, and only {} of the limit of {} are left for it", name_,
-                            size_text(needed), size_text(available()), size_text(limit())),
-                std::format("give the query more memory with --memory; for rows like these {} are enough",
-                            size_text(enough_for(needed))));
+    const std::uint64_t left = available();
+    auto error = fail(ErrorCode::memory,
+                      std::format("{} needs {} at once, and only {} of the limit of {} are left for it",
+                                  name_, size_text(needed), size_text(left), size_text(limit())),
+                      std::format("give the query a larger limit; for rows like these {} are enough",
+                                  size_text(enough_for(needed))));
+    error.error().details = std::make_shared<const ErrorDetails>(
+        ErrorDetails{.memory = MemoryNeed{name_, needed, left, limit()}});
+    return error;
+}
+
+std::unexpected<Error> OperatorMemory::no_files() const {
+    const std::uint64_t most = used() + available();
+    auto error =
+        fail(ErrorCode::memory,
+             std::format("{} needs more than the {} that it can have of the limit of {}, and there is no "
+                         "place for temporary files",
+                         name_, size_text(most), size_text(limit())),
+             "give the query a larger limit");
+    error.error().details = std::make_shared<const ErrorDetails>(
+        ErrorDetails{.memory = MemoryNeed{name_, most + 1, most, limit()}});
+    return error;
 }
 
 Workspace::Workspace(OperatorMemory& whole, std::uint64_t bytes) : whole_(whole), claim_(whole) {

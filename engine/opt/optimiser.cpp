@@ -147,6 +147,7 @@ class Orderer {
                 report_time_ += Clock::now() - begin;
                 choice.best = std::move(free.best);
                 choice.considered = free.considered;
+                choice.exhaustive = free.exhaustive;
             }
         } else {
             QUARRY_ASSIGN(choice,
@@ -243,8 +244,13 @@ class Orderer {
     void report(const JoinGraph& graph, const OrderChoice& choice) {
         JoinReport report;
         for (const JoinGraph::Relation& relation : graph.relations()) {
-            JoinReport::Relation entry{relation.name, texts_->line(*relation.plan).text, relation.table_rows,
-                                       relation.rows, relation.joined_by != nullptr,     {}};
+            JoinReport::Relation entry{.name = relation.name,
+                                       .table = std::string(table_of(*relation.plan)),
+                                       .step = texts_->line(*relation.plan).text,
+                                       .table_rows = relation.table_rows,
+                                       .rows = relation.rows,
+                                       .dependent = relation.joined_by != nullptr,
+                                       .needs = {}};
             for (std::size_t index = 0; index < graph.relations().size(); ++index) {
                 if (relation.needs.test(index))
                     entry.needs.push_back(graph.relations()[index].name);
@@ -255,6 +261,7 @@ class Orderer {
             report.conditions.push_back(
                 {texts_->text(predicate.condition), predicate.share, predicate.basis});
         report.algorithm = name_of(choice.algorithm);
+        report.exhaustive = choice.exhaustive;
         report.considered = choice.considered;
         const double limit = choice.nanoseconds;
         const auto add = [&](const JoinTree& tree) {
@@ -290,6 +297,15 @@ class Orderer {
                       "the join stays between its two sides.";
         }
         reports_.push_back(std::move(report));
+    }
+
+    /// The name of the table if there is only one, or an empty text.
+    static std::string_view table_of(const Plan& plan) {
+        const Plan* step = &plan;
+        while (step->inputs.size() == 1 && !std::holds_alternative<bind::Aggregate>(step->node))
+            step = step->inputs[0].get();
+        const auto* const scan = std::get_if<Scan>(&step->node);
+        return scan == nullptr ? "" : std::string_view(scan->table->name);
     }
 
     static std::string chosen_because(const OrderChoice& choice) {

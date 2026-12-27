@@ -2,6 +2,7 @@
 #include "engine/common/text.hpp"
 #include "engine/sql/print.hpp"
 
+#include <algorithm>
 #include <format>
 #include <map>
 #include <set>
@@ -383,6 +384,37 @@ std::string_view operation_of(const Plan& plan) {
     return std::visit(Names(), plan.node);
 }
 
+std::vector<SourceRange> places_of(const Plan& plan) {
+    std::vector<SourceRange> places;
+    for_each_expression(plan, [&](const Expression& expression) { places.push_back(expression.where); });
+    if (const auto* scan = std::get_if<Scan>(&plan.node))
+        places.push_back(scan->where);
+    if (const auto* limit = std::get_if<Limit>(&plan.node))
+        places.push_back(limit->where);
+    if (const auto* join = std::get_if<Join>(&plan.node))
+        places.push_back(join->where);
+    if (const auto* sort = std::get_if<Sort>(&plan.node)) {
+        for (const SortKey& key : sort->keys)
+            places.push_back(key.where);
+    }
+    if (const auto* aggregate = std::get_if<Aggregate>(&plan.node)) {
+        for (const AggregateCall& call : aggregate->calls)
+            places.push_back(call.where);
+    }
+    std::erase_if(places, [](const SourceRange& place) { return place.begin >= place.end; });
+    // The longest one that begins at a place comes first, so what it contains follows it.
+    std::ranges::sort(places, [](const SourceRange& a, const SourceRange& b) {
+        return a.begin != b.begin ? a.begin < b.begin : a.end > b.end;
+    });
+    std::uint32_t end = 0;
+    std::erase_if(places, [&](const SourceRange& place) {
+        const bool inside = place.end <= end;
+        end = std::max(end, place.end);
+        return inside;
+    });
+    return places;
+}
+
 // NOLINTNEXTLINE(misc-no-recursion)
 void add_lines(const PlanText& texts, const Plan& plan, std::size_t depth, std::vector<PlanLine>& lines) {
     lines.push_back(texts.line(plan));
@@ -402,7 +434,9 @@ void PlanText::add(const Plan& plan) { printer_->add_names(plan); }
 
 std::string PlanText::text(const Expression& expression) const { return printer_->write(expression); }
 
-PlanLine PlanText::line(const Plan& step) const { return {operation_of(step), printer_->step(step), 0}; }
+PlanLine PlanText::line(const Plan& step) const {
+    return {operation_of(step), printer_->step(step), 0, places_of(step)};
+}
 
 std::vector<PlanLine> PlanText::lines(const Plan& plan) const {
     std::vector<PlanLine> lines;

@@ -79,6 +79,7 @@ struct OrderReport {
 struct JoinReport {
     struct Relation {
         std::string name;
+        std::string table; // that it reads, or empty if it is more than one
         std::string step;
         double table_rows = 0;
         double rows = 0;
@@ -88,7 +89,8 @@ struct JoinReport {
     std::vector<Relation> relations;
     std::vector<ShareNote> conditions;
     std::string algorithm;
-    double considered = 1;
+    bool exhaustive = true;          // whether these were all orders that are possible
+    double considered = 1;           // orders that were compared
     std::vector<OrderReport> orders; // the chosen one first, then the cheapest ones, and the one of the query
     std::string note;                // why the joins could not be put in any order, or empty
 };

@@ -266,7 +266,12 @@ Result<PlanPtr> QueryBinder::body(const sql::Query& query, const Scope* outer, c
     if (!count && !offset)
         return plan;
     auto columns = plan->columns;
-    return make_plan(Limit{count, offset.value_or(0)}, std::move(plan), std::move(columns));
+    SourceRange where = query.limit ? query.limit->where : query.offset->where;
+    if (query.offset) {
+        where.begin = std::min(where.begin, query.offset->where.begin);
+        where.end = std::max(where.end, query.offset->where.end);
+    }
+    return make_plan(Limit{count, offset.value_or(0), where}, std::move(plan), std::move(columns));
 }
 
 PlanPtr QueryBinder::add_subqueries(PlanPtr plan, std::vector<Subquery> subqueries) {
@@ -479,8 +484,8 @@ PlanPtr QueryBinder::sort(PlanPtr input, const std::vector<OrderKey>& keys) {
         return input;
     Sort node;
     for (const auto& [position, item] : keys) {
-        node.keys.push_back(
-            {input->columns[position].id, item->descending, item->nulls_first.value_or(false)});
+        node.keys.push_back({input->columns[position].id, item->descending, item->nulls_first.value_or(false),
+                             item->expression->where});
     }
     auto columns = input->columns;
     return make_plan(std::move(node), std::move(input), std::move(columns));
@@ -578,7 +583,7 @@ QueryBinder::named_table(const sql::Name& name, const sql::TableReference& refer
                             common.columns, reference);
     }
     QUARRY_TRY_CONST(table, find_table(name, catalogue_));
-    Scan scan{table, reference.alias ? reference.alias->text : table->name, {}};
+    Scan scan{table, reference.alias ? reference.alias->text : table->name, {}, reference.where};
     std::vector<PlanColumn> columns;
     for (std::size_t index = 0; index < table->columns.size(); ++index) {
         scan.columns.push_back(index);
@@ -893,11 +898,11 @@ Result<storage::TablePtr> find_table(const sql::Name& name, const storage::Catal
     for (const auto& table : tables)
         names.push_back(table->name);
     const std::string_view close = closest_name(name.text, names);
-    return fail(ErrorCode::binding, std::format("there is no table {}", name.text),
-                names.empty()   ? "load a CSV file or use CREATE TABLE first"
-                : close.empty() ? ""
-                                : std::format("did you mean {}?", close),
-                name.where);
+    if (close.empty()) {
+        return fail(ErrorCode::binding, std::format("there is no table {}", name.text),
+                    names.empty() ? "load a CSV file or use CREATE TABLE first" : "", name.where);
+    }
+    return unknown_name(std::format("there is no table {}", name.text), close, name.where);
 }
 
 Result<PlanPtr> bind_query(const sql::Query& query, std::string_view text,

@@ -27,8 +27,14 @@ class CancelToken {
         return state_->cancelled.load(std::memory_order_relaxed);
     }
 
+    /// Asks `poll` whether to cancel, each time a loop asks. For the browser, where nobody else can
+    /// call `cancel` while the only thread works. Not to be changed while work runs.
+    void ask(bool (*poll)()) const noexcept { state_->poll = poll; }
+
     /// The same for a loop that will stop.
     [[nodiscard]] bool should_stop() const noexcept {
+        if (state_->poll != nullptr && !is_cancelled() && state_->poll())
+            cancel();
         if (state_->countdown.load(std::memory_order_relaxed) != never &&
             state_->countdown.fetch_sub(1, std::memory_order_relaxed) <= 0)
             cancel();
@@ -58,6 +64,7 @@ class CancelToken {
         std::atomic<bool> cancelled = false;
         std::atomic<std::int64_t> countdown = never;
         std::atomic<std::uint64_t> late = 0;
+        bool (*poll)() = nullptr;
     };
     static_assert(std::atomic<bool>::is_always_lock_free);
 

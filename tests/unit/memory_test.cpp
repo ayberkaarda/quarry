@@ -26,8 +26,7 @@
 #endif
 #endif
 
-// Without exceptions, as in the browser, the program ends when memory is full.
-#if !defined(__EMSCRIPTEN__) && !defined(QUARRY_OWN_NEW)
+#ifndef QUARRY_OWN_NEW
 
 using namespace quarry;
 using namespace quarry::test;
@@ -79,6 +78,7 @@ std::size_t fail_everywhere(Function&& run, const std::function<void()>& after) 
         const auto done = run();
         const bool all = allocations_left != std::numeric_limits<std::size_t>::max();
         allocations_left = std::numeric_limits<std::size_t>::max();
+        INFO((done ? "" : done.error().message));
         if (!done) {
             REQUIRE(done.error().code == ErrorCode::memory);
             ++failures;
@@ -167,6 +167,8 @@ TEST_CASE("the memory that is counted is what a query really has") {
          }) {
         for (const std::size_t threads : {1U, 8U}) {
             for (const std::int64_t limit : {2 * megabyte, 6 * megabyte, std::int64_t{0}}) {
+                if (limit != 0 && !storage::SpillFiles::are_possible())
+                    continue;
                 Database database({.threads = threads,
                                    .memory_limit = static_cast<std::uint64_t>(limit),
                                    .spill_folder = folder.file(""),
@@ -231,6 +233,36 @@ TEST_CASE("a table is there completely or not at all when memory is full") {
                   return done;
               },
               [&] { REQUIRE((database.catalogue().find("t") != nullptr) == created); }) > 5);
+}
+
+TEST_CASE("all tables are replaced or none when memory is full") {
+    const auto table = [](std::string name, std::size_t rows) {
+        auto made = std::make_shared<storage::Table>();
+        made->name = std::move(name);
+        made->rows = rows;
+        return made;
+    };
+    const std::vector<storage::TablePtr> before = {table("a table with a long name", 1), table("another", 1)};
+    const std::vector<storage::TablePtr> after = {table("a table with a long name", 2), table("another", 2),
+                                                  table("a third one", 2)};
+    Database database;
+    const auto rows = [&] {
+        std::vector<std::size_t> found;
+        for (const storage::TablePtr& one : database.catalogue().tables())
+            found.push_back(one->rows);
+        return found;
+    };
+    REQUIRE(database.replace(before));
+    std::size_t old = 0;
+    const std::size_t failures =
+        fail_everywhere([&] { return database.replace(after); },
+                        [&] {
+                            const bool is_old = rows() == std::vector<std::size_t>{1, 1};
+                            old += is_old ? 1 : 0;
+                            REQUIRE((is_old || rows() == std::vector<std::size_t>{2, 2, 2}));
+                        });
+    CHECK(failures > 3);
+    CHECK(old == failures);
 }
 
 TEST_CASE("a save without enough memory leaves the old file or writes the new one") {

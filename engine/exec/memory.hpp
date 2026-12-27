@@ -120,6 +120,8 @@ class OperatorMemory {
     [[nodiscard]] std::uint64_t enough_for(std::uint64_t row) const { return budget_.enough_for(row); }
     /// The error if even a file does not help.
     [[nodiscard]] std::unexpected<Error> too_small(std::uint64_t needed) const;
+    /// The error if there is no place for files. Then nobody knows how much would have been enough.
+    [[nodiscard]] std::unexpected<Error> no_files() const;
 
   private:
     friend class MemoryBudget;

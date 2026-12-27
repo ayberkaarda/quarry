@@ -86,16 +86,6 @@ std::size_t Execution::workers_for(std::uint64_t rows) const {
     return static_cast<std::size_t>(std::clamp<std::uint64_t>(rows / worth_it, 1, threads_));
 }
 
-Result<std::unique_ptr<storage::SpillFile>> Execution::create_spill_file() const {
-    if (options_.spill_files != nullptr)
-        return options_.spill_files->create();
-    return fail(ErrorCode::memory,
-                std::format("the query needs more memory than the limit of {}, and it has no place for "
-                            "temporary files",
-                            size_text(budget_.limit())),
-                "give the query more memory");
-}
-
 /// What the workers of one pipeline share.
 class Execution::Run {
   public:

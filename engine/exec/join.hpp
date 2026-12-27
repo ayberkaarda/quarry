@@ -98,6 +98,9 @@ class HashJoin {
     /// After the last left row: what is in files, and the right rows without a partner.
     [[nodiscard]] Result<void> finish();
 
+    /// Whether a key of a right row had an error. The query gets it with the first left row.
+    [[nodiscard]] bool right_key_failed() const { return error_.has_value(); }
+
     /// How many operators ask for memory.
     [[nodiscard]] static std::size_t operators(bool ordered) { return ordered ? 2 : 1; }
 

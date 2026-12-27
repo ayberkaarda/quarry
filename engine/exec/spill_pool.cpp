@@ -8,7 +8,10 @@ Result<storage::SpillFile*> SpillPool::take() {
     const std::scoped_lock lock(mutex_);
     if (free_.empty()) {
         free_.reserve(files_.size() + 1); // so that it can be given back in any case
-        QUARRY_TRY(file, execution_.create_spill_file());
+        const auto& files = execution_.options().spill_files;
+        if (files == nullptr)
+            return memory_.no_files();
+        QUARRY_TRY(file, files->create());
         files_.push_back(std::move(file));
         return files_.back().get();
     }

@@ -1,4 +1,5 @@
 #include "engine/exec/partitions.hpp"
+#include "engine/exec/spill_rows.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -8,8 +9,10 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <numeric>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 using namespace quarry;
@@ -88,6 +91,38 @@ TEST_CASE("the largest partition goes to the file first") {
     REQUIRE(more);
     CHECK_FALSE(*more);
     CHECK(memory.used() == 0);
+}
+
+TEST_CASE("rows without room go to a file in small parts") {
+    std::vector<std::size_t> parts;
+    const auto add = [&](std::size_t begin, std::size_t count) -> Result<void> {
+        CHECK(begin == std::accumulate(parts.begin(), parts.end(), std::size_t{0}));
+        parts.push_back(count);
+        return {};
+    };
+    REQUIRE(PassingMemory::for_each_part(600, {}, add));
+    CHECK(parts == std::vector<std::size_t>{256, 256, 88});
+    // At most 64 KB of texts, or one row.
+    parts.clear();
+    REQUIRE(
+        PassingMemory::for_each_part(6, std::vector<std::size_t>{40'000, 25'536, 1, 65'535, 70'000, 5}, add));
+    CHECK(parts == std::vector<std::size_t>{2, 2, 1, 1});
+}
+
+TEST_CASE("a long text that many rows share has one place in a file") {
+    const std::string one(5'000, 'a');
+    const std::string other(5'000, 'a');
+    const std::string_view begin = std::string_view(one).substr(0, 3'000);
+    TextPlaces places;
+    CHECK(places.place_of(one) == std::pair{std::size_t{0}, true});
+    CHECK(places.place_of(one) == std::pair{std::size_t{0}, false});
+    CHECK(places.place_of(other) == std::pair{std::size_t{5'000}, true});
+    CHECK(places.place_of(one) == std::pair{std::size_t{0}, false});
+    CHECK(places.place_of(other) == std::pair{std::size_t{5'000}, false});
+    CHECK(places.size() == 10'000);
+    // The same bytes, but another text.
+    CHECK(places.place_of(begin) == std::pair{std::size_t{10'000}, true});
+    CHECK(places.size() == 13'000);
 }
 
 TEST_CASE("a worker gets on without any memory, and its rows are read back when there is some") {

@@ -240,9 +240,14 @@ class Executor {
     }
     Result<void> run(const bind::Join& /*node*/, const bind::Plan& plan, Stage& next, bool ordered) {
         HashJoin join(execution_, plan, number(plan), ordered);
-        QUARRY_CHECK(run(*plan.inputs[1], join.right(), join.right_is_ordered() || all_ordered_));
+        const bool right_ordered = join.right_is_ordered() || all_ordered_;
+        QUARRY_CHECK(run(*plan.inputs[1], join.right(), right_ordered));
         QUARRY_TRY_CONST(left, join.left(next));
-        QUARRY_CHECK(note(run(*plan.inputs[0], *left, ordered), ordered));
+        const auto done = note(run(*plan.inputs[0], *left, ordered), ordered);
+        if (!done) {
+            // Which key was the first one depends on the order of the right side, whatever the left one has.
+            return note(done, right_ordered || !join.right_key_failed());
+        }
         return note(join.finish(), ordered);
     }
     Result<void> note(Result<void> done, bool ordered) {

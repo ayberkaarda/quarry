@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/exec/memory.hpp"
 #include "engine/exec/pipeline.hpp"
 #include "engine/storage/spill.hpp"
 
@@ -14,9 +15,11 @@ namespace quarry::exec {
 /// that writes has its own. They stay until the end of the step, because its rows are in them.
 class SpillPool {
   public:
-    explicit SpillPool(const Execution& execution) : execution_(execution) {}
+    /// `memory` is what the rows have no room in.
+    SpillPool(const Execution& execution, const OperatorMemory& memory)
+        : execution_(execution), memory_(memory) {}
 
-    /// A file into which nobody else writes before `give_back`.
+    /// A file into which nobody else writes before `give_back`. An error if there can be none.
     [[nodiscard]] Result<storage::SpillFile*> take();
     void give_back(storage::SpillFile* file);
     /// What was written to all of them.
@@ -24,6 +27,7 @@ class SpillPool {
 
   private:
     const Execution& execution_;
+    const OperatorMemory& memory_;
     mutable std::mutex mutex_; // for everything below
     std::vector<std::unique_ptr<storage::SpillFile>> files_;
     std::vector<storage::SpillFile*> free_;

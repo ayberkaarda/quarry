@@ -39,13 +39,16 @@ one, and only then places are kept.
 ## Errors
 
 The error of the smallest morsel is the one that the query gives. It stops all later morsels, while earlier ones go
-on, because they may have an error too, which then counts. What is behind the last row of a full `LIMIT` does not
-count, and neither does a cancel after it.
+on, because they may have an error too, which then counts. Once a `LIMIT` is full, no later error counts, and neither
+does a cancel. But conditions and joins below it look at a whole chunk before it gets the first row. If one of the rows in
+that chunk has an error, the query fails, although the result may not have needed this row. So the size of a chunk
+decides here. It is a constant, and only an option for tests changes it.
 
-Below most aggregates rows have no order, so which error comes first there is a matter of luck. If a step without an
-order ends with an error about the values of a row, the query runs once more. This time all steps keep the order, and
-the first error is always the same one. A query that works pays nothing for this, and one that fails takes up to twice as
-long.
+Below most aggregates rows have no order, so which error comes first there is a matter of luck. The same is true for the
+keys of the right side of a join that only asks whether there is a partner. If a step without an order ends with an
+error about the values of a row, the query runs once more. This time all steps keep the order, and the first error is
+always the same one. A query that works pays nothing for this. One that fails takes longer than one that works: two to
+four times as long in measurements, because keeping an order is work too, above all if rows go to files.
 
 The same query gives the same error with any number of threads. The exceptions:
 
@@ -176,7 +179,7 @@ above 1 MB are closed by a thread of their own, a moment after the query, becaus
 them. Only the empty folder can be left, or files after a power cut. The next program that writes such files
 removes them, but only from folders with a name of this kind that have a lock file which nobody holds.
 
-The browser has no such files. A query that needs them ends with an error there.
+The browser has no such files. A query that needs them ends with an error there, which names the step.
 
 ## Cancel
 

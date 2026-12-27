@@ -480,6 +480,7 @@ Result<OrderChoice> choose_order(const JoinGraph& graph, std::size_t listed, con
     QUARRY_ASSIGN(choice.tree, search_greedily(graph, cancel));
     choice.nanoseconds = graph.cost(choice.tree);
     choice.considered = 2;
+    choice.exhaustive = false;
     if (written <= choice.nanoseconds) {
         choice.algorithm = OrderAlgorithm::written;
         choice.tree = graph.written();

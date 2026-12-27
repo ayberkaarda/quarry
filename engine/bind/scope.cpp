@@ -300,6 +300,15 @@ bool Scope::has_table(std::string_view name) const {
     return std::ranges::any_of(columns, [&](const Entry& entry) { return same_name(entry.table, name); });
 }
 
+std::unexpected<Error> unknown_name(std::string message, std::string_view close, SourceRange where) {
+    auto error = fail(ErrorCode::binding, std::move(message),
+                      close.empty() ? "" : std::format("did you mean {}?", close), where);
+    if (!close.empty())
+        error.error().details =
+            std::make_shared<const ErrorDetails>(ErrorDetails{.replacement = sql::name_text(close)});
+    return error;
+}
+
 std::unexpected<Error> Scope::missing(const sql::ColumnName& name, SourceRange where) const {
     if (columns.empty()) {
         return fail(ErrorCode::binding,
@@ -311,16 +320,16 @@ std::unexpected<Error> Scope::missing(const sql::ColumnName& name, SourceRange w
         for (const Entry& entry : columns)
             candidates.push_back(entry.table);
         const std::string_view close = closest_name(name.table->text, candidates);
-        return fail(ErrorCode::binding, std::format("there is no table {} in this query", name.table->text),
-                    close.empty() ? "" : std::format("did you mean {}?", close), name.table->where);
+        return unknown_name(std::format("there is no table {} in this query", name.table->text), close,
+                            name.table->where);
     }
     for (const Entry& entry : columns)
         candidates.push_back(entry.name);
     const std::string_view close = closest_name(name.column.text, candidates);
-    std::string hint;
-    if (!close.empty()) {
-        hint = std::format("did you mean {}?", close);
-    } else {
+    auto error =
+        unknown_name(std::format("there is no column {}", name.column.text), close, name.column.where);
+    if (close.empty()) {
+        std::string& hint = error.error().hint;
         hint = "the columns are ";
         static constexpr std::size_t shown = 10;
         for (std::size_t index = 0; index < std::min(shown, candidates.size()); ++index) {
@@ -329,8 +338,7 @@ std::unexpected<Error> Scope::missing(const sql::ColumnName& name, SourceRange w
         if (candidates.size() > shown)
             hint += " and others";
     }
-    return fail(ErrorCode::binding, std::format("there is no column {}", name.column.text), std::move(hint),
-                name.column.where);
+    return error;
 }
 
 Result<Expression> ExpressionBinder::bind(const sql::Expression& expression) {
@@ -706,8 +714,7 @@ Result<Expression> ExpressionBinder::call(const sql::Call& node, SourceRange whe
         std::vector<std::string_view> names;
         std::ranges::transform(functions, std::back_inserter(names), &Function::name);
         const std::string_view close = closest_name(name, names);
-        return fail(ErrorCode::binding, std::format("there is no function {}", name),
-                    close.empty() ? "" : std::format("did you mean {}?", close), node.function.where);
+        return unknown_name(std::format("there is no function {}", name), close, node.function.where);
     }
     const std::string usage = std::format("write {}", known->usage);
     const auto function = aggregate_function(name);

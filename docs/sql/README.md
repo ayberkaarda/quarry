@@ -47,6 +47,10 @@ CSV file, and `quarry music.qry -c "SELECT ..."` runs a query. The shell also kn
 
 [internals/file-format.md](../internals/file-format.md) describes the format.
 
+`quarry --sample` begins with the tables of the studio: `stations`, `tracks`, `credits` and `plays`, with made-up data. So
+`quarry --sample -c "EXPLAIN (ANALYZE, FORMAT JSON) SELECT ..." > plan.json` makes a plan that the studio can open next to its
+own.
+
 ## Threads, memory and Ctrl+C
 
 | Option | |
@@ -86,9 +90,11 @@ The five about groups, segments and bytes read are `NULL` for all steps other th
 neither read nor skipped. For a query on such a table, conditions right above the scan are computed together with it;
 where the segment has a dictionary or runs, once for each different value.
 
-`FORMAT JSON` has all of this and every decision of the optimiser: what each rule changed, with the plan before and
-after it, where the estimates come from, and the orders of the joins. [schema/plan.schema.json](../../schema/plan.schema.json)
-describes it. `version` only changes if an older reader could not use the document any more.
+`FORMAT JSON` has all of this, the syntax tree, and every decision of the optimiser: what each rule changed, with the
+plan before and after it, where the estimates come from, and the orders of the joins. Each part names the places in the
+query that it comes from. If a `LIMIT` had enough rows, `ending` says which steps it stopped, because their rows say
+nothing about the estimate then. [schema/plan.schema.json](../../schema/plan.schema.json) describes it. `version` only
+changes if an older reader could not use the document any more.
 
 ## Joins
 

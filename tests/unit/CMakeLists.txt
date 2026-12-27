@@ -23,7 +23,9 @@ add_executable(unit_tests
   rows_test.cpp
   spill_test.cpp
   statistics_test.cpp
+  studio_test.cpp
   sums_test.cpp
+  syntax_test.cpp
   table_file_test.cpp
   values_test.cpp
   workers_test.cpp

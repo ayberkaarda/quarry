@@ -1,14 +1,16 @@
 // Made from schema/plan.schema.json by scripts/plan_types.py. Change the schema and not this file.
 
-export const PLAN_VERSION = 2;
+export const PLAN_VERSION = 4;
 
 /** The plan of a query, every decision of the optimiser, and what was measured if the query ran. */
 export interface PlanDocument {
   /** Changes if an older reader could not use the document any more. */
-  version: 2;
+  version: 4;
   /** The text of the query. */
   query: string;
   settings: Settings;
+  /** The query as the parser has read it. The parts of a node follow it. */
+  syntax: SyntaxNode[];
   /** The plan that runs. The inputs of a step follow it. */
   steps: Step[];
   decisions: Decisions;
@@ -25,6 +27,17 @@ export type Basis = "counted" | "common values" | "histogram" | "distinct values
 /** How the order of the joins was found. */
 export type Algorithm = "dynamic programming" | "greedy search" | "as written" | "forced";
 
+/** One part of the query before any name is looked up. */
+export interface SyntaxNode {
+  /** What it is, such as "select", "join", "operator" or "column". */
+  kind: string;
+  /** What tells it from others of its kind, such as a name, an operator or a value. Long ones are cut. */
+  text: string;
+  /** How far the node is below the first one, which has 0. Its parts follow it. */
+  depth: number;
+  where: Place;
+}
+
 /** One step of a plan as EXPLAIN shows it. */
 export interface Line {
   /** The kind of the step, such as "inner join". */
@@ -33,6 +46,8 @@ export interface Line {
   text: string;
   /** How far the step is below the last one, which has 0. The inputs of a step follow it. */
   depth: number;
+  /** The parts of the query that the step comes from, from the first to the last. Empty if a rule made it. */
+  places: Place[];
 }
 
 /** The estimate for one condition. */
@@ -81,10 +96,14 @@ export interface Memory {
   spilledPartitions: number;
 }
 
+/** How far a step came. "complete": it gave all of its rows. "stopped": a LIMIT above it had enough rows before it was at its end, so it may have more. "not run": a LIMIT above it had enough rows before it began. Nothing but a LIMIT ends a step early. */
+export type Ending = "complete" | "stopped" | "not run";
+
 /** What a step did. */
 export interface Actual {
   /** Rows of the result. */
   rows: number;
+  ending: Ending;
   /** Rows of each input. */
   inputRows: number[];
   /** Chunks of the result. */
@@ -99,6 +118,25 @@ export interface Actual {
   file: FileRead | null;
 }
 
+/** The table that a scan reads. */
+export interface ScannedTable {
+  /** The name of the table. */
+  name: string;
+  /** Its name in the part of the query that reads it. Another part can use the same one for another table. */
+  alias: string;
+}
+
+/** Which rows a step lets through: `rows` of them after the first `offset` ones. */
+export interface RowLimit {
+  /** The most rows. Nothing if there is only an OFFSET. */
+  rows: number | null;
+  /** How many rows are left out at the beginning. */
+  offset: number;
+}
+
+/** Which input of a join a step is. The rows of the right one are all read first, into the hash table. Then the rows of the left one look for their partners. A left, single, semi, anti or mark join is about the rows of the left one. */
+export type Side = "left" | "right";
+
 /** One step of the plan that runs. */
 export interface Step {
   /** The position in the list. */
@@ -111,6 +149,14 @@ export interface Step {
   operation: string;
   /** The step with its columns and conditions. */
   text: string;
+  /** Only for the inputs of a join. */
+  side: Side | null;
+  /** Only for a scan. */
+  table: ScannedTable | null;
+  /** Only for a LIMIT, and for a sort that keeps no more than the first rows. */
+  limit: RowLimit | null;
+  /** The parts of the query that the step comes from, from the first to the last. Empty if a rule made it. */
+  places: Place[];
   estimate: Estimate;
   /** Only if the query has run. */
   actual: Actual | null;
@@ -159,6 +205,8 @@ export interface Rule {
 export interface Relation {
   /** The name in the orders. */
   name: string;
+  /** The table, if the relation reads only one. `name` stands for it in these orders, and only here: other joins of the query can use the same name for another table. */
+  table: string | null;
   /** The step that gives the rows. */
   step: string;
   /** Rows before the conditions. */
@@ -194,7 +242,9 @@ export interface Joins {
   /** The conditions between them. */
   conditions: Condition[];
   algorithm: Algorithm;
-  /** How many orders there were to choose from. */
+  /** Whether all orders that are possible were compared. With more than 12 relations a greedy search builds one order, and only that one and the order of the query are compared. */
+  exhaustive: boolean;
+  /** How many orders were compared. */
   considered: number;
   /** The chosen order first, then the cheapest others, and the order of the query. */
   orders: Order[];

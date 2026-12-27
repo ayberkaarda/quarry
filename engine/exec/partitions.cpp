@@ -50,7 +50,7 @@ Partitions::Partitions(const Execution& execution, OperatorMemory& memory, const
                        PartitionBits bits, std::size_t writers)
     : execution_(execution), memory_(memory), layout_(layout), bits_(bits),
       unit_(std::clamp<std::uint64_t>(memory.promise() / 32, 1'024, 262'144)), writers_(writers),
-      partitions_(bits.partitions()), files_(execution) {}
+      partitions_(bits.partitions()), files_(execution, memory) {}
 
 Partitions::~Partitions() {
     execution_.free_parts(memory_.used(), partitions_.size(),

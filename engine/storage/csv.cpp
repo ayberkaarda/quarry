@@ -31,30 +31,6 @@ bool is_blank(const CsvRecord& record) {
            !record.fields[0].quoted;
 }
 
-/// Valid UTF-8 of a limited length, for messages.
-std::string excerpt(std::string_view text) {
-    static constexpr std::size_t longest = 100;
-    std::string result;
-    bool cut = false;
-    while (!text.empty()) {
-        if (result.size() >= longest) {
-            cut = true;
-            break;
-        }
-        const std::size_t valid = std::min(utf8::find_invalid(text), longest);
-        std::size_t end = valid;
-        while (end > 0 && end < text.size() && utf8::continues(text[end]))
-            --end;
-        result += text.substr(0, end);
-        text.remove_prefix(end);
-        if (end == 0 && !text.empty()) {
-            result += '?';
-            text.remove_prefix(1);
-        }
-    }
-    return cut ? result + "..." : result;
-}
-
 /// A number that is written in the usual way: 12, -0.50 or 1.5e3.
 struct PlainNumber {
     std::string_view whole;    // without the sign
@@ -408,18 +384,22 @@ struct Part {
     std::optional<std::size_t> open_quote; // the line, if the last record has no end in this part
 
     /// Reads records until at least `enough` bytes are gone.
+    /// `progress` can be null.
     Result<void> read(std::string_view text, std::size_t enough, const CsvShape& shape,
-                      const WorkOptions& work);
+                      const WorkOptions& work, const std::function<void(std::size_t)>* progress = nullptr);
 };
 
 Result<void> Part::read(std::string_view text, std::size_t enough, const CsvShape& shape,
-                        const WorkOptions& work) {
+                        const WorkOptions& work, const std::function<void(std::size_t)>* progress) {
     static constexpr std::size_t before_check = 1'024;
     CsvReader reader(text, shape.delimiter, false);
     CsvRecord record;
     for (std::size_t number = 0; bytes < enough; ++number) {
-        if (number % before_check == 0)
+        if (number % before_check == 0) {
             QUARRY_CHECK(work.check());
+            if (progress != nullptr)
+                (*progress)(bytes);
+        }
         const std::size_t line = reader.lines();
         if (!reader.next(record))
             break;
@@ -431,6 +411,8 @@ Result<void> Part::read(std::string_view text, std::size_t enough, const CsvShap
         if (is_blank(record) && shape.columns.size() > 1) {
             ++blank;
         } else if (auto problem = loader.add(record)) {
+            problem->begin = bytes;
+            problem->end = text.size() - reader.rest().size();
             bad.push_back(std::move(*problem));
         }
         bytes = text.size() - reader.rest().size();
@@ -505,8 +487,9 @@ std::size_t rough_lines(std::string_view text) {
 /// Puts the parts of the text together again.
 class CsvLoading {
   public:
-    CsvLoading(const CsvShape& shape, const CsvLoadOptions& options, std::size_t line)
-        : shape_(shape), options_(options), line_(line) {
+    /// `line` and `begin` are what was read before.
+    CsvLoading(const CsvShape& shape, const CsvLoadOptions& options, std::size_t line, std::size_t begin)
+        : shape_(shape), options_(options), line_(line), begin_(begin) {
         for (const ColumnInfo& column : shape.columns)
             columns_.push_back(std::make_shared<Column>(column.type));
     }
@@ -521,9 +504,14 @@ class CsvLoading {
         const std::size_t size = std::max<std::size_t>(options_.part_bytes, 1);
         const std::size_t whole = text.size();
         std::size_t most = threads;
+        const auto report = [&](std::size_t bytes) { options_.progress(begin_ + bytes); };
+        const std::function<void(std::size_t)> report_part = report;
         while (!text.empty()) {
             std::vector<std::string_view> cuts;
-            if (threads == 1 && size >= CsvLoadOptions{}.part_bytes) {
+            const bool in_one = threads == 1 && size >= CsvLoadOptions{}.part_bytes;
+            if (options_.progress)
+                report(bytes_);
+            if (in_one) {
                 cuts.push_back(text);
             } else {
                 QUARRY_ASSIGN(cuts, Cutter(text, size, most).cut(options_.work));
@@ -531,7 +519,9 @@ class CsvLoading {
             std::vector<std::unique_ptr<Part>> parts(cuts.size());
             const auto done = run_tasks(options_.work.workers, parts.size(), [&](std::size_t index) {
                 parts[index] = std::make_unique<Part>(shape_);
-                return parts[index]->read(cuts[index], cuts[index].size(), shape_, options_.work);
+                return parts[index]->read(cuts[index], cuts[index].size(), shape_, options_.work,
+                                          in_one && bytes_ == 0 && options_.progress ? &report_part
+                                                                                     : nullptr);
             });
             if (!done) {
                 discard(options_.work.workers, std::move(parts), text.size());
@@ -580,6 +570,8 @@ class CsvLoading {
         for (const auto& part : parts) {
             for (BadRow& bad : part->bad) {
                 bad.line += line_;
+                bad.begin += begin_ + bytes_;
+                bad.end += begin_ + bytes_;
                 bad_.push_back(std::move(bad));
             }
             line_ += part->lines;
@@ -614,11 +606,34 @@ class CsvLoading {
     std::vector<BadRow> bad_;
     std::size_t rows_ = 0;
     std::size_t line_;
+    std::size_t begin_;
     std::size_t blank_ = 0;
     std::size_t bytes_ = 0;
 };
 
 } // namespace
+
+std::string excerpt(std::string_view text, std::size_t longest) {
+    std::string result;
+    bool cut = false;
+    while (!text.empty()) {
+        if (result.size() >= longest) {
+            cut = true;
+            break;
+        }
+        const std::size_t valid = std::min(utf8::find_invalid(text), longest);
+        std::size_t end = valid;
+        while (end > 0 && end < text.size() && utf8::continues(text[end]))
+            --end;
+        result += text.substr(0, end);
+        text.remove_prefix(end);
+        if (end == 0 && !text.empty()) {
+            result += '?';
+            text.remove_prefix(1);
+        }
+    }
+    return cut ? result + "..." : result;
+}
 
 std::string BadRow::to_string() const {
     std::string result = std::format("line {}", line);
@@ -689,7 +704,7 @@ Result<CsvLoad> load_csv(std::string_view text, const CsvShape& shape, std::stri
                         std::format("the header in line {} has {}, but there are {} columns", record.line,
                                     field_count(record.fields.size()), shape.columns.size()));
         }
-        CsvLoading loading(shape, options, reader.lines());
+        CsvLoading loading(shape, options, reader.lines(), text.size() - reader.rest().size());
         QUARRY_CHECK(loading.read(reader.rest()));
         return std::move(loading).finish(std::move(name), blank);
     });

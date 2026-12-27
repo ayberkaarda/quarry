@@ -31,6 +31,7 @@ struct Scan {
     storage::TablePtr table;
     std::string alias;                // the name in the query
     std::vector<std::size_t> columns; // which columns of the table, one for each column of the step
+    SourceRange where{};
 };
 
 /// Keeps the rows for which all conditions are true. A condition only sees rows
@@ -66,6 +67,7 @@ struct SortKey {
     std::size_t column;
     bool descending;
     bool nulls_first;
+    SourceRange where{};
 };
 /// Rows that are equal keep their order.
 struct Sort {
@@ -76,6 +78,7 @@ struct Sort {
 struct Limit {
     std::optional<std::uint64_t> count;
     std::uint64_t offset = 0;
+    SourceRange where{};
 };
 
 /// All rows of the first input, then those of the second and so on. The columns
@@ -200,6 +203,8 @@ struct PlanLine {
     std::string_view operation; // "scan", "inner join" and so on
     std::string text;           // the same with all details
     std::size_t depth = 0;
+    /// The parts of the query that the step comes from, in their order. None contains another one.
+    std::vector<SourceRange> places{};
 };
 
 /// Texts about a plan. A column keeps the name that it got first, so the plans before

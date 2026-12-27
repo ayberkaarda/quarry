@@ -1,4 +1,5 @@
 #include "engine/api/database.hpp"
+#include "engine/api/sample.hpp"
 #include "engine/common/text.hpp"
 #include "engine/sql/parser.hpp"
 #include "engine/storage/file.hpp"
@@ -127,6 +128,13 @@ Result<void> load(Database& database, const LoadArguments& arguments, bool quiet
     return {};
 }
 
+Result<void> open_sample(Database& database) {
+    QUARRY_TRY(tables, sample_tables({&database.workers(), interrupt_token()}));
+    for (storage::TablePtr& table : tables)
+        QUARRY_CHECK(database.create(std::move(table)));
+    return database.save(interrupt_token());
+}
+
 int run(int argc, char** argv) {
     CLI::App app{"Columnar SQL engine with a visible query plan", "quarry"};
     argv = app.ensure_utf8(argv);
@@ -180,6 +188,10 @@ int run(int argc, char** argv) {
     app.add_option("--statistics", options.statistics,
                    "What the planner knows about the tables, for tests: real, none or wrong")
         ->transform(CLI::CheckedTransformer(uses).description(""));
+    bool sample = false;
+    app.add_flag(
+        "--sample", sample,
+        "Make the tables of the studio: stations, tracks, credits and plays. They have made-up data");
     std::vector<std::string> orders;
     app.add_option("--order", orders, "Join in this order, as EXPLAIN (ORDERS) writes it: \"((a b) c)\"")
         ->allow_extra_args(false);
@@ -212,6 +224,12 @@ int run(int argc, char** argv) {
     if (!opened)
         return complain(opened.error());
     Database& database = *opened;
+    if (sample) {
+        const Interruptible running;
+        const auto made = open_sample(database);
+        if (!made)
+            return complain(made.error());
+    }
     if (command->parsed()) {
         const bool more = !query.empty();
         if (const auto loaded = load(database, arguments, more); !loaded)

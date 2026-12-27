@@ -47,6 +47,7 @@ studio:
 # Browser tests against the real engine, headless. Needs `just browser`.
 e2e:
     pnpm --dir studio engine
+    pnpm --dir studio exec playwright test --config src/engine/browser/playwright.config.ts
     pnpm --dir studio build
     pnpm --dir studio e2e
 

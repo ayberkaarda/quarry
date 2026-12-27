@@ -2,6 +2,7 @@
 
 #include "engine/sql/ast.hpp"
 
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -21,5 +22,8 @@ inline constexpr std::uint32_t max_depth = 500;
 
 /// Reads a type like DECIMAL(15,2) and nothing after it.
 [[nodiscard]] Result<TypeName> parse_type(std::string_view text);
+
+/// A name as it has to be written in a query: in quotes if it would not be read as a name without them.
+[[nodiscard]] std::string name_text(std::string_view name);
 
 } // namespace quarry::sql

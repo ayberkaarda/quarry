@@ -280,8 +280,6 @@ class Execution {
     [[nodiscard]] Worker own_worker(WorkerTrace* trace = nullptr) const {
         return {0, options_.cancel, nullptr, trace};
     }
-    /// For rows without room in memory. The error says why there is none.
-    [[nodiscard]] Result<std::unique_ptr<storage::SpillFile>> create_spill_file() const;
 
     /// Between two pipelines, when no other worker runs: the steps that still collect rows move them to files
     /// until `memory` can have so many bytes. False if that is not enough.

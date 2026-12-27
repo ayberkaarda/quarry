@@ -67,3 +67,11 @@ Small decisions that are cheap to change. Larger ones are in [adr](adr).
 | 2026-12-27 | A query whose error comes from rows without an order runs again to find the first error. | The promise of the same error with any number of threads is kept, and only queries that fail pay for it. |
 | 2026-12-27 | `--worker-memory` is an option for tests. | Without it a small limit means one worker, and the tests would never see many of them share little memory. |
 | 2026-12-27 | The number of rows of a CSV file is estimated from its first rows and from samples of the whole text, and the smaller number counts. | Short rows at the beginning made it take 6.9 GB for a file that needs 0.8. |
+| 2026-12-27 | In the browser the running engine asks a `blob:` address every 20 ms whether it was cancelled. | It needs no shared memory, which a static host cannot allow, and the tables stay. See ADR 0009. |
+| 2026-12-27 | The browser build has the exceptions of WebAssembly. | A full memory becomes an error and no crash. The program is 0.83 MB with gzip, far below the limit of 3 MB. |
+| 2026-12-27 | The engine in the browser gets at most 2 GB. | More needs unsigned addresses everywhere in JavaScript, and a tab with more is in danger on most computers. |
+| 2026-12-27 | The sample is made by the engine itself, and `--sample` makes it natively. | Nothing has to be downloaded, and traces of the native engine fit the tables of the studio. |
+| 2026-12-27 | Without files for rows that have no room, the error of a small limit says only that the step needs more than it can have. | Nobody knows how much would have been enough without running the query to its end. |
+| 2026-12-27 | One cancel in the browser also ends the requests that wait, but not the short ones that read or tidy up. | The page asks for a plan and a run at once. A cancel between the two would have stopped only the plan. |
+| 2026-12-27 | A script that fails in the studio says how many statements have worked, and which tables there are. | They are not taken back, as in the command line, so the page must not say that nothing has changed. |
+| 2026-12-27 | The plan document says which steps a `LIMIT` has ended. It follows from the plan and from which steps had a worker. | A reader cannot know which side of a join is read completely, and the executor needs no code for it. |

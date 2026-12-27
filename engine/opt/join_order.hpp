@@ -29,6 +29,8 @@ struct OrderChoice {
     OrderAlgorithm algorithm = OrderAlgorithm::dynamic_programming;
     /// How many orders there were to choose from. Exchanging the sides of a join makes no new one.
     double considered = 1;
+    /// Whether these were all. A greedy search has only its own order and the one of the query.
+    bool exhaustive = true;
     /// The cheapest orders, beginning with the best one.
     std::vector<JoinTree> best;
     std::chrono::nanoseconds

@@ -642,8 +642,8 @@ SortStage::SortStage(Execution& execution, std::string_view name, std::vector<So
                      std::optional<std::size_t> step, std::size_t hidden, const OperatorMemory* other)
     : execution_(execution), order_(std::move(columns), types), hidden_(hidden), most_(most), step_(step),
       memory_(execution.budget(), name, other),
-      block_bytes_(std::clamp<std::uint64_t>(memory_.promise() / 16, 1'024, 262'144)), files_(execution),
-      collecting_(execution, *this) {}
+      block_bytes_(std::clamp<std::uint64_t>(memory_.promise() / 16, 1'024, 262'144)),
+      files_(execution, memory_), collecting_(execution, *this) {}
 
 SortStage::~SortStage() {
     execution_.free_parts(memory_.used(), runs_.size(), [this](std::size_t run) { runs_[run] = Run(); });

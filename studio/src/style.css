@@ -1,6 +1,264 @@
 @import "tailwindcss";
 
-:root {
-  color: #111111;
-  background: #f2f2ef;
+/* Only the two parts that English and Turkish need. The licences are in public/licences.txt. */
+@font-face {
+  font-family: "Instrument Sans";
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("@fontsource-variable/instrument-sans/files/instrument-sans-latin-wght-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Instrument Sans";
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("@fontsource-variable/instrument-sans/files/instrument-sans-latin-ext-wght-normal.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+0304, U+0308, U+0329, U+1E00-1E9F, U+1EF2-1EFF, U+20A0-20C0;
+}
+@font-face {
+  font-family: "Sofia Sans Condensed";
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("@fontsource-variable/sofia-sans-condensed/files/sofia-sans-condensed-latin-wght-normal.woff2")
+    format("woff2");
+}
+@font-face {
+  font-family: "Sofia Sans Condensed";
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("@fontsource-variable/sofia-sans-condensed/files/sofia-sans-condensed-latin-ext-wght-normal.woff2")
+    format("woff2");
+  unicode-range: U+0100-02BA, U+0304, U+0308, U+0329, U+1E00-1E9F, U+1EF2-1EFF, U+20A0-20C0;
+}
+@font-face {
+  font-family: "Spline Sans Mono";
+  font-weight: 300 700;
+  font-display: swap;
+  src: url("@fontsource-variable/spline-sans-mono/files/spline-sans-mono-latin-wght-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Spline Sans Mono";
+  font-weight: 300 700;
+  font-display: swap;
+  src: url("@fontsource-variable/spline-sans-mono/files/spline-sans-mono-latin-ext-wght-normal.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+0304, U+0308, U+0329, U+1E00-1E9F, U+1EF2-1EFF, U+20A0-20C0;
+}
+
+/* Colours carry meaning and nothing else does. src/ui/colours.ts has the same values and a test compares them. */
+@theme {
+  --color-*: initial;
+  --color-white: #ffffff;
+  --color-ink: #111111;
+  --color-vermilion: #ff4a1c;
+  --color-vermilion-over: #ff6a42;
+  --color-flow: #a3a39d;
+  --color-pane: #f2f2ef;
+  --color-selected: #ecece8;
+  --color-second: #4a4a46;
+  --color-quiet: #5a5a55;
+  --color-thin: #77776f;
+  --color-rule: #dcdcd8;
+  --color-literal: #a5300c;
+  --color-focus: #0b57d0;
+  --color-marked: #ffd9cc;
+
+  --font-sans: "Instrument Sans", Arial, sans-serif;
+  --font-head: "Sofia Sans Condensed", "Arial Narrow", Arial, sans-serif;
+  --font-mono: "Spline Sans Mono", Consolas, monospace;
+
+  --radius-*: initial;
+  --shadow-*: initial;
+  --breakpoint-*: initial;
+  --breakpoint-wide: 900px;
+}
+
+@layer base {
+  html {
+    color-scheme: light;
+    color: var(--color-ink);
+    background: #fff;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    -webkit-tap-highlight-color: transparent;
+  }
+  body {
+    margin: 0;
+    font: 400 15px/21px var(--font-sans);
+  }
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-head);
+    text-wrap: balance;
+  }
+  h1 {
+    font-size: 46px;
+    line-height: 48px;
+    font-weight: 800;
+  }
+  h2 {
+    font-size: 24px;
+    line-height: 26px;
+    font-weight: 700;
+  }
+  a {
+    text-decoration: underline;
+  }
+  button,
+  select,
+  input {
+    font: inherit;
+    color: inherit;
+    border-radius: 0;
+  }
+  button,
+  select {
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+  :focus-visible {
+    outline: 3px solid var(--color-focus);
+    outline-offset: 2px;
+  }
+  table {
+    border-collapse: separate;
+    border-spacing: 0;
+  }
+  th {
+    font-weight: 500;
+    text-align: left;
+  }
+}
+
+@layer components {
+  .mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+  .display {
+    font-family: var(--font-head);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    padding: 0 18px;
+    font-size: 15px;
+    font-weight: 600;
+    text-decoration: none;
+    white-space: nowrap;
+    background: #fff;
+    border: 1px solid var(--color-ink);
+    color: var(--color-ink);
+  }
+  .button-small {
+    min-height: 40px;
+    padding: 0 14px;
+    font-size: 14px;
+  }
+  .button-main {
+    background: var(--color-vermilion);
+    border-color: transparent;
+    padding: 0 26px;
+    font-weight: 700;
+  }
+  .button-next {
+    background: var(--color-ink);
+    color: #fff;
+  }
+  .button[aria-disabled="true"] {
+    background: var(--color-selected);
+    color: var(--color-quiet);
+    border-color: var(--color-thin);
+    cursor: default;
+  }
+
+  /* One of several choices is on. */
+  .choice {
+    display: flex;
+    border: 1px solid var(--color-ink);
+    background: #fff;
+  }
+  .choice > * {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 42px;
+    padding: 0 14px;
+    font-size: 14px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .choice > * + * {
+    border-left: 1px solid var(--color-ink);
+  }
+  .choice > [aria-pressed="true"],
+  .choice > [aria-selected="true"] {
+    background: var(--color-ink);
+    color: #fff;
+    font-weight: 600;
+  }
+  .choice > [aria-disabled="true"] {
+    background: var(--color-selected);
+    color: var(--color-quiet);
+    cursor: default;
+  }
+
+  .field {
+    height: 44px;
+    padding: 0 12px;
+    border: 1px solid var(--color-ink);
+    background: #fff;
+  }
+  /* The arrow of the system would have another size on each of them. */
+  select.field,
+  select.plain {
+    appearance: none;
+    padding-right: 30px;
+    background-image: url("./ui/down.svg");
+    background-repeat: no-repeat;
+    background-position: right 10px center;
+  }
+  select.plain {
+    min-height: 32px;
+    border: 0;
+    padding-left: 4px;
+    padding-right: 18px;
+    background-color: transparent;
+    background-position: right 0 center;
+    text-overflow: ellipsis;
+  }
+
+  /* A name on the left and its value on the right. */
+  .facts > div {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 7px 0;
+    border-bottom: 1px solid var(--color-rule);
+  }
+  .facts dd {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 14px;
+    text-align: right;
+  }
+
+  @media (hover: hover) {
+    .button:hover {
+      background: var(--color-selected);
+    }
+    .button-main:hover {
+      background: var(--color-vermilion-over);
+    }
+    .button-next:hover {
+      background: #3a3a36;
+    }
+    .button[aria-disabled="true"]:hover {
+      background: var(--color-selected);
+    }
+  }
 }
