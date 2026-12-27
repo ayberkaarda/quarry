@@ -45,16 +45,34 @@ test("a run that is cancelled at once does not go on", async ({ page }) => {
 
 test("a script that was cancelled tells what it has done", async ({ page }) => {
   const studio = await (await Studio.open(page)).ready();
-  // The page does not say when the first statement is done. A slow machine gets more time in the next round.
+  // The page does not say when the first statement is done. If it was not, the next round waits longer, and if the
+  // whole script was already over, less long.
+  const cancelled = new RegExp(studio.t("cancelled.title", { time: "@" }).replace("@", ".+"));
   let table = "";
+  let [shortest, longest] = [0, Infinity];
   for (let [round, done] = [0, false]; !done; round += 1) {
     table = `kept_${round}`;
     await studio.write(`CREATE TABLE ${table} AS SELECT 1 AS a;\n${pairs}`);
-    await studio.button("run.run").click();
-    await page.waitForTimeout(400 * 2 ** round);
-    await studio.button("run.cancel").click();
-    await expect(studio.title()).toHaveText(new RegExp(studio.t("cancelled.title", { time: "@" }).replace("@", ".+")));
-    done = (await page.locator("main").textContent())?.includes(`Table ${table} created with 1 row`) ?? false;
+    const wait = longest === Infinity ? Math.max(400, 2 * shortest) : (shortest + longest) / 2;
+    const pressed = await page.evaluate(
+      async ([run, cancel, time]) => {
+        const button = (name: string) =>
+          [...document.querySelectorAll("button")].find((one) => one.textContent.trim() === name);
+        button(run)?.click();
+        await new Promise((resolve) => setTimeout(resolve, time));
+        const found = button(cancel);
+        found?.click();
+        return found !== undefined;
+      },
+      [studio.t("run.run"), studio.t("run.cancel"), wait] as const,
+    );
+    await expect(studio.button("run.cancel")).toBeHidden();
+    if (pressed && cancelled.test((await studio.title().textContent()) ?? "")) {
+      done = (await page.locator("main").textContent())?.includes(`Table ${table} created with 1 row`) ?? false;
+      if (!done) shortest = wait;
+    } else {
+      longest = wait;
+    }
   }
   await expect(page.locator("main")).not.toContainText(/Nothing of this run is kept|unchanged|The plan below/);
   await studio.write(`SELECT * FROM ${table}`);
