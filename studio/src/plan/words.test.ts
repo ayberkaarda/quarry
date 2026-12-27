@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { createTexts } from "../i18n/index.ts";
-import { documents } from "../testing/fake-engine.ts";
+import { documents, notRun } from "../testing/fake-engine.ts";
 import workers from "../testing/documents/file-8-workers.json" with { type: "json" };
 import { createModel } from "./model.ts";
 import { tableNames, renameTables } from "./names.ts";
@@ -18,8 +18,22 @@ const slowest = main.slowest ?? main.root;
 const plain = (text: string) => text.replaceAll("\u00a0", " ");
 
 test("the headline says what is worth knowing", () => {
-  expect(plain(headline(main, texts))).toMatch(/^Half of [\d.]+ ms went into one join$/);
+  // One join takes `join` of 100 ms, and the scan of the largest table all the rest.
+  const say = (join: number, language = texts) => {
+    const steps = documents.main.steps.map((step) => {
+      const milliseconds = step.id === slowest.core.id ? join : step.table?.name === "plays" ? 100 - join : 0;
+      return step.actual ? { ...step, actual: { ...step.actual, milliseconds } } : step;
+    });
+    const measured = documents.main.measured && { ...documents.main.measured, milliseconds: 100 };
+    return plain(headline(createModel({ ...documents.main, steps, measured }), language));
+  };
+  expect(say(50)).toBe("Half of 100.00 ms went into one join");
+  expect(say(51, turkish)).toBe("100,00 ms sürenin yarısı tek bir birleşime gitti");
+  expect(say(46)).toBe("54% of 100.00 ms went into one scan");
+  expect(say(80)).toBe("80% of 100.00 ms went into one join");
+  expect(say(20)).toBe("80% of 100.00 ms went into one scan");
   expect(plain(headline(createModel(documents.large), texts))).toMatch(/^The same join, five times, took \d+ of \d+ ms$/);
+  expect(headline(createModel(notRun(documents.main)), texts)).toBe("The plan of the query, which did not run");
 });
 
 test("the step to look at first is the one of the headline", () => {
@@ -34,7 +48,7 @@ test("the step to look at first is the one of the headline", () => {
 
 test("a step is described by its table, its rows and its mark", () => {
   expect(title(slowest, texts)).toBe("Join tracks");
-  expect(verdict(slowest, texts)).toMatch(/^19\.\d× too few expected$/);
+  expect(verdict(slowest, texts)).toMatch(/^18\.\d× too few expected$/);
   expect(spoken(slowest, texts)).toContain("Join tracks");
   expect(explain(slowest, texts)).toContain("track_id");
   expect(explain(slowest, turkish)).not.toBe(explain(slowest, texts));
@@ -43,7 +57,8 @@ test("a step is described by its table, its rows and its mark", () => {
 });
 
 test("an order has the names of the tables", () => {
-  const names = tableNames(documents.main);
+  const [joins] = documents.main.decisions.joins;
+  const names = joins ? tableNames(joins) : new Map<string, string>();
   expect(renameTables("(k ⋈ ((p ⋈ t) ⋈ s))", names)).toBe("credits ⋈ ((plays ⋈ tracks) ⋈ stations)");
 });
 
@@ -53,6 +68,15 @@ test("the pipelines of a run with eight workers", () => {
   expect(flows.map((flow) => flow.name)).toEqual(["stations", "tracks", "plays", "credits", "Aggregate", "Top 8"]);
   expect(flows.find((flow) => flow.name === "plays")).toMatchObject({ workers: 8, steps: ["scan", "filter", "join tracks", "join stations", "build hash table"] });
   for (const flow of flows) expect(flow.end).toBeGreaterThanOrEqual(flow.begin);
+});
+
+test("the names of tables in a pipeline keep their letters", () => {
+  const plan = withoutExplain(workers as unknown as PlanDocument);
+  const steps = plan.steps.map((step) => (step.table?.name === "tracks" ? { ...step, table: { ...step.table, name: "IMPORTS" } } : step));
+  const names = (language: typeof texts) => flowsOf(createModel({ ...plan, steps }), language).flatMap((flow) => flow.steps);
+  expect(names(texts)).toContain("join IMPORTS");
+  expect(names(turkish)).toContain("IMPORTS birleşimi");
+  expect(names(turkish)).toContain("tarama");
 });
 
 test("an axis has round numbers", () => {
@@ -77,7 +101,7 @@ const rule = (name: RuleName) => {
 };
 
 test("a rule is shown before and after", () => {
-  const view = ruleView(rule("move-conditions"), texts);
+  const view = ruleView(rule("move-conditions"), documents.main, texts);
   expect(view.headline).toBe("Lines 11, 12 and 13 move into the scans");
   expect(view.arrows).toHaveLength(3);
   const ids = new Set([...view.before.map((chip) => `before-${chip.id}`), ...view.after.map((chip) => `after-${chip.id}`)]);

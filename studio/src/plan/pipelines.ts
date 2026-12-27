@@ -1,7 +1,7 @@
 import { type Texts } from "../i18n/index.ts";
 import { isJoin, type Model } from "./model.ts";
 import type { Pipeline, Slice } from "./types.ts";
-import { title } from "./words.ts";
+import { smallTitle, title } from "./words.ts";
 
 /** A pipeline with the short ones that only finish its work, such as putting the parts of a hash table together. */
 export interface Flow {
@@ -67,19 +67,17 @@ function stepsOf(model: Model, steps: readonly number[], texts: Texts): string[]
     if (step.operation === "scan") name = t("flow.scan");
     else if (step.operation === "filter") name = t("flow.filter");
     else if (step.operation === "project" || (step.operation === "limit" && block.kind === "top")) return;
-    else if (isJoin(step.operation) && comesFromRight(model, id, steps[index - 1])) name = t("flow.build");
+    else if (isJoin(step.operation) && comesFromRight(model, steps[index - 1])) name = t("flow.build");
     else if (index === 0 && steps.length > 1 && block.kind !== "scan") name = t("flow.read", { name: title(block, texts) });
-    else name = title(block, texts).toLocaleLowerCase(texts.language);
+    else name = smallTitle(block, texts);
     if (names.at(-1) !== name) names.push(name);
   });
   return names;
 }
 
 /** The right input of a join goes into the hash table. */
-function comesFromRight(model: Model, join: number, before: number | undefined): boolean {
-  const inputs = model.document.steps.filter((step) => step.parent === join);
-  return before !== undefined && inputs.length > 1 && inputs[1]?.id === before;
-}
+const comesFromRight = (model: Model, before: number | undefined): boolean =>
+  before !== undefined && model.document.steps[before]?.side === "right";
 
 /** Round numbers for an axis. */
 export function ticks(end: number, most: number): number[] {
