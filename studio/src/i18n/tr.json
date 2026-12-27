@@ -39,7 +39,7 @@
   "status.notRun": "henüz çalışmadı",
   "status.error": "{line}. satırda hata",
   "status.failed": "hatayla durdu",
-  "status.stopped": "{time} sonra iptal edildi",
+  "status.stopped": "{time} sonra iptal",
   "status.ran": "{time}, ortanca ({n})",
   "status.ran.one": "{time}, tek çalışma",
   "status.done": "{time} içinde bitti",
