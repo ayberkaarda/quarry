@@ -6,6 +6,7 @@ number of queries with a fixed seed.
 """
 
 import random
+import re
 import sys
 import tempfile
 import time
@@ -17,9 +18,12 @@ from pathlib import Path
 import duckdb
 
 from engine import RULES, compare, is_ordered, run, sorted_rows
+from reasons import is_about_values
 
 COLUMNS = {"a": "integer", "b": "bigint", "d": "decimal(6,1)", "s": "varchar"}
 NUMBERS = ["a", "b", "d"]
+# Errors that are not about the size of a value. All others are a mistake of the engine.
+EXPECTED = r"not supported: |[a-z ]+: a subquery that is used as a value gave more than one row"
 TABLES = ["t1", "t2", "t3", "nothing"]
 VALUES = {
     "a": ["0", "1", "2", "3"],
@@ -398,6 +402,9 @@ def check(seed: int, number: int, many: bool = False) -> tuple[str, str]:
     size = 1 if generator.limited else 2048
     ours = attempt(text, vector_size=size)
     written = attempt(text, vector_size=size, without=RULES)
+    for result in (ours, written):
+        if isinstance(result, str) and not re.match(EXPECTED, result) and not is_about_values(result):
+            return "an error that is not about values", f"{text}{result}"
     # No rule may cause an error that the query as it is written does not have.
     if not agree(ours, written, query, True):
         return "the rules change the result", f"{text}{ours}\n{written}"

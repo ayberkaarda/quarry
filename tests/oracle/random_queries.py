@@ -7,19 +7,20 @@ subqueries, and random_memory.py more memory.
 """
 
 import random
-import re
 import sys
 import tempfile
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from decimal import ROUND_HALF_UP, Decimal, localcontext
 from functools import partial
 from itertools import count
 from pathlib import Path
 
 import duckdb
 
-from engine import RULES, as_actual, compare, is_ordered, run, same, sort_key
+from engine import RULES, as_actual, as_expected, compare, expected_type, is_ordered, run, same, sort_key
+from reasons import MEMORY, Reasons, is_about_values, is_wrong
 
 COLUMNS = {
     "i": "INTEGER",
@@ -68,6 +69,7 @@ class Generator:
     def __init__(self, source: random.Random, folder: Path):
         self.source = source
         self.folder = folder
+        self.parts: dict = {}  # of the query, for `Reasons`
         self.rounds = False  # a sum has last digits that depend on the order of the rows
 
     def chance(self, probability: float) -> bool:
@@ -282,25 +284,32 @@ class Generator:
         rows = source.choice(
             ["a as x", "a as x", "b as x", "(select * from a union all select * from b) as x", "join", "join"]
         )
+        word = ""
+        conditions = []
         if rows == "join":
             tables = ["x", "y"]
             kind = source.choice(KINDS)
             word = source.choice(["join", "left join", "right join", "full join"])
-            condition = "x.k = y.k" if self.chance(0.4) else ""
-            if not condition or self.chance(0.5):
-                equal = f"{self.expression(kind, ['x'], 1)} = {self.expression(kind, ['y'], 1)}"
-                condition = f"{condition} and {equal}" if condition else equal
+            conditions = ["x.k = y.k"] if self.chance(0.4) else []
+            if not conditions or self.chance(0.5):
+                conditions.append(f"{self.expression(kind, ['x'], 1)} = {self.expression(kind, ['y'], 1)}")
             if self.chance(0.3):
-                condition += f" and {self.expression('BOOLEAN', tables, 1)}"
-            rows = f"a as x {word} b as y on {condition}"
+                conditions.append(self.expression("BOOLEAN", tables, 1))
+            rows = f"a as x {word} b as y on {' and '.join(conditions)}"
         depth = source.choice([1, 2, 2, 3])
         where = f" where {self.expression('BOOLEAN', tables, depth)}" if self.chance(0.5) else ""
         if where and self.chance(0.2):
             kind = source.choice(KINDS)
-            word = source.choice(["in", "not in"])
+            inside = source.choice(["in", "not in"])
             values = self.expression(kind, ["z"], 1).replace("x.", "z.")
-            where += f" {source.choice(['and', 'or'])} {self.expression(kind, tables, 1)} {word}"
+            where += f" {source.choice(['and', 'or'])} {self.expression(kind, tables, 1)} {inside}"
             where += f" (select {values} from b as z)"
+        self.parts = {
+            "rows": rows,
+            "word": word,
+            "conditions": conditions,
+            "where": where.removeprefix(" where "),
+        }
         listed = [self.expression(source.choice(KINDS), tables, depth) for _ in range(source.randint(1, 4))]
         shape = source.choice(["rows", "rows", "distinct", "group", "group", "all"])
         tail = ""
@@ -351,24 +360,29 @@ def equal(left: dict | str, right: dict | str, ordered: bool) -> bool:
 
 def differs_from_itself(
     source: random.Random, text: str, cut: dict, one, query: str, folder: Path
-) -> str | None:
-    """What goes wrong if the query runs in another way, or nothing."""
+) -> tuple[str | None, bool]:
+    """What goes wrong if the query runs in another way, or nothing, and whether only the query as it is
+    written has an error."""
     many = attempt(text, threads=8, **cut)
     if not equal(one, many, True):
-        return f"8 threads {cut}\n{one}\n{many}"
+        return f"8 threads {cut}\n{one}\n{many}", False
     memory = source.choice(["8KB", "64KB", "400KB"])
     little = attempt(text, threads=source.choice([1, 8]), memory=memory, **cut)
-    enough = not (isinstance(little, str) and little.startswith("out of memory"))
     # Another one of several errors can come first.
-    if enough and not equal(one, little, True) and not (isinstance(one, str) and isinstance(little, str)):
-        return f"{memory} {cut}\n{one}\n{little}"
+    both = isinstance(one, str) and isinstance(little, str) and is_about_values(little)
+    if not (isinstance(little, str) and MEMORY.match(little)) and not both and not equal(one, little, True):
+        return f"{memory} {cut}\n{one}\n{little}", False
     without = source.choice([RULES, [source.choice(RULES)]])
     file = folder / "t.qry" if source.random() < 0.5 else None
     written = attempt(text, file, without=without, threads=2)
-    # The query as it is written may have an error that a rule takes away, but not the other way round.
-    if not equal(one, written, is_ordered(query)) and not isinstance(written, str):
-        return f"without {without}, file {file is not None}\n{one}\n{written}"
-    return None
+    if equal(one, written, is_ordered(query)):
+        return None, False
+    # The query as it is written may have an error that a rule takes away, but not the other way round. It
+    # comes from the values, so it is the same without the file and with one thread.
+    if isinstance(written, str) and is_about_values(written):
+        if attempt(text, without=without, threads=1) == written:
+            return None, not isinstance(one, str)
+    return f"without {without}, file {file is not None}\n{one}\n{written}", False
 
 
 def check(seed: int, number: int) -> tuple[str, str]:
@@ -382,71 +396,121 @@ def check(seed: int, number: int) -> tuple[str, str]:
         where = f"{seed} {number}\n{query}"
         cut = {"vector_size": source.choice([3, 100, 2048]), "morsel_rows": source.choice([1, 7, 300])}
         ours = attempt(text, threads=1, **cut)
-        if problem := differs_from_itself(source, text, cut, ours, query, Path(name)):
+        problem, only_written = differs_from_itself(source, text, cut, ours, query, Path(name))
+        if problem:
             return "the engine disagrees with itself", f"{where}\n{problem}"
         with duckdb.connect(config={"threads": 1}) as connection:
             # An empty text in quotes is null there without this. See docs/sql/README.md.
             connection.execute(tables.replace("(header,", "(header, allow_quoted_nulls false,"))
-            return compare_with(connection, ours, query, where)
+            kind, text = compare_with(connection, ours, query, where, generator.parts)
+    return ("same, and an error without the rules" if kind == "same" and only_written else kind), text
 
 
-# Errors that DuckDB does not have. See docs/sql/README.md.
-ON_PURPOSE = {
-    "division by zero": "division by zero",
-    "year out of range": "is not between the years 1 and 9999",
-}
-
-
-def compare_with(connection, ours: dict | str, query: str, where: str) -> tuple[str, str]:
+def compare_with(connection, ours: dict | str, query: str, where: str, parts: dict) -> tuple[str, str]:
+    """Everything but "same" is checked for this query. See reasons.py."""
+    if isinstance(ours, str) and not is_about_values(ours):
+        return "an error that is not about values", f"{where}\n{ours}"
     try:
         connection.execute(query).fetchall()
-    except duckdb.Error as error:
+    except (duckdb.OutOfRangeException, duckdb.ConversionException) as error:
         if isinstance(ours, str):
             return "error in both", f"{where}\n{ours}\n{error}"
-        # It computes a condition for rows that a join leaves out, and the engine does not.
-        kind = "error only in DuckDB, in a join" if " on " in query else "error only in DuckDB"
+        # It computes a condition for rows that a join leaves out, and the engine does not. If the join comes
+        # first, the error is gone.
+        kind = "error only in DuckDB"
+        if is_wrong(str(error)):
+            kind = "error only in DuckDB, for a product that fits"
+        elif parts["word"] and is_right_in_stages(connection, ours, query, parts):
+            kind = "error only in DuckDB, in rows that a join leaves out"
         return kind, f"{where}\n{error}"
+    except duckdb.Error as error:
+        return "DuckDB does not take the query", f"{where}\n{error}"
     if isinstance(ours, str):
-        kind = next((kind for kind, text in ON_PURPOSE.items() if text in ours), "error only in the engine")
-        if kind not in ON_PURPOSE:
+        reason = Reasons(connection, query, parts).of_error(ours)
+        if reason is None:
             # Its optimizer takes away what is not needed, and the error with it.
-            connection.execute("pragma disable_optimizer")
             try:
                 connection.execute(query).fetchall()
-            except duckdb.Error:
-                kind = "error in both"
-            else:
-                # It leaves out one side of an operator if the other one is null in all rows that it
-                # looks at together, and the keys of a join if the other side has none but nulls.
-                nulls = r"cast\(null|nullif\((\S+|\(.*\)), \1\)| join "
-                if re.search(nulls, query):
-                    kind = "error only in the engine, beside a null"
-        return kind, f"{where}\n{ours}"
+            except (duckdb.OutOfRangeException, duckdb.ConversionException):
+                reason = "error in both"
+        return reason or "error only in the engine", f"{where}\n{ours}"
     try:
         compare(ours, connection, query)
     except AssertionError as error:
+        if "DECIMAL(38," in str(error) and has_other_digits_only(ours, connection, query):
+            return "another type of a wide decimal", f"{where}\n{error}"
         connection.execute("pragma disable_optimizer")
         try:
             compare(ours, connection, query)
         except AssertionError:
-            kind = "different"
-            if str(error).startswith("types") and "DECIMAL(38," in str(error):
-                kind = "another type of a wide decimal"
-            return kind, f"{where}\n{error}"
+            return "different", f"{where}\n{error}"
         except duckdb.Error:
-            pass  # Without it an error comes that a filter had taken away.
+            # Without it an error comes that a filter had taken away. The join may do that too.
+            if not is_right_in_stages(connection, ours, query, parts):
+                return "different", f"{where}\n{error}"
         return "DuckDB disagrees with itself", f"{where}\n{error}"
     return "same", ""
 
 
+def is_right_in_stages(connection, ours: dict, query: str, parts: dict) -> bool:
+    try:
+        compare(ours, connection, Reasons(connection, query, parts).staged_query())
+    except (AssertionError, duckdb.Error):
+        return False
+    return True
+
+
+def has_other_digits_only(ours: dict, connection, query: str) -> bool:
+    """Whether the types differ in nothing but the digits after the point of a DECIMAL(38, ...), and the
+    values are the same if both have as many digits as the shorter one."""
+    cursor = connection.execute(query)
+    theirs = [expected_type(str(column[1])) for column in cursor.description]
+    types = [column["type"] for column in ours["columns"]]
+    scales = []
+    for left, right in zip(types, theirs, strict=True):
+        wide = left.startswith("DECIMAL(38,") and right.startswith("DECIMAL(38,")
+        if left != right and not wide:
+            return False
+        scales.append(min(int(name[11:-1]) for name in (left, right)) if left != right else None)
+
+    def rounded(row: list) -> list:
+        return [
+            value
+            if scale is None or value is None
+            else value.quantize(Decimal(1).scaleb(-scale), ROUND_HALF_UP)
+            for value, scale in zip(row, scales, strict=True)
+        ]
+
+    with localcontext(prec=80):
+        both = (ours["rows"], types, as_actual), (cursor.fetchall(), theirs, as_expected)
+        left, right = (
+            [rounded([read(*pair) for pair in zip(row, names, strict=True)]) for row in rows]
+            for rows, names, read in both
+        )
+    if len(left) != len(right):
+        # Without the last digits two groups can become one. Then only the numbers themselves are compared.
+        wide = [number for number, scale in enumerate(scales) if scale is not None]
+        left, right = (
+            [list(row) for row in {tuple(row[number] for number in wide) for row in rows}]
+            for rows in (left, right)
+        )
+    # With other digits the order of equal rows can be another one.
+    left, right = (sorted(rows, key=sort_key) for rows in (left, right))
+    return len(left) == len(right) and all(all(map(same, *rows)) for rows in zip(left, right, strict=True))
+
+
+# What differs on purpose. See docs/sql/README.md.
 GOOD = {
     "same",
+    "same, and an error without the rules",
     "error in both",
-    "error only in DuckDB, in a join",
+    "error only in DuckDB, in rows that a join leaves out",
+    "error only in DuckDB, for a product that fits",
     "error only in the engine, beside a null",
     "another type of a wide decimal",
     "DuckDB disagrees with itself",
-    *ON_PURPOSE,
+    "division by zero",
+    "year out of range",
 }
 
 

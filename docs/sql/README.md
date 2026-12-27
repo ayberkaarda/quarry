@@ -186,6 +186,8 @@ digits, `DOUBLE`, `DATE`, `TIMESTAMP` with microseconds, `VARCHAR` in UTF-8. Yea
 | Two tables of one `FROM` with the same name are an error | only if a column is used | The names of the result would not say where a column is from. |
 | Mistakes in a `WITH` table are found if nobody uses it | they are not | A mistake is a mistake. |
 | `x + (a / b)` can fail in a row where `x` is `NULL`, and so can the key of a join if the other side only has `NULL` | no error if `x` is `NULL` in all rows that are computed at once, or if no key can match | Which rows are computed together must not decide about an error. |
+| `-2147483648 * 4294967296` fits in a `BIGINT`, and so do all products that do | an error for some products at the end of the range | The result is right. |
+| In `a JOIN b ON x AND y WHERE z`, conditions that can never fail come first, so `y` may not see a row with an error | it sees other rows, which can be more or fewer | [Which rows can cause an error](#which-rows-can-cause-an-error) says what holds. |
 | `""` in a CSV file is an empty text | `NULL` without `allow_quoted_nulls false` | Otherwise a file could not say what it means. |
 | `ON` cannot use a table before a comma | it can | The standard says so, and `CROSS JOIN` does it. |
 | A name that two columns of a subquery in `FROM` have cannot be used | it is one of them | It could mean either. |
