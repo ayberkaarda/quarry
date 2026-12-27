@@ -18,7 +18,7 @@ export function TimelineView() {
   const own = run.is === "finished" ? run.finished.measurement?.plan : undefined;
   const tab = useMemo(() => (own ? createModel(own) : null), [own]);
   const tabFlows = useMemo(() => (tab ? flowsOf(tab, texts) : []), [tab, texts]);
-  const nativeFlows = useMemo(() => (native ? flowsOf(native, texts) : null), [native, texts]);
+  const nativeFlows = useMemo(() => (native?.ran ? flowsOf(native, texts) : null), [native, texts]);
   const flows = nativeFlows ?? tabFlows;
   const [chosen, choose] = useState<number | null>(null);
   const longest = flows.reduce<Flow | null>((most, flow) => (flow.work > (most?.work ?? -1) ? flow : most), null);
@@ -40,7 +40,7 @@ export function TimelineView() {
   return (
     <main className="px-6 pt-5 pb-8 max-wide:px-4">
       <h1>{head}</h1>
-      <div className="mt-4 grid gap-x-10 gap-y-6 min-[1100px]:grid-cols-[minmax(0,932fr)_minmax(0,420fr)]">
+      <div className="mt-4 grid grid-cols-[minmax(0,1fr)] gap-x-10 gap-y-6 min-[1100px]:grid-cols-[minmax(0,932fr)_minmax(0,420fr)]">
         {flows.length > 0 ? (
           <Flows flows={flows} selected={selected} onSelect={choose} />
         ) : (
@@ -205,6 +205,8 @@ function Flows({ flows, selected, onSelect }: { flows: Flow[]; selected: Flow | 
 }
 
 const rowHeight = 38;
+/** The command line can have 1,024 threads, and a file can say any number. */
+export const mostLanes = 64;
 const barHeight = 26;
 
 /** The bars of a worker in pixels. Neighbours that are too narrow to tell apart are one bar. */
@@ -228,7 +230,7 @@ function Lanes(props: { model: Model; flows: Flow[]; selected: Flow | null; labe
   const [frame, size] = useSize<HTMLDivElement>();
   const measured = model.document.measured;
   if (!measured) return null;
-  const workers = tab ? 1 : measured.threads;
+  const workers = tab ? 1 : Math.min(measured.threads, mostLanes);
   const all = measured.milliseconds;
   const width = size?.width ?? 0;
   const axis = all * 1.03;
@@ -319,6 +321,9 @@ function Lanes(props: { model: Model; flows: Flow[]; selected: Flow | null; labe
           </div>
         </div>
       </div>
+      {!tab && measured.threads > workers && (
+        <p className="mt-1.5 text-sm text-second">{t("timeline.cut", { n: workers, all: measured.threads })}</p>
+      )}
       <figcaption className="sr-only">
         {flows
           .map((flow) =>

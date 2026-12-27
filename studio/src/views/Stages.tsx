@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { useTexts } from "../i18n/context.tsx";
 import type { PlanDocument, RuleName } from "../plan/types.ts";
+import { withinLines } from "../plan/normalise.ts";
 import {
   logicalPlan,
   physicalPlan,
@@ -28,6 +29,9 @@ const columns = {
   physical: [1172, 152],
 } as const;
 const least = 1392;
+/** More lines of a query, and more boxes in one column, are not drawn. Nobody could look at them, and the page would stop. */
+export const mostLines = 2_000;
+const mostBoxes = 4_000;
 
 /** The way from the text to the plan that runs. */
 export function StagesView() {
@@ -35,18 +39,21 @@ export function StagesView() {
   const own = run.is === "finished" ? run.finished.measurement?.plan : undefined;
   const document = file?.document ?? own;
   if (!document) return <Before view="stages" />;
-  return <Stages key={document.query} document={document} />;
+  return <Stages key={document.query} plan={document} />;
 }
 
-function Stages({ document }: { document: PlanDocument }) {
+function Stages({ plan }: { plan: PlanDocument }) {
   const texts = useTexts();
   const { t, count } = texts;
+  const lines = useMemo(() => plan.query.trimEnd().split("\n"), [plan]);
+  const shownLines = useMemo(() => lines.slice(0, mostLines), [lines]);
+  const document = useMemo(() => withinLines(plan, shownLines.length), [plan, shownLines]);
   const { rules } = document.decisions;
   const useful = rules.filter((rule) => rule.changes.length > 0 && rule.before && rule.after);
   const [chosen, choose] = useState<RuleName | null>(null);
   const rule =
     useful.find((one) => one.name === chosen) ?? useful.find((one) => one.name === "move-conditions") ?? useful[0];
-  const view = useMemo(() => (rule ? ruleView(rule, texts) : null), [rule, texts]);
+  const view = useMemo(() => (rule ? ruleView(rule, document, texts) : null), [rule, document, texts]);
   const name = rule ? ruleName(rule.name, texts) : "";
 
   return (
@@ -68,7 +75,12 @@ function Stages({ document }: { document: PlanDocument }) {
           ))}
         </div>
       </div>
-      <Lines document={document} view={view} name={name} />
+      <Lines document={document} lines={shownLines} view={view} name={name} />
+      {lines.length > shownLines.length && (
+        <p className="px-6 py-2 text-sm text-second max-wide:px-4">
+          {t("stage.cut", { n: shownLines.length, all: lines.length })}
+        </p>
+      )}
       <div className="overflow-x-auto px-6 max-wide:px-4" tabIndex={0} role="region" aria-label={t("stage.list")}>
         <table className="w-full min-w-[720px] border-t-2 max-wide:min-w-0 table-fixed border-ink text-sm">
           <thead>
@@ -119,19 +131,23 @@ function Stages({ document }: { document: PlanDocument }) {
 
 interface LinesProps {
   document: PlanDocument;
+  lines: string[];
   view: ReturnType<typeof ruleView> | null;
   name: string;
 }
 
 /** One row for each line of the query, and one column for each stage. */
-function Lines({ document, view, name }: LinesProps) {
+function Lines({ document, lines, view: whole, name }: LinesProps) {
   const texts = useTexts();
   const { t } = texts;
   const [frame, size] = useSize<HTMLDivElement>();
-  const lines = useMemo(() => document.query.trimEnd().split("\n"), [document]);
-  const tree = useMemo(() => syntaxTree(document, texts), [document, texts]);
-  const logical = useMemo(() => logicalPlan(document, texts), [document, texts]);
+  const tree = useMemo(() => syntaxTree(document, texts).slice(0, mostBoxes), [document, texts]);
+  const logical = useMemo(() => logicalPlan(document, texts).slice(0, mostBoxes), [document, texts]);
   const physical = useMemo(() => physicalPlan(document, texts), [document, texts]);
+  const view = useMemo(
+    () => whole && { ...whole, before: whole.before.slice(0, mostBoxes), after: whole.after.slice(0, mostBoxes) },
+    [whole],
+  );
 
   // A line with several boxes in one column is as high as all of them.
   const heights = useMemo(() => {
@@ -143,8 +159,8 @@ function Lines({ document, view, name }: LinesProps) {
     }
     return count.map((all) => all * lineHeight);
   }, [lines, logical, physical, tree, view]);
-  const tops = heights.map((_, row) => heights.slice(0, row).reduce((all, height) => all + height, 0));
-  const total = heights.reduce((all, height) => all + height, 0);
+  let total = 0;
+  const tops = heights.map((height) => (total += height) - height);
   // On a small screen a part of the next column has to be seen, or nobody knows that there is one.
   const more = size && size.width < 700 ? -110 : Math.max(0, (size?.width ?? least) - 48 - least);
   const width = least + more;

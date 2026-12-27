@@ -4,6 +4,7 @@ import { createTexts, type Language } from "./i18n/index.ts";
 import { useRoute, type Route } from "./routes.ts";
 import { StudioContext, useStudio, useStudioState } from "./state/context.tsx";
 import type { Studio } from "./state/studio.ts";
+import { Guard } from "./views/Broken.tsx";
 import { CsvInput, CsvView } from "./views/Csv.tsx";
 import { ErrorsView } from "./views/Errors.tsx";
 import { MarksView } from "./views/Marks.tsx";
@@ -49,6 +50,7 @@ export function App({ studio, language: first, onLanguage }: Props) {
 function Page({ onLanguage }: { onLanguage: (language: Language) => void }) {
   const route = useRoute();
   const { t, language } = useTexts();
+  const { run, file } = useStudioState();
   const View = views[route];
   const place = useRef<HTMLDivElement>(null);
   const seen = useRef(route);
@@ -80,7 +82,9 @@ function Page({ onLanguage }: { onLanguage: (language: Language) => void }) {
       </button>
       <Head route={route} onLanguage={onLanguage} />
       <div ref={place} tabIndex={-1} className="flex min-h-0 flex-1 flex-col focus-visible:outline-none">
-        <View />
+        <Guard about={[route, run, file]}>
+          <View />
+        </Guard>
       </div>
       {over && (
         <div className="pointer-events-none fixed inset-0 z-20 flex items-center justify-center border-8 border-ink bg-white/90">
