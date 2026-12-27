@@ -372,15 +372,17 @@ TEST_CASE("the time of the optimiser does not contain the log", "[decisions]") {
     }
     auto alone = std::chrono::nanoseconds::max();
     auto logged = std::chrono::nanoseconds::max();
-    for (int round = 0; round < 5; ++round) {
+    // With the list it would be more than twice as much. The shortest times count, and other programs may
+    // disturb the first ones.
+    const auto is_right = [&] { return logged < alone * 3 / 2; };
+    for (int round = 0; round < 5 || (round < 50 && !is_right()); ++round) {
         auto plan = bound(query, database);
         const auto begin = std::chrono::steady_clock::now();
         REQUIRE(opt::optimise(std::move(plan), {}, evaluate));
         alone = std::min(alone, std::chrono::nanoseconds(std::chrono::steady_clock::now() - begin));
         logged = std::min(logged, explained(query, database).decisions.time);
     }
-    // With the list it would be more than twice as much.
-    CHECK(logged < alone * 3 / 2);
+    CHECK(is_right());
 }
 
 TEST_CASE("each group of joins gets its own order", "[decisions]") {

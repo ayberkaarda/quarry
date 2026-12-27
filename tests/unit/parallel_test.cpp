@@ -834,8 +834,6 @@ TEST_CASE("the next query waits until the memory of a cancelled one is free") {
     }
 }
 
-// It depends on the machine and on what else runs there, so it is only run by name:
-// unit_tests "[clock]"
 TEST_CASE("the second run waits until the memory of the first one is free") {
     const Database database = with_tables({.threads = 4, .memory_limit = 64'000'000});
     make_wide(database);
@@ -857,6 +855,8 @@ TEST_CASE("the second run waits until the memory of the first one is free") {
     CHECK(text.starts_with("error"));
 }
 
+// It depends on the machine and on what else runs there, so it is only run by name:
+// unit_tests "[clock]"
 TEST_CASE("how long a cancel takes", "[.clock]") {
     const Folder folder("clock");
     const Database database(Options{.threads = 8, .spill_folder = folder.file("")});

@@ -3,8 +3,10 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <format>
+#include <limits>
 #include <string>
 
 using namespace quarry;
@@ -101,13 +103,18 @@ TEST_CASE("the time to bind a list grows with its length only", "[api]") {
         return result;
     };
     // LIMIT 0 computes nothing, so this is the time to read and bind.
+    // The best of three, because other programs run too.
     const auto time = [&](const std::string& query) {
-        const auto begin = std::chrono::steady_clock::now();
-        const auto result = connection.query(query + " limit 0");
-        const std::chrono::duration<double> duration = std::chrono::steady_clock::now() - begin;
-        INFO((result ? "" : result.error().message));
-        REQUIRE(result);
-        return duration.count();
+        double best = std::numeric_limits<double>::infinity();
+        for (int round = 0; round < 3; ++round) {
+            const auto begin = std::chrono::steady_clock::now();
+            const auto result = connection.query(query + " limit 0");
+            const std::chrono::duration<double> duration = std::chrono::steady_clock::now() - begin;
+            INFO((result ? "" : result.error().message));
+            REQUIRE(result);
+            best = std::min(best, duration.count());
+        }
+        return best;
     };
     const std::string plain = list("", "");
     const double once = time(std::format("select {} from t", plain));
