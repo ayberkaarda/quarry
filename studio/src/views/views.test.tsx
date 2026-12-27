@@ -10,7 +10,7 @@ import { badRows, documents, FakeEngine, notRun, stepDocuments, type FakeOptions
 import workers from "../testing/documents/file-8-workers.json" with { type: "json" };
 import spill from "../testing/documents/file-spill.json" with { type: "json" };
 import { withoutExplain } from "../plan/normalise.ts";
-import { layoutLanes } from "../plan/layout.ts";
+import { joinsOf, layoutLanes } from "../plan/layout.ts";
 import { createModel } from "../plan/model.ts";
 import { PlanCanvas } from "../plan/PlanCanvas.tsx";
 import type { PlanDocument } from "../plan/types.ts";
@@ -22,7 +22,7 @@ import { Spill, spilledBlock } from "./Spill.tsx";
 import { mostLines, StagesView } from "./Stages.tsx";
 import { StudioView, TimeByStep } from "./Studio.tsx";
 import { mostLanes, TimelineView } from "./Timeline.tsx";
-import { WhyView } from "./Why.tsx";
+import { tip, WhyView } from "./Why.tsx";
 
 // The whole page with the editor and the real engine is tested in a browser.
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -100,6 +100,20 @@ test("another order of the joins is forced and compared", async () => {
   await press(/^Force$/);
   expect(place.querySelector("h1")?.textContent).toMatch(/on paper, .* on the clock$/);
   expect(place.querySelectorAll("[data-plan]")).toHaveLength(2);
+});
+
+test("what two plans have in common is said once", () => {
+  const texts = createTexts("en");
+  const chosen = createModel(documents.main);
+  const [first, second] = joinsOf(chosen).filter((block) => block.kind === "join").reverse();
+  const steps = documents.main.steps.map((step) =>
+    step.id === second?.core.id && step.actual ? { ...step, actual: { ...step.actual, rows: 5 } } : step,
+  );
+  expect(tip(chosen, createModel({ ...documents.main, steps }), texts)).toContain(
+    `Both plans begin with “Join tracks”. Then “Join stations” leaves ${texts.count(second?.came ?? 0)} rows in the chosen plan, and “Join stations” leaves 5 in the forced one.`,
+  );
+  const other = steps.map((step) => (step.id === first?.core.id && step.actual ? { ...step, actual: { ...step.actual, rows: 6 } } : step));
+  expect(tip(chosen, createModel({ ...documents.main, steps: other }), texts)).not.toContain("Both");
 });
 
 test("each rule can be looked at", async () => {

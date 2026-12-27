@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { useTexts } from "../i18n/context.tsx";
 import { translateMessage } from "../i18n/messages.ts";
 import { joinsOf, layoutPair, measurePair, type PairMeasures } from "../plan/layout.ts";
-import { createModel, offBy, wrongFrom, type Model } from "../plan/model.ts";
+import { createModel, offBy, wrongFrom, type Block, type Model } from "../plan/model.ts";
 import { renameTables, tableNames } from "../plan/names.ts";
 import { PlanCanvas } from "../plan/PlanCanvas.tsx";
 import type { Joins, Order, PlanDocument } from "../plan/types.ts";
@@ -309,16 +309,31 @@ function reason(order: Order | undefined, names: Map<string, string>, { t }: Ret
   });
 }
 
-/** The first join of each plan is where the two go apart. */
-function tip(chosen: Model, forced: Model, texts: ReturnType<typeof useTexts>): string {
+/** What the first join of each plan leaves, or the first one after a common beginning. */
+export function tip(chosen: Model, forced: Model, texts: ReturnType<typeof useTexts>): string {
   const { t, factor } = texts;
-  const sentence = (model: Model) => {
-    const joins = joinsOf(model).filter((block) => block.kind === "join");
-    const join = joins.at(-1);
+  const joins = (model: Model) => joinsOf(model).filter((block) => block.kind === "join");
+  const [own, other] = [joins(chosen).reverse(), joins(forced).reverse()];
+  const apart = own.findIndex((join, index) => {
+    const twin = other[index];
+    return !twin || twin.came !== join.came || title(twin, texts) !== title(join, texts);
+  });
+  const sentence = (join: Block | undefined) => {
     if (!join) return "";
     const values = { name: title(join, texts), expected: join.expected, came: join.came ?? 0, factor: factor(offBy(join)) };
     return t(offBy(join) < wrongFrom ? "why.tip.close" : "why.tip.far", values);
   };
-  const most = (model: Model) => Math.max(...joinsOf(model).filter((block) => block.kind === "join").map((block) => block.came ?? 0));
-  return [sentence(chosen), sentence(forced), t("why.tip.most", { chosen: most(chosen), forced: most(forced) })].join(" ");
+  const [common, next, twin] = [own[apart - 1], own[apart], other[apart]];
+  const begin =
+    common && next && twin
+      ? t("why.tip.both", {
+          name: title(common, texts),
+          own: title(next, texts),
+          came: next.came ?? 0,
+          other: title(twin, texts),
+          otherCame: twin.came ?? 0,
+        })
+      : `${sentence(own[0])} ${sentence(other[0])}`;
+  const most = (all: Block[]) => Math.max(...all.map((join) => join.came ?? 0));
+  return `${begin} ${t("why.tip.most", { chosen: most(own), forced: most(other) })}`;
 }

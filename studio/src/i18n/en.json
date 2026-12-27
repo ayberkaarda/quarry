@@ -401,6 +401,7 @@
   "why.reason": "Its dearest step is {step} with {rows} {rows|row|rows}. The chosen order has {own} with {ownRows} {ownRows|row|rows} instead.",
   "why.tip.far": "“{name}” first was meant to leave {expected} {expected|row|rows} and left {came}.",
   "why.tip.close": "“{name}” first leaves {came}, close to the {expected} expected.",
+  "why.tip.both": "Both plans begin with “{name}”. Then “{own}” leaves {came} {came|row|rows} in the chosen plan, and “{other}” leaves {otherCame} in the forced one.",
   "why.tip.most": "The largest result in between has {chosen} {chosen|row|rows} in the chosen plan and {forced} in the forced one.",
   "why.noInputs": "No rows came from below, so there was nothing to do here.",
   "why.inherited": "The error comes from “{from}” below.",
