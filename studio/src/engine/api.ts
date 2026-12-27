@@ -12,7 +12,7 @@
  *   leaves the browser for that. A test that lists requests has to allow `blob:`.
  *
  * Changes of this file since it was first used are listed here:
- * - none
+ * - The description of `MemoryNeed`: `neededBytes` is the least that was needed.
  */
 import type { Place, PlanDocument, RuleName } from "../plan/types.ts";
 
@@ -64,9 +64,12 @@ export interface EngineError {
 export interface MemoryNeed {
   /** The kind of step that stopped: "JOIN", "GROUP BY", "ORDER BY" or "DISTINCT". */
   step: string;
-  /** What the step needed at once. */
+  /**
+   * The least that the step needed at once. Without files for what has no room, as here, the step stops where
+   * its memory ends, and nobody knows how much would have been enough: then it is one byte more than there was.
+   */
   neededBytes: number;
-  /** What was left of the limit for it. */
+  /** What the step could have of the limit. */
   availableBytes: number;
   limitBytes: number;
 }
@@ -141,7 +144,7 @@ export interface StudioEngine {
    * `before` and `after` of each rule in `decisions.rules`, then `steps` (the plan that would run).
    */
   prepare(text: string, options?: PlanOptions): Promise<Answer<PlanDocument>>;
-  /** Runs statements separated by semicolons until one fails. */
+  /** Runs statements separated by semicolons until one fails. What the ones before it have changed stays. */
   run(text: string, options?: RunOptions): Promise<Answer<RunResult>>;
   /**
    * Stops the request that runs. That one then gives an error with the code "cancelled", and all
