@@ -483,6 +483,145 @@ TEST_CASE("a cancel from another thread stops a long query") {
     CHECK(text_of(connection.query("select 1")) == "1 rows\n1|\n");
 }
 
+/// How often a statement asks whether it has to stop.
+std::int64_t questions_of(const Database& database, std::string_view sql) {
+    static constexpr std::int64_t many = 1'000'000'000;
+    Connection connection(database);
+    const CancelToken token;
+    token.cancel_after(many);
+    connection.set_cancel_token(token);
+    const auto done = connection.query(sql);
+    INFO((done ? "" : done.error().message));
+    REQUIRE(done);
+    return many - token.questions_left();
+}
+
+/// Rows with different texts, with 10 MB or more in every operator that keeps them.
+void make_wide(const Database& database) {
+    REQUIRE(Connection(database).query("create table wide as select a.n * 40 + b.n as n, 7 as k, "
+                                       "'a text of this row: ' || cast(a.n * 40 + b.n as varchar) as s "
+                                       "from numbers a, numbers b where b.n < 40"));
+}
+
+TEST_CASE("whoever cancels does not wait until the memory is free") {
+    const Folder folder("give-up");
+    const Database database = with_tables({.threads = 1, .trace = true});
+    make_wide(database);
+    {
+        std::ofstream file(folder.file("wide.csv"), std::ios::binary);
+        for (int row = 0; row < 160'000; ++row)
+            file << row << ",a text of this row that is not short: " << row << '\n';
+    }
+    REQUIRE(Connection(database).query("create table loaded (n integer, s varchar)"));
+    struct Step {
+        std::string name;
+        std::string sql;
+        std::uint64_t bytes = 0; // or 0 if the trace knows them
+    };
+    const std::vector<Step> steps = {
+        {"join", "select count(*) from wide a join wide b on a.n = b.n and a.s = b.s"},
+        {"join with one key",
+         "select count(*) from (select * from wide where n < 3) a left join wide b on a.k = b.k"},
+        {"full join", "select count(*) from wide a full join wide b on a.n = b.n + 3 and a.s < b.s"},
+        {"group by", "select count(*) from (select s, count(*) as c from wide group by s) x"},
+        {"distinct", "select k, count(distinct s) from wide group by k"},
+        {"order by", "select count(*) from (select n, s from wide order by s limit 159999) x"},
+        {"create table", "create table other as select n, s from wide", 2'500'000},
+        {"copy", "copy loaded from '" + folder.file("wide.csv") + "' (header false)", 6'000'000},
+    };
+    const Workers& workers = database.workers();
+    for (const auto& [name, sql, bytes] : steps) {
+        INFO(name);
+        std::uint64_t held = bytes;
+        if (held == 0) {
+            const auto usual = Connection(database).query(sql);
+            REQUIRE(usual);
+            held = most_memory(*usual);
+            REQUIRE(held > 5'000'000);
+        }
+        // What works, frees its memory itself.
+        const std::int64_t questions = questions_of(database, sql);
+        REQUIRE(workers.wait_for_discarded({}));
+        REQUIRE(Connection(database).query("drop table if exists other"));
+        std::uint64_t most = 0;
+        for (int part = 1; part < 20; ++part) {
+            Connection connection(database);
+            const CancelToken token;
+            token.cancel_after(questions * part / 20);
+            connection.set_cancel_token(token);
+            database.workers().hold_discarded(true);
+            const auto done = connection.query(sql);
+            REQUIRE(!done);
+            REQUIRE(done.error().code == ErrorCode::cancelled);
+            // Nothing is freed now, so this is what would have taken the time.
+            most = std::max(most, workers.discarded_bytes());
+            database.workers().hold_discarded(false);
+            REQUIRE(workers.wait_for_discarded({}));
+            REQUIRE(workers.discarded_bytes() == 0);
+        }
+        CHECK(most >= held / 4 * 3);
+    }
+}
+
+TEST_CASE("the next query waits until the memory of a cancelled one is free") {
+    for (const std::size_t threads : {std::size_t{1}, std::size_t{4}}) {
+        const Database database = with_tables({.threads = threads, .memory_limit = 64'000'000});
+        make_wide(database);
+        const std::string sql = "select count(*) from (select s, count(*) as c from wide group by s) x";
+        const std::string fails =
+            "select sum(1 / (c - 1)) from (select s, count(*) as c from wide group by s) x";
+        const auto stop = [&](const std::string& query, std::int64_t questions) {
+            Connection connection(database);
+            const CancelToken token;
+            token.cancel_after(questions);
+            connection.set_cancel_token(token);
+            return connection.query(query);
+        };
+        const std::int64_t questions = questions_of(database, sql);
+        for (const bool by_error : {false, true}) {
+            database.workers().hold_discarded(true);
+            const auto stopped = by_error ? Connection(database).query(fails) : stop(sql, questions / 2);
+            REQUIRE(!stopped);
+            CHECK((stopped.error().code == ErrorCode::cancelled) != by_error);
+            CHECK(database.workers().discarded_bytes() > 3'000'000);
+            // Whoever keeps no rows needs none of it.
+            CHECK(text_of(Connection(database).query("select id from none")) == "0 rows\n");
+            // Waiting can be cancelled too.
+            Connection waiting(database);
+            const CancelToken token;
+            waiting.set_cancel_token(token);
+            std::atomic<bool> over = false;
+            std::thread other([&] {
+                const auto result = waiting.query(sql);
+                over = true;
+                if (result || result.error().code != ErrorCode::cancelled)
+                    over = false;
+            });
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            CHECK_FALSE(over);
+            token.cancel();
+            other.join();
+            CHECK(over);
+            // And it goes on by itself.
+            std::string text;
+            over = false;
+            std::thread next([&] {
+                text = text_of(Connection(database).query(sql));
+                over = true;
+            });
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            CHECK_FALSE(over);
+            database.workers().hold_discarded(false);
+            next.join();
+            CHECK(text == "1 rows\n160000|\n");
+            CHECK(database.workers().discarded_bytes() == 0);
+        }
+        // The database takes with it what is not free yet.
+        database.workers().hold_discarded(true);
+        CHECK(!stop(sql, questions / 2));
+    }
+}
+
 // It depends on the machine and on what else runs there, so it is only run by name:
 // unit_tests "[clock]"
 TEST_CASE("how long a cancel takes", "[.clock]") {
@@ -495,7 +634,9 @@ TEST_CASE("how long a cancel takes", "[.clock]") {
         "select 9; create table big as select x.n + 1000 * y.n as n, x.n % 7 as g, 7 as k, "
         "'text number ' || cast((x.n + 1000 * y.n) * cast(7919 as bigint) % 6000011 as varchar) as s from "
         "(select a.n + 10 * b.n + 100 * c.n as n from d a, d b, d c) x, "
-        "(select a.n + 10 * b.n + 100 * c.n + 1000 * e.n as n from d a, d b, d c, d e where e.n < 6) y",
+        "(select a.n + 10 * b.n + 100 * c.n + 1000 * e.n as n from d a, d b, d c, d e where e.n < 6) y; "
+        "create table large as select n, s from big union all select n + 6000000, s || ' of the second part' "
+        "from big union all select n + 12000000, s || ' of the third part' from big",
         [](const QueryResult&) {});
     INFO((made ? "" : made.error().message));
     REQUIRE(made);
@@ -526,6 +667,13 @@ TEST_CASE("how long a cancel takes", "[.clock]") {
         {"copy", "copy loaded from '" + folder.file("big.csv") + "' (header, delimiter ',')"},
         {"create table", "create table other as select n, s from big"},
         {"order of joins", joins + keys},
+        {"large join", "select count(*) from large a join large b on a.n = b.n and a.s = b.s"},
+        {"large full join", "select count(*) from large a full join large b on a.n = b.n + 3 and a.s < b.s"},
+        {"large group by",
+         "select count(*) from (select s, count(*) as c, min(n) as m from large group by s) x"},
+        {"large order by", "select count(*) from (select n, s from large order by s, n limit 17999999) x"},
+        {"large create table", "create table other as select n, s from large"},
+        {"large error", "select count(*) from (select s, sum(1 / (n - 17999999)) from large group by s) x"},
     };
     std::mt19937_64 random(13); // NOLINT(*-msc51-cpp)
     using Clock = std::chrono::steady_clock;
@@ -535,6 +683,8 @@ TEST_CASE("how long a cancel takes", "[.clock]") {
             double worst = 0;
             int stopped = 0;
             double usual = 0;
+            std::uint64_t most_left = 0;
+            double freed = 0;
             for (int round = 0; round < 21; ++round) {
                 Connection connection(*where);
                 const auto ignore = [](const QueryResult&) {};
@@ -558,6 +708,9 @@ TEST_CASE("how long a cancel takes", "[.clock]") {
                 const auto begin = Clock::now();
                 const auto done = connection.run(sql, ignore);
                 const auto end = Clock::now();
+                most_left = std::max(most_left, where->workers().discarded_bytes());
+                REQUIRE(where->workers().wait_for_discarded({}));
+                freed = std::max(freed, Milliseconds(Clock::now() - end).count());
                 over = true;
                 other.join();
                 if (round == 0) {
@@ -569,7 +722,7 @@ TEST_CASE("how long a cancel takes", "[.clock]") {
             }
             WARN((where == &small ? "with 64 MB, " : "")
                  << name << ": " << usual << " ms, stopped " << stopped << " times, at most after " << worst
-                 << " ms");
+                 << " ms, then " << most_left / 1'000'000 << " MB were free after " << freed << " ms");
             CHECK(worst <= 100);
         }
     }
