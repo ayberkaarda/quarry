@@ -159,7 +159,13 @@ def test_a_double_that_is_null_is_no_bigint():
 def test_a_product_that_fits_has_to_be_right():
     query = "select (cast(-2147483648 as bigint) * cast(4294967296 as bigint)) as c0 from a as x"
     right = typed(["BIGINT"], [-(2**63)], [-(2**63)])
-    assert kind_of(query, right, []) == "error only in DuckDB, for a product that fits"
+    # DuckDB for Windows refuses this product, and DuckDB for Linux computes it.
+    try:
+        duckdb.execute("select cast(-2147483648 as bigint) * cast(4294967296 as bigint)").fetchall()
+        kind = "same"
+    except duckdb.OutOfRangeException:
+        kind = "error only in DuckDB, for a product that fits"
+    assert kind_of(query, right, []) == kind
     assert kind_of(query, typed(["BIGINT"], [0], [0]), []) not in GOOD
     assert kind_of(query, typed(["BIGINT"], [-(2**63)]), []) not in GOOD
 
