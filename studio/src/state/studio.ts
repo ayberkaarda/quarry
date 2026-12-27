@@ -316,7 +316,8 @@ export function createStudio({ engine, samples, readPlan, loadExample, now = () 
         set({ csv });
       },
       (tables) => {
-        set({ tables });
+        // Somebody who has made a table wants to ask it something, not to go on with a plan from a file.
+        set({ tables, file: null });
       },
     ),
   };
