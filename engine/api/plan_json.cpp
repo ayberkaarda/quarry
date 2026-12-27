@@ -12,6 +12,49 @@ namespace quarry {
 
 namespace {
 
+/// All steps in the order in which they are listed.
+// NOLINTNEXTLINE(misc-no-recursion)
+void add_steps(const bind::Plan& plan, std::vector<const bind::Plan*>& steps) {
+    steps.push_back(&plan);
+    for (const bind::PlanPtr& input : plan.inputs)
+        add_steps(*input, steps);
+}
+
+/// Finds out which steps a LIMIT has ended early. The executor does not say it: a LIMIT that is full ends
+/// everything below it that passes rows on, down to the steps that had to read all of their input first.
+class Endings {
+  public:
+    Endings(const bind::Plan& plan, const std::vector<exec::StepTrace>& traces) : traces_(traces) {
+        add(plan, false);
+    }
+    [[nodiscard]] const std::vector<std::string_view>& names() const { return names_; }
+
+  private:
+    /// `is_over`: a LIMIT above this step has all the rows that it wants.
+    // NOLINTNEXTLINE(misc-no-recursion)
+    void add(const bind::Plan& plan, bool is_over) {
+        const exec::StepTrace& trace = traces_[names_.size()];
+        const auto* const limit = std::get_if<bind::Limit>(&plan.node);
+        const bool is_full = limit != nullptr && limit->count && trace.rows >= *limit->count;
+        // Every step that begins has a worker, also if there are no rows.
+        const bool has_run = trace.workers > 0 || is_full;
+        const auto* const scan = std::get_if<bind::Scan>(&plan.node);
+        const bool gave_all = is_full || (scan != nullptr && trace.rows == scan->table->rows);
+        names_.push_back(!is_over ? "complete" : !has_run ? "not run" : gave_all ? "complete" : "stopped");
+        const bool keeps_rows = std::holds_alternative<bind::Aggregate>(plan.node) ||
+                                std::holds_alternative<bind::Sort>(plan.node);
+        const bool inputs_are_over = is_full || (is_over && (!has_run || !keeps_rows));
+        for (std::size_t index = 0; index < plan.inputs.size(); ++index) {
+            // The right side of a join is read before the first row comes out.
+            const bool is_right = index == 1 && std::holds_alternative<bind::Join>(plan.node);
+            add(*plan.inputs[index], is_right ? is_over && !has_run : inputs_are_over);
+        }
+    }
+
+    const std::vector<exec::StepTrace>& traces_;
+    std::vector<std::string_view> names_;
+};
+
 class DocumentWriter {
   public:
     explicit DocumentWriter(const PlanDocument& document) : document_(document) {
@@ -111,6 +154,10 @@ class DocumentWriter {
             }
             open.push_back(index);
         }
+        std::vector<const bind::Plan*> plans;
+        add_steps(*document_.optimised.plan, plans);
+        if (document_.trace != nullptr)
+            endings_ = Endings(*document_.optimised.plan, document_.trace->steps).names();
         out_.key("steps").open('[');
         for (std::size_t index = 0; index < count; ++index) {
             const opt::StepEstimate& estimate = document_.optimised.estimates[index];
@@ -124,6 +171,11 @@ class DocumentWriter {
             out_.key("depth").value(std::uint64_t{lines[index].depth});
             out_.key("operation").value(lines[index].operation);
             out_.key("text").value(lines[index].text);
+            const bool is_input =
+                parents[index] && std::holds_alternative<bind::Join>(plans[*parents[index]]->node);
+            out_.key("side");
+            is_input ? out_.value(inputs[*parents[index]][0] == index ? "left" : "right") : out_.null();
+            write_node(*plans[index]);
             write_places(lines[index]);
             out_.key("estimate").open('{');
             out_.key("rows").rows(estimate.rows);
@@ -142,11 +194,42 @@ class DocumentWriter {
         out_.close(']');
     }
 
+    void write_node(const bind::Plan& plan) {
+        out_.key("table");
+        if (const auto* const scan = std::get_if<bind::Scan>(&plan.node)) {
+            out_.open('{');
+            out_.key("name").value(scan->table->name);
+            out_.key("alias").value(scan->alias);
+            out_.close('}');
+        } else {
+            out_.null();
+        }
+        out_.key("limit");
+        const auto* const limit = std::get_if<bind::Limit>(&plan.node);
+        const auto* const sort = std::get_if<bind::Sort>(&plan.node);
+        if (limit != nullptr) {
+            write_limit(limit->count, limit->offset);
+        } else if (sort != nullptr && sort->most) {
+            write_limit(sort->most, 0);
+        } else {
+            out_.null();
+        }
+    }
+
+    void write_limit(std::optional<std::uint64_t> rows, std::uint64_t offset) {
+        out_.open('{');
+        out_.key("rows");
+        rows ? out_.value(*rows) : out_.null();
+        out_.key("offset").value(offset);
+        out_.close('}');
+    }
+
     void write_actual(std::size_t index, const std::vector<std::size_t>& inputs) {
         const auto& traces = document_.trace->steps;
         const exec::StepTrace& trace = traces[index];
         out_.key("actual").open('{');
         out_.key("rows").value(trace.rows);
+        out_.key("ending").value(endings_[index]);
         out_.key("inputRows").open('[');
         for (const std::size_t input : inputs)
             out_.value(traces[input].rows);
@@ -242,6 +325,8 @@ class DocumentWriter {
         out_.list("relations", report.relations, [&](const opt::JoinReport::Relation& relation) {
             out_.open('{');
             out_.key("name").value(relation.name);
+            out_.key("table");
+            relation.table.empty() ? out_.null() : out_.value(relation.table);
             out_.key("step").value(relation.step);
             out_.key("tableRows").rows(relation.table_rows);
             out_.key("rows").rows(relation.rows);
@@ -251,6 +336,7 @@ class DocumentWriter {
         });
         write_notes(report.conditions);
         out_.key("algorithm").value(report.algorithm);
+        out_.key("exhaustive").value(report.exhaustive);
         out_.key("considered").rows(report.considered);
         out_.list("orders", report.orders, [&](const opt::OrderReport& order) {
             out_.open('{');
@@ -269,6 +355,7 @@ class DocumentWriter {
 
     const PlanDocument& document_;
     std::vector<std::size_t> line_ends_;
+    std::vector<std::string_view> endings_; // of the steps, if the query has run
     JsonWriter out_;
 };
 

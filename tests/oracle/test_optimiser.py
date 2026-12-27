@@ -34,6 +34,7 @@ def documents(statements: str, *arguments) -> list[dict]:
         errors = [f"{error.json_path}: {error.message}" for error in validator.iter_errors(document)]
         assert not errors, errors[:5]
         check_decisions(document, rules_off)
+        check_steps(document)
     return found
 
 
@@ -54,6 +55,36 @@ def check_decisions(document: dict, rules_off: set[str]) -> None:
     log = sum(order["milliseconds"] for order in chosen)
     plan = sum(step["estimate"]["milliseconds"] for step in steps)
     assert math.isclose(log, plan, rel_tol=1e-5), document["query"]
+
+
+def check_steps(document: dict) -> None:
+    """What a reader of the steps relies on."""
+    steps = document["steps"]
+    for step in steps:
+        inputs = [other for other in steps if other["parent"] == step["id"]]
+        is_join = step["operation"].endswith("join")
+        assert [other["side"] for other in inputs] == (["left", "right"] if is_join else [None] * len(inputs))
+        assert (step["table"] is not None) == (step["operation"] == "scan")
+        assert (step["limit"] is not None) == (step["operation"] == "limit" or ", top " in step["text"])
+        if step["actual"] is None:
+            continue
+        # Nothing but a LIMIT above a step ends it early.
+        above = step
+        while above["parent"] is not None and above["operation"] != "limit":
+            above = steps[above["parent"]]
+        assert step["actual"]["ending"] == "complete" or above["operation"] == "limit", step["text"]
+
+
+def test_endings_with_many_threads(tpch):
+    """A LIMIT ends the same steps, whoever reads the rows."""
+    _, _, file = tpch
+    query = "select * from lineitem join orders on l_orderkey = o_orderkey limit 10"
+    found = set()
+    for threads in (1, 2, 8):
+        [document] = documents(f"explain (analyze, format json) {query}", file, "--threads", str(threads))
+        found.add(tuple((step["operation"], step["actual"]["ending"]) for step in document["steps"]))
+    [steps] = found
+    assert steps[-3:] == (("inner join", "stopped"), ("scan", "stopped"), ("scan", "complete"))
 
 
 def test_schema():
