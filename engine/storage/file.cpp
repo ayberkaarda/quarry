@@ -322,9 +322,14 @@ AtomicFile::~AtomicFile() {
         return;
     // While it is still open, so that it is not the file of somebody else.
 #ifdef _WIN32
-    FILE_DISPOSITION_INFO request{TRUE};
+    // The name is free at once, also while a virus scanner still reads the file.
+    FILE_DISPOSITION_INFO_EX request{FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS};
+    if (SetFileInformationByHandle(state_->file.get(), FileDispositionInfoEx, &request, sizeof(request)) != 0)
+        return;
+    // Not every file system knows this way.
+    FILE_DISPOSITION_INFO old_request{TRUE};
     static_cast<void>(
-        SetFileInformationByHandle(state_->file.get(), FileDispositionInfo, &request, sizeof(request)));
+        SetFileInformationByHandle(state_->file.get(), FileDispositionInfo, &old_request, sizeof(old_request)));
 #else
     static_cast<void>(::unlink(state_->place.c_str()));
 #endif
