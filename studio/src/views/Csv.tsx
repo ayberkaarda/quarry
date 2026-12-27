@@ -397,6 +397,7 @@ const mostBad = 50;
 function BadRows({ draft, rows, all }: { draft: CsvDraft; rows: BadRow[]; all: number }) {
   const texts = useTexts();
   const { t, count } = texts;
+  const more = all - Math.min(rows.length, mostBad);
   return (
     <>
       <h2 className="text-[28px] leading-[30px]">{t("bad.where")}</h2>
@@ -420,7 +421,7 @@ function BadRows({ draft, rows, all }: { draft: CsvDraft; rows: BadRow[]; all: n
           );
         })}
       </ol>
-      {all > mostBad && <p className="mt-3 text-sm text-second">{t("bad.more", { n: all - mostBad })}</p>}
+      {more > 0 && <p className="mt-3 text-sm text-second">{t("bad.more", { n: more })}</p>}
     </>
   );
 }
@@ -483,8 +484,9 @@ function Loaded({ flow }: { flow: Extract<CsvFlow, { is: "loaded" }> }) {
   const texts = useTexts();
   const { t, bytes, count, list } = texts;
   const { table, check, storage, draft, showBad } = flow;
-  const stored = storage?.reduce((all, column) => all + column.storedBytes, 0);
+  const stored = storage?.ok ? storage.value.reduce((all, column) => all + column.storedBytes, 0) : undefined;
   const lines = check.bad.slice(0, 6).map((row) => count(row.line));
+  const more = check.badRows - lines.length;
   return (
     <Page
       left={
@@ -506,7 +508,9 @@ function Loaded({ flow }: { flow: Extract<CsvFlow, { is: "loaded" }> }) {
           </div>
           {check.badRows > 0 && (
             <p className="mt-3.5 text-sm">
-              {t("loaded.lines", { n: check.badRows, lines: list(lines) })}{" "}
+              {more > 0
+                ? t("loaded.linesMore", { lines: lines.join(", "), more })
+                : t("loaded.lines", { n: check.badRows, lines: list(lines) })}{" "}
               <button type="button" className="min-h-6 underline" aria-expanded={showBad} onClick={studio.csv.toggleBad}>
                 {t(showBad ? "loaded.hide" : "loaded.why")}
               </button>
@@ -520,13 +524,33 @@ function Loaded({ flow }: { flow: Extract<CsvFlow, { is: "loaded" }> }) {
       right={
         showBad ? (
           <BadRows draft={draft} rows={check.bad} all={check.badRows} />
+        ) : storage?.ok ? (
+          <Storage columns={storage.value} />
         ) : storage ? (
-          <Storage columns={storage} />
+          <NotMeasured error={storage.error} />
         ) : (
           <p role="status">{t("loaded.measuring")}</p>
         )
       }
     />
+  );
+}
+
+/** Cancelling a query also ends this, and it can be asked again. */
+function NotMeasured({ error }: { error: EngineError }) {
+  const studio = useStudio();
+  const texts = useTexts();
+  const { t } = texts;
+  return (
+    <div role="alert">
+      <p>
+        {t("loaded.notMeasured")}{" "}
+        {error.code !== "cancelled" && <Words message={translateMessage(error.message, texts)} />}
+      </p>
+      <button type="button" className="button mt-3" onClick={() => void studio.csv.measure()}>
+        {t("loaded.measure")}
+      </button>
+    </div>
   );
 }
 

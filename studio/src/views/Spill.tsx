@@ -11,7 +11,7 @@ export const writtenBytes = (model: Model) => model.blocks.reduce((all, block) =
 /** The step that wrote the most to disk, if there is one. */
 export function spilledBlock(model: Model): Block | null {
   const most = model.blocks.reduce((best, block) => (bytesOf(block) > bytesOf(best) ? block : best), model.root);
-  return bytesOf(most) > 0 ? most : null;
+  return bytesOf(most) > 0 && (most.core.actual?.memory?.partitions ?? 0) > 0 ? most : null;
 }
 
 /** A step whose rows had no room: which of its parts went to disk. */
@@ -21,10 +21,10 @@ export function Spill({ model, block, onPlan }: { model: Model; block: Block; on
   const memory = block.core.actual?.memory;
   if (!memory) return null;
   const { partitions, spilledPartitions, peakBytes } = memory;
-  const stayed = partitions - spilledPartitions;
+  const stayed = Math.max(0, partitions - spilledPartitions);
   const name = title(block, texts);
-  const build = block.kind === "join" ? (block.steps.at(-1)?.actual?.inputRows[1] ?? null) : null;
-  const buildBlock = [block.spine, ...block.sides].find((input) => input?.came === build) ?? null;
+  // The hash table of a join has the rows of its right side.
+  const { right } = block;
   const limit = model.document.measured?.memoryLimit ?? null;
   // More than this is one bar for several parts, or nobody could see them.
   const shown = Math.min(partitions, 32);
@@ -33,8 +33,8 @@ export function Spill({ model, block, onPlan }: { model: Model; block: Block; on
     <div className="px-8 pt-6 pb-8 max-wide:px-4">
       <h1>{t("spill.title", { n: spilledPartitions, all: partitions })}</h1>
       <p className="mt-2.5 max-w-[820px] text-base leading-[23px] text-pretty">
-        {buildBlock?.came != null && buildBlock.mark !== "fine"
-          ? t("spill.expected", { name, rows: buildBlock.came, expected: buildBlock.expected })
+        {right?.came != null && right.mark !== "fine"
+          ? t("spill.expected", { name, rows: right.came, expected: right.expected })
           : t("spill.text", { name, detail: subtitle(block, texts) })}{" "}
         {t(stayed > 0 ? "spill.some" : "spill.all", { stayed, n: spilledPartitions })}
       </p>
