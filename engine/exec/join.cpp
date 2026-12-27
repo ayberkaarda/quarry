@@ -161,6 +161,12 @@ std::uint64_t HashJoin::table_cost(std::size_t rows) const {
     return RowDirectory::cost_of(rows) + (right_is_ordered() ? sorting_cost<std::byte*>(rows) : 0);
 }
 
+std::uint64_t HashJoin::cost_with(std::uint64_t right_bytes, std::size_t right_rows,
+                                  std::uint64_t left_bytes) const {
+    const std::uint64_t directory = right_rows == 0 ? 0 : RowDirectory::cost_of(right_rows);
+    return right_bytes + std::max(table_cost(right_rows), directory + left_bytes);
+}
+
 bool HashJoin::insert(JoinPart& part, std::span<std::byte* const> rows, bool stop) const {
     const RowLayout& layout = shape_.right_rows;
     const auto same = [&](const std::byte* a, const std::byte* b) {
@@ -899,8 +905,8 @@ class HashJoin::SpilledSource : public Source {
             const Partition& right = join.right_.all()[index];
             const Partition& left = join.left_->all()[index];
             rows += right.count() + left.count();
-            largest = std::max(largest, right.spilled_cost() + join.table_cost(right.count()) +
-                                            left.largest_spilled());
+            largest = std::max(
+                largest, join.cost_with(right.spilled_cost(), right.count(), left.largest_spilled()));
         }
         QUARRY_CHECK(join.execution_.make_room(join.memory_, largest));
         spaces_ = Workspace::for_workers(join.memory_, largest, join.execution_.workers_for(rows));
@@ -943,7 +949,7 @@ class HashJoin::SpilledSource::Work : public MorselWork {
             return {};
         QUARRY_CHECK(worker_.check());
         const std::uint64_t needed =
-            right.spilled_cost() + join_.table_cost(right.count()) + left.largest_spilled();
+            join_.cost_with(right.spilled_cost(), right.count(), left.largest_spilled());
         const bool can_split =
             may_split && !join_.shape_.keys.empty() && bits.used + bits.count + bits_of_split <= most_bits;
         if (needed <= space_.memory().available() || !can_split)
@@ -1010,7 +1016,7 @@ class HashJoin::SpilledSource::Work : public MorselWork {
     /// but an inner join it has to be kept which left rows have a partner.
     Result<void> join_pieces(const Partition& right, const Partition& left) {
         const std::uint64_t needed =
-            right.spilled_cost() + join_.table_cost(right.count()) + left.largest_spilled();
+            join_.cost_with(right.spilled_cost(), right.count(), left.largest_spilled());
         const bool several = needed > space_.memory().available();
         std::vector<Answer> answers;
         MemoryClaim claim(space_.memory());
@@ -1025,28 +1031,29 @@ class HashJoin::SpilledSource::Work : public MorselWork {
             const std::uint64_t free = space_.memory().available();
             std::vector<std::unique_ptr<JoinPart>> parts;
             JoinPart& part = *parts.emplace_back(std::make_unique<JoinPart>(space_.memory()));
-            std::uint64_t bytes = left.largest_spilled();
+            const std::uint64_t most_left = left.largest_spilled();
+            std::uint64_t bytes = 0;
             std::size_t rows = 0;
             for (; next < right.spilled.size(); ++next) {
                 const Rows::Spilled& spilled = right.spilled[next];
                 const std::uint64_t more = bytes + Rows::cost_of(spilled);
                 // The first one is tried in any case, so that the error says what is missing.
-                if (rows > 0 && more + join_.table_cost(rows + spilled.count) > free)
+                if (rows > 0 && join_.cost_with(more, rows + spilled.count, most_left) > free)
                     break;
                 Rows& read = part.rows.emplace_back(join_.shape_.right_rows, space_.memory());
                 if (!read.reserve_for(spilled))
-                    return space_.memory().too_small(more + join_.table_cost(spilled.count));
+                    return space_.memory().too_small(join_.cost_with(more, spilled.count, most_left));
                 QUARRY_CHECK(read.read(spilled));
                 QUARRY_CHECK(worker_.check());
                 bytes = more;
                 rows += spilled.count;
             }
             Result<void> made = join_.make_table(part, space_.memory(), worker_);
-            if (made ? left.largest_spilled() > space_.memory().available()
+            if (made ? most_left > space_.memory().available()
                      : made.error().code == ErrorCode::memory) {
                 // The error counts all that is needed at once, and not only what came last.
                 parts.clear();
-                return space_.memory().too_small(bytes + join_.table_cost(rows));
+                return space_.memory().too_small(join_.cost_with(bytes, rows, most_left));
             }
             QUARRY_CHECK(std::move(made));
             QUARRY_CHECK(probe(left, parts, answers, next == right.spilled.size()));
@@ -1066,15 +1073,10 @@ class HashJoin::SpilledSource::Work : public MorselWork {
             if (!rows.reserve_for(spilled))
                 return space_.memory().too_small(Rows::cost_of(spilled));
             QUARRY_CHECK(rows.read(spilled));
-            std::vector<const std::byte*> all;
-            all.reserve(rows.count());
-            rows.for_each([&](const std::byte* row) { all.push_back(row); });
-            for (std::size_t begin = 0; begin < all.size(); begin += vector_size) {
+            // A chunk at a time: no budget knows of a list of all rows.
+            const auto probe_some = [&](std::span<const std::byte* const> some) -> Result<void> {
                 if (!prober_.wants_more())
                     return {};
-                QUARRY_CHECK(worker_.check());
-                const auto some = std::span<const std::byte* const>(all).subspan(
-                    begin, std::min(vector_size, all.size() - begin));
                 DataChunk chunk;
                 chunk.size = some.size();
                 chunk.selection = SelectionVector::all(chunk.size);
@@ -1099,7 +1101,11 @@ class HashJoin::SpilledSource::Work : public MorselWork {
                 if (!known.empty())
                     std::ranges::copy(prober_.answers(), known.begin());
                 done += some.size();
-            }
+                return {};
+            };
+            QUARRY_CHECK(for_each_batch(rows, worker_, probe_some, vector_size));
+            if (!prober_.wants_more())
+                return {};
         }
         return {};
     }
