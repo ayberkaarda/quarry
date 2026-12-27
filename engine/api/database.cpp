@@ -117,8 +117,7 @@ struct Runner {
                           .memory_limit = options.memory_limit});
     }
 
-    static std::vector<TracedStep> steps_of(const opt::Optimised& optimised,
-                                            const exec::QueryTrace& trace) {
+    static std::vector<TracedStep> steps_of(const opt::Optimised& optimised, const exec::QueryTrace& trace) {
         const std::vector<std::uint64_t> left_out = rows_left_out(*optimised.plan, trace);
         std::vector<TracedStep> steps;
         steps.reserve(optimised.lines.size());

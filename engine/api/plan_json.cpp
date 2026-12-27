@@ -290,9 +290,8 @@ class DocumentWriter {
             out_.null();
         }
         out_.close('}');
-        out_.key("qError").number(
-            q_error(document_.optimised.estimates[index].rows,
-                    static_cast<double>(trace.rows + endings_[index].left_out)));
+        out_.key("qError").number(q_error(document_.optimised.estimates[index].rows,
+                                          static_cast<double>(trace.rows + endings_[index].left_out)));
     }
 
     void write_notes(const std::vector<opt::ShareNote>& notes) {

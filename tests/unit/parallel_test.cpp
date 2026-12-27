@@ -636,16 +636,17 @@ TEST_CASE("the plan counts what a worker did before an error that a LIMIT does n
     const Database database({.vector_size = 100, .threads = 4, .morsel_rows = 100, .document = true});
     Connection connection(database);
     // 100 rows of the first morsel are wanted and 50 of the fourth, and the fifth one has the error.
-    REQUIRE(connection.run("create table t as select d.n * 100 + e.n * 10 + f.n as n from "
-                           "(select 0 as n union all select 1 union all select 2 union all select 3 union all "
-                           "select 4 union all select 5) d, "
-                           "(select 0 as n union all select 1 union all select 2 union all select 3 union all "
-                           "select 4 union all select 5 union all select 6 union all select 7 union all "
-                           "select 8 union all select 9) e, "
-                           "(select 0 as n union all select 1 union all select 2 union all select 3 union all "
-                           "select 4 union all select 5 union all select 6 union all select 7 union all "
-                           "select 8 union all select 9) f order by n",
-                           [](const QueryResult&) {}));
+    REQUIRE(
+        connection.run("create table t as select d.n * 100 + e.n * 10 + f.n as n from "
+                       "(select 0 as n union all select 1 union all select 2 union all select 3 union all "
+                       "select 4 union all select 5) d, "
+                       "(select 0 as n union all select 1 union all select 2 union all select 3 union all "
+                       "select 4 union all select 5 union all select 6 union all select 7 union all "
+                       "select 8 union all select 9) e, "
+                       "(select 0 as n union all select 1 union all select 2 union all select 3 union all "
+                       "select 4 union all select 5 union all select 6 union all select 7 union all "
+                       "select 8 union all select 9) f order by n",
+                       [](const QueryResult&) {}));
     for (int round = 0; round < 300; ++round) {
         const auto result = connection.query(
             "select n + 0 from t where (n < 100 or n >= 300) and 10 / (n - 400) < 1 limit 150");
@@ -661,7 +662,8 @@ TEST_CASE("the plan counts what a worker did before an error that a LIMIT does n
         INFO(round);
         CHECK(rows >= 150);
         std::uint64_t left_out = 0;
-        const std::size_t project = document.find("\"leftOut\":", document.find("\"operation\":\"project\"")) + 10;
+        const std::size_t project =
+            document.find("\"leftOut\":", document.find("\"operation\":\"project\"")) + 10;
         std::from_chars(document.data() + project, document.data() + document.size(), left_out);
         CHECK(left_out <= 600);
     }
