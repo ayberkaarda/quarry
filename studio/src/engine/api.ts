@@ -13,6 +13,11 @@
  *
  * Changes of this file since it was first used are listed here:
  * - The description of `MemoryNeed`: `neededBytes` is the least that was needed.
+ * - `cancel` also ends the requests that wait, and the state is "busy" as soon as one of them waits.
+ * - `run` gives a `RunAnswer`: also after an error it says what was done, and which tables there are now.
+ * - `RunResult` has `statements` and `explained`, and EXPLAIN has a `plan`.
+ * - Plans have version 4: `side`, `table` and `limit` of a step, `ending` of what it did, `table` of a relation, and
+ *   `exhaustive` of joins.
  */
 import type { Place, PlanDocument, RuleName } from "../plan/types.ts";
 
@@ -80,7 +85,7 @@ export type EngineState =
   /** It is being downloaded and started. `total` is null if the server does not say it. */
   | { phase: "starting"; loadedBytes: number; totalBytes: number | null }
   | { phase: "ready" }
-  /** A request runs. */
+  /** A request runs, or waits behind a short one that is not shown. `cancel` ends both. */
   | { phase: "busy"; request: "sample" | "csv" | "prepare" | "run" }
   /** `cancel` was called, and the request has not stopped yet. */
   | { phase: "cancelling" }
@@ -144,11 +149,17 @@ export interface StudioEngine {
    * `before` and `after` of each rule in `decisions.rules`, then `steps` (the plan that would run).
    */
   prepare(text: string, options?: PlanOptions): Promise<Answer<PlanDocument>>;
-  /** Runs statements separated by semicolons until one fails. What the ones before it have changed stays. */
-  run(text: string, options?: RunOptions): Promise<Answer<RunResult>>;
   /**
-   * Stops the request that runs. That one then gives an error with the code "cancelled", and all
-   * tables are as they were before the statement that was stopped.
+   * Runs statements separated by semicolons until one fails or is cancelled. What the ones before it have
+   * changed stays, and `done` of the answer says what that is.
+   */
+  run(text: string, options?: RunOptions): Promise<RunAnswer>;
+  /**
+   * Stops the request that runs and all that wait at this moment, so one call ends everything that belongs to
+   * a run. Each of them gives an error with the code "cancelled". The statement that was stopped has changed no table.
+   * Requests that only tidy up or read what is there are still done: `tables`, `rows`, `freeResult`, `dropCsv`
+   * and `dropTable`. What is asked after the call is not cancelled, so whoever asks for one thing after another
+   * has to look whether the one before was cancelled.
    */
   cancel(): Promise<CancelOutcome>;
 
@@ -173,7 +184,8 @@ export interface Progress {
 
 export interface CancelOutcome {
   /**
-   * "cancelled": the request has stopped. "finished": it was at its end already. "idle": there was none.
+   * "cancelled": a request has stopped, or did not begin. "finished": the only one was at its end already. "idle":
+   * there was none.
    * "stopped": the engine had to be ended; the state is "stopped" then and says what is lost.
    */
   kind: "cancelled" | "finished" | "idle" | "stopped";
@@ -290,13 +302,33 @@ export interface RunOptions extends PlanOptions {
   keepOthers?: boolean;
 }
 
+/** The value, or the error and what was done before it. */
+export type RunAnswer = { ok: true; value: RunResult } | { ok: false; error: EngineError; done: DoneStatements };
+
+/** What the statements before the one that failed have done. It stays. */
+export interface DoneStatements {
+  /** How many there were. */
+  statements: number;
+  /** What those without rows say, such as "table t created with 3 rows". */
+  messages: string[];
+  /** All tables as they are now. Empty if the engine has stopped. */
+  tables: TableInfo[];
+}
+
 export interface RunResult {
+  /** How many statements there were. */
+  statements: number;
   /** What the statements without rows say, such as "table t created with 3 rows". */
   messages: string[];
   /** The rows of the last query. */
   result: ResultInfo | null;
-  /** The plan of the last query with what each step did, and the timeline of the one worker. */
+  /**
+   * The plan of the last query with what each step did, and the timeline of the one worker. After EXPLAIN it is the
+   * plan of the explained query, and `measured` is null if that did not run.
+   */
   plan: PlanDocument | null;
+  /** Whether the last query was an EXPLAIN. Then the rows of `result` are its text, and not the rows of the query. */
+  explained: boolean;
   /** The tables, if a statement has changed them. */
   tables: TableInfo[] | null;
   /** The time of all statements, with parsing and planning. */

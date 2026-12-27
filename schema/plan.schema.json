@@ -16,7 +16,7 @@
   "properties": {
     "version": {
       "description": "Changes if an older reader could not use the document any more.",
-      "const": 3
+      "const": 4
     },
     "query": {
       "description": "The text of the query.",
@@ -278,12 +278,21 @@
         }
       }
     },
+    "Ending": {
+      "description": "How far a step came. \"complete\": it gave all of its rows. \"stopped\": a LIMIT above it had enough rows before it was at its end, so it may have more. \"not run\": a LIMIT above it had enough rows before it began. Nothing but a LIMIT ends a step early.",
+      "enum": [
+        "complete",
+        "stopped",
+        "not run"
+      ]
+    },
     "Actual": {
       "description": "What a step did.",
       "type": "object",
       "additionalProperties": false,
       "required": [
         "rows",
+        "ending",
         "inputRows",
         "chunks",
         "milliseconds",
@@ -296,6 +305,9 @@
           "description": "Rows of the result.",
           "type": "integer",
           "minimum": 0
+        },
+        "ending": {
+          "$ref": "#/$defs/Ending"
         },
         "inputRows": {
           "description": "Rows of each input.",
@@ -344,6 +356,60 @@
         }
       }
     },
+    "ScannedTable": {
+      "description": "The table that a scan reads.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "alias"
+      ],
+      "properties": {
+        "name": {
+          "description": "The name of the table.",
+          "type": "string"
+        },
+        "alias": {
+          "description": "Its name in the part of the query that reads it. Another part can use the same one for another table.",
+          "type": "string"
+        }
+      }
+    },
+    "RowLimit": {
+      "description": "Which rows a step lets through: `rows` of them after the first `offset` ones.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rows",
+        "offset"
+      ],
+      "properties": {
+        "rows": {
+          "description": "The most rows. Nothing if there is only an OFFSET.",
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "offset": {
+          "description": "How many rows are left out at the beginning.",
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "Side": {
+      "description": "Which input of a join a step is. The rows of the right one are all read first, into the hash table. Then the rows of the left one look for their partners. A left, single, semi, anti or mark join is about the rows of the left one.",
+      "enum": [
+        "left",
+        "right"
+      ]
+    },
     "Step": {
       "description": "One step of the plan that runs.",
       "type": "object",
@@ -354,6 +420,9 @@
         "depth",
         "operation",
         "text",
+        "side",
+        "table",
+        "limit",
         "places",
         "estimate",
         "actual",
@@ -389,6 +458,39 @@
         "text": {
           "description": "The step with its columns and conditions.",
           "type": "string"
+        },
+        "side": {
+          "description": "Only for the inputs of a join.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Side"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "table": {
+          "description": "Only for a scan.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScannedTable"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "limit": {
+          "description": "Only for a LIMIT, and for a sort that keeps no more than the first rows.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RowLimit"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "places": {
           "description": "The parts of the query that the step comes from, from the first to the last. Empty if a rule made it.",
@@ -558,6 +660,7 @@
       "additionalProperties": false,
       "required": [
         "name",
+        "table",
         "step",
         "tableRows",
         "rows",
@@ -568,6 +671,17 @@
         "name": {
           "description": "The name in the orders.",
           "type": "string"
+        },
+        "table": {
+          "description": "The table, if the relation reads only one. `name` stands for it in these orders, and only here: other joins of the query can use the same name for another table.",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "step": {
           "description": "The step that gives the rows.",
@@ -645,6 +759,7 @@
         "relations",
         "conditions",
         "algorithm",
+        "exhaustive",
         "considered",
         "orders",
         "note"
@@ -667,8 +782,12 @@
         "algorithm": {
           "$ref": "#/$defs/Algorithm"
         },
+        "exhaustive": {
+          "description": "Whether all orders that are possible were compared. With more than 12 relations a greedy search builds one order, and only that one and the order of the query are compared.",
+          "type": "boolean"
+        },
         "considered": {
-          "description": "How many orders there were to choose from.",
+          "description": "How many orders were compared.",
           "type": "number",
           "minimum": 0
         },
@@ -873,7 +992,8 @@
         "threads": {
           "description": "The most threads that a statement may use.",
           "type": "integer",
-          "minimum": 1
+          "minimum": 1,
+          "maximum": 1024
         },
         "memoryLimit": {
           "description": "The memory in bytes that joins, aggregates and sorts may use together. Nothing if there was no limit.",
