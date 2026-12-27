@@ -241,7 +241,7 @@ Without it, nothing is counted and no clock is read.
 ## What is slow
 
 [The benchmarks](../benchmarks/execution.md) have been made with 6 cores and 12 threads. With 8 threads query 1
-becomes 5 times faster, and query 6 about 4.5 times: the last two threads share the units of cores that are busy
+becomes 5.6 times faster, and query 6 only 4.2 times: the last two threads share the units of cores that are busy
 already. In the slowest queries compared with DuckDB, `EXPLAIN ANALYZE` shows
 
 - query 17: every worker finds nearly all of the 200,000 groups, so 8 workers together keep 150 MB instead of 19
