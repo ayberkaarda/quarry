@@ -12,8 +12,8 @@ const mostHeight = 12_000_000;
 const barRoom = 110;
 const mostShown = 200;
 
-/** The rows of a result. Only the ones that can be seen are in the page. */
-export function ResultTable({ result, rows }: { result: ResultInfo; rows: ResultRows }) {
+/** The rows of a result. Only the ones that can be seen are in the page. The lines of a plan are `code`: their spaces matter. */
+export function ResultTable({ result, rows, code = false }: { result: ResultInfo; rows: ResultRows; code?: boolean }) {
   const texts = useTexts();
   const { t } = texts;
   const [frame, size] = useSize<HTMLDivElement>();
@@ -34,11 +34,11 @@ export function ResultTable({ result, rows }: { result: ResultInfo; rows: Result
   }, [rows, begin, end]);
 
   const { widths, bar, largest } = useMemo(
-    () => measure(result, rows, (cell, index) => {
+    () => measure(result, rows, code, (cell, index) => {
       const column = columns[index];
       return column ? writeCell(cell, column, texts) : "";
     }),
-    [result, rows, columns, texts],
+    [result, rows, code, columns, texts],
   );
   const wanted = widths.reduce((all, width) => all + width, 0);
   const free = (size?.width ?? 0) - wanted;
@@ -108,7 +108,7 @@ export function ResultTable({ result, rows }: { result: ResultInfo; rows: Result
                     key={at}
                     role="cell"
                     title={long.length > 12 ? long : undefined}
-                    className={`truncate pr-3 last:pr-0 ${number || shapeOf(column.type) === "date" ? "mono" : ""} ${right(at) ? "text-right" : ""} ${cell === null ? "text-second italic" : ""}`}
+                    className={`truncate pr-3 last:pr-0 ${code ? "mono whitespace-pre!" : ""} ${number || shapeOf(column.type) === "date" ? "mono" : ""} ${right(at) ? "text-right" : ""} ${cell === null ? "text-second italic" : ""}`}
                   >
                     {at === bar && hasBar ? (
                       <span className="flex items-center gap-2.5">
@@ -136,19 +136,21 @@ export function ResultTable({ result, rows }: { result: ResultInfo; rows: Result
 }
 
 /** Widths from the first rows, so that no column moves while somebody scrolls. */
-function measure(result: ResultInfo, rows: ResultRows, write: (cell: string | null, index: number) => string) {
+function measure(result: ResultInfo, rows: ResultRows, code: boolean, write: (cell: string | null, index: number) => string) {
   const sample = Array.from({ length: Math.min(result.rowCount, 100) }, (_, index) => rows.row(index)).filter(
     (row) => row !== undefined,
   );
   const widths = result.columns.map((column, index) => {
     const longest = Math.max(0, ...sample.map((row) => write(row[index] ?? null, index).length));
     const wide = isNumber(shapeOf(column.type)) || shapeOf(column.type) === "date";
+    // A line of a plan is as wide as it is, because its end says as much as its beginning.
+    if (code) return longest * 8.6 + 14;
     return Math.min(280, Math.max(column.name.length * 7 + 14, longest * (wide ? 8.3 : 7.4) + 14, 44));
   });
   // One column of a short list is easier to compare as a length.
   const bar =
     result.rowCount > 1 && result.rowCount <= 100
-      ? result.columns.findIndex((column) => isNumber(shapeOf(column.type)) && !isName(column.name))
+      ? result.columns.findIndex((column) => isNumber(shapeOf(column.type)) && !isName(column))
       : -1;
   const values = bar < 0 ? [] : sample.map((row) => Number(row[bar] ?? 0));
   const usable = values.length > 0 && values.every((value) => value >= 0) && Math.max(...values) > 0;

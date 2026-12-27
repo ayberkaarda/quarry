@@ -40,10 +40,13 @@ export function WhyView() {
       </main>
     );
   }
-  return <Orders key={measurement.plan.query} joins={joins} chosen={measurement} others={groups.length - 1} />;
+  const repeatable = run.is === "finished" && run.finished.repeatable;
+  return (
+    <Orders key={measurement.plan.query} joins={joins} chosen={measurement} others={groups.length - 1} repeatable={repeatable} />
+  );
 }
 
-function Orders({ joins, chosen, others }: { joins: Joins; chosen: Measurement; others: number }) {
+function Orders({ joins, chosen, others, repeatable }: { joins: Joins; chosen: Measurement; others: number; repeatable: boolean }) {
   const { forced, comparing, engine } = useStudioState();
   const studio = useStudio();
   const texts = useTexts();
@@ -59,7 +62,7 @@ function Orders({ joins, chosen, others }: { joins: Joins; chosen: Measurement; 
     () => measurePair(forcedModel ? [chosenModel, forcedModel] : [chosenModel], planHeight),
     [chosenModel, forcedModel],
   );
-  const names = useMemo(() => tableNames(chosen.plan), [chosen]);
+  const names = useMemo(() => tableNames(joins), [joins]);
   if (!best) return null;
 
   // The order of the query is in the list even if the search left it out early.
@@ -72,7 +75,7 @@ function Orders({ joins, chosen, others }: { joins: Joins; chosen: Measurement; 
         cost: time(cost),
         clock: time(Math.abs(clock)),
       })
-    : t("why.head.chosen", { n: considered });
+    : t(joins.exhaustive ? "why.head.chosen" : "why.head.compared", { n: considered });
   const shown = joins.orders.filter((order, index) => all || index < first || order.written || order.order === comparing);
   const longest = Math.max(
     ...joins.orders.slice(0, first).map((order) => order.milliseconds),
@@ -114,10 +117,15 @@ function Orders({ joins, chosen, others }: { joins: Joins; chosen: Measurement; 
         </div>
         <div className="min-w-0">
           <section aria-label={t("why.list")} className="border-t-2 border-ink pt-3">
-            <h2>{capital(t(considered <= shown.length ? "why.all" : "why.of", { count: word(considered, texts), n: considered }), texts)}</h2>
+            <h2>
+              {joins.exhaustive
+                ? capital(t(considered <= shown.length ? "why.all" : "why.of", { count: word(considered, texts), n: considered }), texts)
+                : t("why.compared")}
+            </h2>
             <p className="mt-1 text-sm leading-5 text-second text-pretty">
               {t(`why.algorithm.${joins.algorithm.replaceAll(" ", "") as "dynamicprogramming"}`)} {t("why.cost")}
               {others > 0 && ` ${t("why.others", { n: others })}`}
+              {!repeatable && ` ${t("why.notAgain")}`}
             </p>
             <table className="mt-1.5 w-full table-fixed">
               <thead>
@@ -146,7 +154,7 @@ function Orders({ joins, chosen, others }: { joins: Joins; chosen: Measurement; 
                     comparing={order.order === comparing}
                     own={order.chosen ? chosen.milliseconds : null}
                     longest={longest}
-                    canRun={engine.phase === "ready"}
+                    canRun={engine.phase === "ready" && repeatable}
                     onForce={() => void studio.force(order.order)}
                   />
                 ))}

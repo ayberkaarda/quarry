@@ -4,6 +4,7 @@ import { useTexts } from "../i18n/context.tsx";
 import { kindOf, translateMessage, type Message } from "../i18n/messages.ts";
 import type { Place } from "../plan/types.ts";
 import { useStudio, useStudioState } from "../state/context.tsx";
+import { placeNow, type Done } from "../state/studio.ts";
 import { Facts, Section } from "../ui/parts.tsx";
 import { examples } from "./examples.ts";
 import { Split } from "./Studio.tsx";
@@ -40,9 +41,28 @@ export function ErrorPlace({ text, where, large = false }: { text: string; where
   );
 }
 
+/** What the statements before the one that failed or was cancelled have done. */
+export function DoneBefore({ done }: { done: Done }) {
+  const texts = useTexts();
+  if (done.statements === 0) return null;
+  return (
+    <div className="mt-2 text-pretty">
+      <p>{texts.t("done.before", { n: done.statements })}</p>
+      <ul className="mt-1 text-sm">
+        {done.messages.map((message, index) => (
+          <li key={index}>
+            <Words message={translateMessage(message, texts)} />
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 /** What went wrong, where, and the way out. */
 export function Failure({ error, text }: { error: EngineError; text: string }) {
   const studio = useStudio();
+  const { text: now } = useStudioState();
   const texts = useTexts();
   const { t } = texts;
   const message = translateMessage(error.message, texts);
@@ -73,11 +93,11 @@ export function Failure({ error, text }: { error: EngineError; text: string }) {
                 {/[.?!]$/.test(hint.text) ? "" : "."}
               </p>
             )}
-            {replacement && where && (
+            {replacement && where && placeNow(text, now, where) && (
               <button
                 type="button"
                 className="button button-next mt-2.5"
-                onClick={() => void studio.replace(text, where.begin, where.end, replacement)}
+                onClick={() => void studio.replace(text, where, replacement)}
               >
                 {t("failure.use", { name: replacement })}
               </button>

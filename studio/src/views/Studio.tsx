@@ -6,17 +6,17 @@ import type { ViewportHandle } from "../plan/Viewport.tsx";
 import { isSimple } from "../plan/layout.ts";
 import { below, createModel, nameOfPart, type Block, type Model } from "../plan/model.ts";
 import { partName } from "../plan/PlanCanvas.tsx";
-import type { PlanDocument } from "../plan/types.ts";
+import type { Place, PlanDocument } from "../plan/types.ts";
 import { explain, groupsOf, headline, lead, subtitle, title, type Group } from "../plan/words.ts";
 import { useStudio, useStudioState } from "../state/context.tsx";
-import type { Finished, OpenFile, Run } from "../state/studio.ts";
+import { mostValues, placeNow, type Finished, type OpenFile, type Run } from "../state/studio.ts";
 import { ProgressMark } from "../ui/marks.tsx";
 import { Facts, Section } from "../ui/parts.tsx";
 import { useSize } from "../ui/useSize.ts";
 import { useWide } from "../ui/useMedia.ts";
-import { Failure, Loading, MemoryFailure, NotReady, Words } from "./Failure.tsx";
+import { DoneBefore, Failure, Loading, MemoryFailure, NotReady, Words } from "./Failure.tsx";
 import { isRoomy, LargePlan, RoomyPlan, useLevel } from "./PlanArea.tsx";
-import { FilePane, isStale, QueryPane } from "./QueryPane.tsx";
+import { FilePane, isStale, lasting, QueryPane } from "./QueryPane.tsx";
 import { ResultTable } from "./ResultTable.tsx";
 import { Spill, spilledBlock, writtenBytes } from "./Spill.tsx";
 import { Tables } from "./Tables.tsx";
@@ -34,7 +34,7 @@ export function StudioView() {
   const [right, setRight] = useState<HTMLElement | null>(null);
   const places = useMemo(() => ({ left, right }), [left, right]);
   const plan =
-    run.is === "finished" ? (run.finished.measurement?.plan ?? null) : run.is === "none" || run.is === "failed" ? null : run.plan;
+    run.is === "finished" ? run.finished.plan : run.is === "none" || run.is === "failed" ? null : run.plan;
   const short = useMemo(() => plan !== null && !isSimple(createModel(plan)), [plan]);
   if (file) return <FileView key={file.name} />;
   // The editor stays the same one in every state, or it would lose the focus with each run.
@@ -66,8 +66,8 @@ function Content() {
     case "cancelled":
       return <Unfinished run={run} />;
     case "finished":
-      return run.finished.measurement ? (
-        <Finish key={run.finished.text} finished={run.finished} plan={run.finished.measurement.plan} run={run} />
+      return run.finished.plan ? (
+        <Finish key={run.finished.text} finished={run.finished} plan={run.finished.plan} run={run} />
       ) : (
         <Split left={<Messages finished={run.finished} />} right={<Tables tables={tables} done />} />
       );
@@ -89,10 +89,14 @@ export function Split({ left, right }: { left: ReactNode; right: ReactNode }) {
 function Quiet() {
   const { run, info } = useStudioState();
   const { t } = useTexts();
-  const text = run.is === "failed" ? "result.notStarted" : info ? "result.none" : "result.nothing";
+  const failed = run.is === "failed" ? run : null;
+  // These are found before the query begins. All other errors end it on the way.
+  const notStarted = failed && lasting.has(failed.error.code);
+  const text = failed ? (notStarted ? "result.notStarted" : "result.stopped") : info ? "result.none" : "result.nothing";
   return (
     <Section title={t("result.title")}>
       <p>{t(text)}</p>
+      {failed && <DoneBefore done={failed.done} />}
     </Section>
   );
 }
@@ -190,7 +194,7 @@ export function Plan({ model, selected, onSelect, zoom, viewport, stale = false,
           <>
             {children}
             <div className="min-h-0 flex-1">
-              <RoomyPlan model={model} selected={selected?.id ?? null} onSelect={onSelect} clear={children ? 0 : 428}>
+              <RoomyPlan model={model} selected={selected?.id ?? null} onSelect={onSelect} clear={children ? 0 : 464}>
                 {stale && <div className="absolute top-5 left-6">{old}</div>}
                 {!children && (
                   <div className="absolute top-6 right-6" style={{ width: Math.min(478, size.width * 0.48) }}>
@@ -245,7 +249,8 @@ function Selected({ block, model, aside = "" }: { block: Block; model: Model; as
   const actual = block.core.actual;
   const read = actual?.file;
   const memory = actual?.memory;
-  const hasOrders = model.document.decisions.joins.some((joins) => joins.orders.length > 1);
+  // The orders are compared by their times, and a query that has not run has none.
+  const hasOrders = model.ran && model.document.decisions.joins.some((joins) => joins.orders.length > 1);
   const spilled = memory ? memory.spilledPartitions : 0;
   const facts: [string, string][] = [
     [t("detail.rowsIn"), block.read === null ? "" : count(block.read)],
@@ -306,14 +311,14 @@ function Selected({ block, model, aside = "" }: { block: Block; model: Model; as
 }
 
 /** The steps of a large plan by their name, the slowest ones first. */
-function TimeByStep({ model, selected, onSelect }: { model: Model; selected: Block; onSelect: (block: Block) => void }) {
+export function TimeByStep({ model, selected, onSelect }: { model: Model; selected: Block; onSelect: (block: Block) => void }) {
   const texts = useTexts();
   const { t, milliseconds } = texts;
   const groups = groupsOf(model, texts);
   const shown = groups.slice(0, 5);
   const rest = groups.slice(5);
   const name = title(selected, texts);
-  const most = shown[0]?.milliseconds ?? 1;
+  const most = Math.max(shown[0]?.milliseconds ?? 0, 1e-9);
   const parts = model.blocks.find((block) => block.kind === "union")?.sides.length ?? 0;
   const group = groups.find((one) => one.name === name);
   return (
@@ -400,16 +405,16 @@ function Parts({ model, onGo }: { model: Model; onGo: (part: Block) => void }) {
 function Result({ finished, model }: { finished: Finished; model: Model }) {
   const texts = useTexts();
   const { t } = texts;
-  const { result, rows, messages } = finished;
+  const { result, rows, messages, explained } = finished;
   if (!result || !rows) return <Messages finished={finished} />;
   const { root } = model;
   // A list of the best ones says how many there were to choose from.
-  const all = root.kind === "top" ? root.read : null;
+  const all = root.kind === "top" && !explained ? root.read : null;
   const grouped = root.spine?.kind === "aggregate" || root.spine?.kind === "distinct";
   const aside =
     all !== null && all > result.rowCount
       ? t(grouped ? "result.groups" : "result.of", { n: result.rowCount, all })
-      : t("result.rows", { n: result.rowCount });
+      : t(explained ? "result.lines" : "result.rows", { n: result.rowCount });
   return (
     <section aria-label={t("result.title")} className="flex flex-col border-t-2 wide:min-h-0 wide:flex-[1_0_190px] border-ink pt-2">
       <div className="flex items-baseline justify-between gap-3">
@@ -426,7 +431,7 @@ function Result({ finished, model }: { finished: Finished; model: Model }) {
           <b className="font-semibold">{t("result.empty")}</b> {t("result.emptyWhy")}
         </p>
       ) : (
-        <ResultTable key={result.id} result={result} rows={rows} />
+        <ResultTable key={result.id} result={result} rows={rows} code={explained} />
       )}
     </section>
   );
@@ -435,25 +440,30 @@ function Result({ finished, model }: { finished: Finished; model: Model }) {
 /** A condition that no row fulfils, and the value that was probably meant. */
 function NoRows({ run }: { run: Extract<Run, { is: "finished" }> }) {
   const studio = useStudio();
-  const { t, count, list } = useTexts();
+  const { t, list } = useTexts();
+  const { text: now } = useStudioState();
   const { nothing, finished } = run;
   if (!nothing) return null;
-  const { table, column, value, where, values, closest, tableRows } = nothing;
+  const { table, column, value, where, values, complete, closest, tableRows } = nothing;
   const quoted = (text: string) => `'${text}'`;
   return (
     <div className="flex-none px-12 pt-6 pb-2 max-wide:px-4">
       <h1 className="break-words">{t("nothing.title", { table, column, value: quoted(value) })}</h1>
       <p className="mt-2.5 max-w-[740px] text-base leading-[23px] text-pretty">
         {where ? t("nothing.line", { line: where.line, n: tableRows, table }) : t("nothing.table", { n: tableRows, table })}{" "}
-        {values.length <= 12
+        {values.length === 0
+          ? null
+          : values.length <= 12
           ? t("nothing.values", { values: list(values.map(quoted)) })
-          : t("nothing.many", { n: count(values.length) })}
+          : complete
+            ? t("nothing.many", { n: values.length })
+            : t("nothing.more", { n: mostValues })}
       </p>
-      {closest && where && (
+      {closest && where && placeNow(finished.text, now, where) && (
         <button
           type="button"
           className="button button-next mt-3.5"
-          onClick={() => void studio.replace(finished.text, where.begin, where.end, replaced(finished.text, where, closest))}
+          onClick={() => void studio.replace(finished.text, where, replaced(finished.text, where, closest))}
         >
           {t("nothing.use", { value: quoted(closest), line: where.line })}
         </button>
@@ -463,7 +473,7 @@ function NoRows({ run }: { run: Extract<Run, { is: "finished" }> }) {
 }
 
 /** The condition with another text in its quotes. */
-function replaced(text: string, { begin, end }: { begin: number; end: number }, by: string): string {
+function replaced(text: string, { begin, end }: Place, by: string): string {
   return text.slice(begin, end).replace(/'(?:[^']|'')*'/, () => `'${by.replaceAll("'", "''")}'`);
 }
 
@@ -475,12 +485,14 @@ function Unfinished({ run }: { run: Extract<Run, { is: "running" | "cancelled" }
   const zoom = useLevel();
   const [chosen, choose] = useState<Block | null>(null);
   const running = run.is === "running";
+  const kept = running || run.done.statements === 0 ? "cancelled.text" : "cancelled.textDone";
   const head = (
     <div className="flex-none px-8 pt-6 pb-2 max-wide:px-4">
       <h1>{running ? t("running.title") : t("cancelled.title", { time: time(run.milliseconds) })}</h1>
       <p className="mt-2.5 max-w-[820px] text-base leading-[23px] text-pretty">
-        {t(running ? "running.text" : "cancelled.text")}
+        {t(running ? "running.text" : plan ? kept : `${kept}NoPlan`)}
       </p>
+      {!running && <DoneBefore done={run.done} />}
       {model && (
         <p className="mt-3 flex items-center gap-2 text-sm">
           <ProgressMark is={running ? "running" : "stopped"} />
@@ -511,7 +523,7 @@ function Unfinished({ run }: { run: Extract<Run, { is: "running" | "cancelled" }
                 facts={[
                   [t("cancelled.after"), time(run.outcome.milliseconds)],
                   [t("cancelled.memory"), t("cancelled.all")],
-                  [t("cancelled.tables"), t("cancelled.same")],
+                  [t("cancelled.tables"), t(run.done.tablesChanged ? "cancelled.changed" : "cancelled.same")],
                 ]}
               />
             </Section>

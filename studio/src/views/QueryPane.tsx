@@ -11,7 +11,7 @@ import { SqlText } from "../ui/SqlText.tsx";
 export const budgets = [16 * 1024, 64 * 1024, 256 * 1024, 1024 * 1024, 16 * 1024 * 1024];
 
 /** Errors that stay the same as long as the text is the same. */
-const lasting: ReadonlySet<EngineError["code"]> = new Set(["syntax", "unsupported", "binding"]);
+export const lasting: ReadonlySet<EngineError["code"]> = new Set(["syntax", "unsupported", "binding"]);
 
 /** The text of the query that the plan and the result belong to. */
 function textOf(run: Run): string | null {
@@ -131,8 +131,10 @@ function Status({ state: { run, engine, tables, info } }: { state: StudioState }
     text = line ? t("status.error", { line }) : t("status.failed");
   } else if (run.is === "cancelled") text = t("status.stopped", { time: time(run.milliseconds) });
   else {
-    const { measurement, milliseconds } = run.finished;
-    text = measurement
+    const { measurement, plan, milliseconds } = run.finished;
+    if (plan && !measurement) text = t("status.explained");
+    else
+      text = measurement
       ? t("status.ran", {
           time: measurement.milliseconds < 100 ? time(measurement.milliseconds) : `${count(measurement.milliseconds)}\u00a0ms`,
           n: measurement.runs,
@@ -210,7 +212,7 @@ export function FilePane({ file, children }: { file: OpenFile; children: ReactNo
       <div className="mb-2 flex min-h-[30px] items-center justify-between gap-3">
         <h2 className="text-[22px] leading-[25px]">{t("query.title")}</h2>
         <span className="truncate text-sm text-second">
-          {t("file.native", { n: measured?.threads ?? 1, name: file.name })}
+          {measured ? t("file.native", { n: measured.threads, name: file.name }) : t("file.planned", { name: file.name })}
         </span>
       </div>
       <SqlText text={file.document.query} label={t("query.title")} />
