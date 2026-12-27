@@ -96,7 +96,7 @@ def playwright(config: str, test: str, pattern: str) -> list[tuple[str, ...]]:
             env=environment,
         )
     )
-    found = re.findall(pattern, done.stdout)
+    found = [match.groups() for match in re.finditer(pattern, done.stdout)]
     if done.returncode != 0 or len(found) != RUNS:
         sys.exit(f"{test}: {done.stdout}\n{done.stderr}")
     return found
@@ -128,7 +128,7 @@ def main() -> None:
         "60 frames",
         r"([\d.]+) frames per second, median ([\d.]+) ms, 95% ([\d.]+) ms, longest ([\d.]+) ms, (\d+) late",
     )
-    result = [float(milliseconds) for (milliseconds,) in first]
+    result = [float(run[0]) for run in first]
     rate = [float(frame[0]) for frame in frames]
 
     def judge(reached: bool) -> str:
