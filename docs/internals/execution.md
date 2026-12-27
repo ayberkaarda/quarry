@@ -39,8 +39,10 @@ one, and only then places are kept.
 ## Errors
 
 The error of the smallest morsel is the one that the query gives. It stops all later morsels, while earlier ones go
-on, because they may have an error too, which then counts. What is behind the last row of a full `LIMIT` does not
-count, and neither does a cancel after it.
+on, because they may have an error too, which then counts. Once a `LIMIT` is full, no later error counts, and neither
+does a cancel. But conditions and joins below it look at a whole chunk before it gets the first row. If one of the rows in
+that chunk has an error, the query fails, although the result may not have needed this row. So the size of a chunk
+decides here. It is a constant, and only an option for tests changes it.
 
 Below most aggregates rows have no order, so which error comes first there is a matter of luck. The same is true for the
 keys of the right side of a join that only asks whether there is a partner. If a step without an order ends with an
