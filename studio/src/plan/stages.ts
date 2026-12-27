@@ -1,8 +1,8 @@
 import type { Key, Texts } from "../i18n/index.ts";
-import { conjuncts, createModel, inputsOf, isJoin, readScan, type Block, type Model } from "./model.ts";
+import { conjuncts, createModel, inputsOf, isJoin, joinParts, readLimit, readScan, type Block, type Model } from "./model.ts";
 import type { Line, Place, PlanDocument, Rule, RuleName, SyntaxNode } from "./types.ts";
-import { renameTables, tableNames } from "./names.ts";
-import { title } from "./words.ts";
+import { groupOf, renameTables, tableNames } from "./names.ts";
+import { limitTitle, title } from "./words.ts";
 
 /**
  * The way of a query from its text to the plan that runs, line by line: everything stands in the line of the query that
@@ -191,7 +191,7 @@ interface Shown {
 }
 
 /** The boxes of a logical plan. */
-function chipsOf(lines: readonly Line[], shown: Shown, texts: Texts): Chip[] {
+function chipsOf(document: PlanDocument, lines: readonly Line[], shown: Shown, texts: Texts): Chip[] {
   const { t } = texts;
   const chips: Chip[] = [];
   const ranks = shown.order ? joinRanks(lines) : new Map<number, number>();
@@ -211,10 +211,10 @@ function chipsOf(lines: readonly Line[], shown: Shown, texts: Texts): Chip[] {
     const [place] = line.places;
     const at = place?.begin ?? `l${line.depth}`;
     if (line.operation === "scan") {
-      const { table } = readScan(line.text);
+      const { table, columns } = readScan(line.text, document);
       if (filtered.has(index) && shown.conditions) return;
       const all = shown.columns?.get(`scan${at}`);
-      const read = readScan(line.text).columns.length;
+      const read = columns.length;
       add(
         `scan${at}`,
         row,
@@ -242,10 +242,13 @@ function chipsOf(lines: readonly Line[], shown: Shown, texts: Texts): Chip[] {
     } else if (line.operation === "aggregate") add(`group${at}`, row, t("step.aggregate"));
     else if (line.operation === "distinct") add(`distinct${at}`, row, t("step.distinct"));
     else if (line.operation === "sort") {
-      const top = /, top (\d+)$/.exec(line.text)?.[1];
-      add(`sort${at}`, row, top ? t("step.top", { count: Number(top) }) : t("step.sort"));
+      // A column can have a name that ends like this, so the step that runs decides if it is there.
+      const step = document.steps.find((one) => one.operation === "sort" && one.text === line.text);
+      const top = step ? step.limit?.rows : /, top (\d+)$/.exec(line.text)?.[1];
+      add(`sort${at}`, row, top == null ? t("step.sort") : t("step.top", { count: Number(top) }));
     } else if (line.operation === "limit") {
-      add(`limit${at}`, row, t("step.limit", { count: Number(/\d+/.exec(line.text)?.[0] ?? 0) }));
+      const limit = readLimit(line.text);
+      add(`limit${at}`, row, limit ? limitTitle(limit, false, texts) : line.text);
     } else if (line.operation === "union all") add(`union${row}`, row, t("step.union"));
   });
   return chips;
@@ -257,7 +260,7 @@ function ordinal(rank: number, { t, language }: Texts): string {
   return t(`ordinal.${key}`, { rank });
 }
 
-/** Which join is at its end first. The right input of a join comes before the left one. */
+/** Which join is at its end first. The right input of a join comes before the left one, the parts of a union in their order. */
 function joinRanks(lines: readonly Line[]): Map<number, number> {
   const ranks = new Map<number, number>();
   const visit = (index: number): void => {
@@ -268,8 +271,9 @@ function joinRanks(lines: readonly Line[]): Map<number, number> {
       if (other <= depth) break;
       if (other === depth + 1) inputs.push(at);
     }
-    for (const input of inputs.reverse()) visit(input);
-    if (isJoin(lines[index]?.operation ?? "")) ranks.set(index, ranks.size + 1);
+    const joins = isJoin(lines[index]?.operation ?? "");
+    for (const input of joins ? inputs.reverse() : inputs) visit(input);
+    if (joins) ranks.set(index, ranks.size + 1);
   };
   visit(0);
   return ranks;
@@ -297,8 +301,12 @@ function together(chips: Chip[], { t }: Texts): Chip[] {
 
 export function logicalPlan(document: PlanDocument, texts: Texts): Chip[] {
   const shown = { conditions: true, columns: null, order: false };
-  return together(chipsOf(document.decisions.written, shown, texts), texts);
+  return together(chipsOf(document, document.decisions.written, shown, texts), texts);
 }
+
+/** The inputs in the order in which they are read: first the right one of a join, and the parts of a union one after the other. */
+const inTurn = (block: Block): Block[] =>
+  block.left && block.right ? [block.right, block.left] : [...inputsOf(block)].sort((a, b) => a.id - b.id);
 
 /** The plan that runs, with the order in which its steps are at their end. */
 export function physicalPlan(document: PlanDocument, texts: Texts): { chips: Chip[]; arrows: Arrow[]; model: Model } {
@@ -306,8 +314,7 @@ export function physicalPlan(document: PlanDocument, texts: Texts): { chips: Chi
   const chips: Chip[] = [];
   const arrows: Arrow[] = [];
   const visit = (block: Block): void => {
-    // The second input of a join has the higher number, and is read first.
-    for (const input of [...inputsOf(block)].sort((a, b) => b.id - a.id)) visit(input);
+    for (const input of inTurn(block)) visit(input);
     if (block.kind === "row") return;
     const own = block.kind === "scan" ? block.core.places : block.steps.flatMap((step) => step.operation === "project" ? [] : step.places);
     const lines = own.map((place) => place.line).filter((line) => line > 0);
@@ -319,7 +326,7 @@ export function physicalPlan(document: PlanDocument, texts: Texts): { chips: Chi
       id,
       row: Math.max(0, (spans ? from : last) - 1),
       span: spans ? last - from + 1 : 1,
-      text: block.kind === "join" ? t("stage.hashJoin") : block.kind === "aggregate" ? t("stage.hashAggregate") : title(block, texts),
+      text: block.kind === "join" ? t(joinParts(block).key ? "stage.hashJoin" : "stage.join") : block.kind === "aggregate" ? t("stage.hashAggregate") : title(block, texts),
       code: false,
       changed: false,
       order: chips.length + 1,
@@ -341,14 +348,14 @@ export interface RuleView {
 }
 
 /** What a rule did, as two plans and a sentence. */
-export function ruleView(rule: Rule, texts: Texts): RuleView {
+export function ruleView(rule: Rule, document: PlanDocument, texts: Texts): RuleView {
   const lines = { before: rule.before ?? [], after: rule.after ?? [] };
   const prune = rule.name === "prune-columns";
   const columns = prune
     ? new Map(
         lines.before
           .filter((line) => line.operation === "scan")
-          .map((line) => [`scan${line.places[0]?.begin ?? ""}`, readScan(line.text).columns.length]),
+          .map((line) => [`scan${line.places[0]?.begin ?? ""}`, readScan(line.text, document).columns.length]),
       )
     : null;
   const shown: Shown = {
@@ -356,8 +363,8 @@ export function ruleView(rule: Rule, texts: Texts): RuleView {
     columns,
     order: rule.name === "join-order",
   };
-  const before = chipsOf(lines.before, shown, texts);
-  const after = chipsOf(lines.after, shown, texts);
+  const before = chipsOf(document, lines.before, shown, texts);
+  const after = chipsOf(document, lines.after, shown, texts);
   const arrows: Arrow[] = [];
   if (rule.name === "top-rows") {
     // Sorting and stopping become one step.
@@ -460,7 +467,8 @@ export function summaryOf(rule: Rule, document: PlanDocument, texts: Texts): str
     case "join-order": {
       const [, from, to] = /^(.+) became (.+)$/.exec(rule.changes[0]?.text ?? "") ?? [];
       if (!from || !to) return null;
-      const names = tableNames(document);
+      const group = groupOf(document, to);
+      const names = group ? tableNames(group) : new Map<string, string>();
       return t("rule.did.order", { from: renameTables(from, names), to: renameTables(to, names) });
     }
     case "top-rows": {
