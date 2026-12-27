@@ -328,8 +328,8 @@ AtomicFile::~AtomicFile() {
         return;
     // Not every file system knows this way.
     FILE_DISPOSITION_INFO old_request{TRUE};
-    static_cast<void>(
-        SetFileInformationByHandle(state_->file.get(), FileDispositionInfo, &old_request, sizeof(old_request)));
+    static_cast<void>(SetFileInformationByHandle(state_->file.get(), FileDispositionInfo, &old_request,
+                                                 sizeof(old_request)));
 #else
     static_cast<void>(::unlink(state_->place.c_str()));
 #endif
