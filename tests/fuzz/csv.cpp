@@ -37,8 +37,26 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     if (!shape)
         return 0;
     const auto load = storage::load_csv(text, *shape, "t");
-    if (!load)
+    // Cut into parts it has to give the same.
+    static Workers workers(3);
+    const auto parts = storage::load_csv(text, *shape, "t",
+                                         {.work = {&workers, {}}, .part_bytes = 1 + (data[0] >> 3U) % 16U});
+    require(parts.has_value() == load.has_value(), "parts change whether there is an error");
+    if (!load) {
+        require(parts.error() == load.error(), "parts change the error");
         return 0;
+    }
+    require(parts->lines == load->lines && parts->blank == load->blank &&
+                parts->table->rows == load->table->rows && parts->bad.size() == load->bad.size(),
+            "parts change the number of lines");
+    for (std::size_t index = 0; index < load->bad.size(); ++index)
+        require(parts->bad[index].to_string() == load->bad[index].to_string(), "parts change a bad row");
+    for (std::size_t index = 0; index < shape->columns.size(); ++index) {
+        for (std::size_t row = 0; row < load->table->rows; ++row) {
+            require(load->table->data[index]->same(row, Column::slice(parts->table->data[index], row, 1), 0),
+                    "parts change a value");
+        }
+    }
 
     storage::CsvReader reader(text, shape->delimiter);
     storage::CsvRecord record;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/common/cancel.hpp"
 #include "engine/opt/join_graph.hpp"
 
 #include <chrono>
@@ -35,7 +36,8 @@ struct OrderChoice {
 };
 
 /// `listed` is how many of the best orders are wanted.
-[[nodiscard]] OrderChoice choose_order(const JoinGraph& graph, std::size_t listed = 0);
+[[nodiscard]] Result<OrderChoice> choose_order(const JoinGraph& graph, std::size_t listed = 0,
+                                               const CancelToken& cancel = {});
 
 /// An order as `JoinGraph::to_text` writes it. The signs between the names can be left out.
 class WrittenOrder {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/common/error.hpp"
+#include "engine/common/workers.hpp"
 
 #include <cstdint>
 #include <memory>
@@ -11,7 +12,7 @@
 namespace quarry::storage {
 
 /// The whole content of a file.
-[[nodiscard]] Result<std::string> read_file(const std::string& path);
+[[nodiscard]] Result<std::string> read_file(const std::string& path, const WorkOptions& work = {});
 
 /// Whether something with this name exists.
 [[nodiscard]] bool file_exists(const std::string& path);
@@ -67,7 +68,9 @@ class AtomicFile : public ByteSink {
     ~AtomicFile() override;
 
     [[nodiscard]] Result<void> write(std::string_view bytes) override;
-    [[nodiscard]] Result<void> commit();
+    /// Can still be cancelled while the system stores the last bytes. Then the old file stays. Once the
+    /// file has its name, it is there for good, and this succeeds.
+    [[nodiscard]] Result<void> commit(const CancelToken& cancel = {});
 
   private:
     struct State;

@@ -21,7 +21,7 @@ Table table_of(std::shared_ptr<const Column> column) {
     table.columns = {{"x", column->type()}};
     table.rows = column->size();
     table.data = {std::move(column)};
-    collect_statistics(table);
+    REQUIRE(collect_statistics(table));
     return table;
 }
 

@@ -15,7 +15,7 @@
   "properties": {
     "version": {
       "description": "Changes if an older reader could not use the document any more.",
-      "const": 1
+      "const": 2
     },
     "query": {
       "description": "The text of the query.",
@@ -200,6 +200,39 @@
         }
       }
     },
+    "Memory": {
+      "description": "What a step has kept.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "peakBytes",
+        "spilledBytes",
+        "partitions",
+        "spilledPartitions"
+      ],
+      "properties": {
+        "peakBytes": {
+          "description": "The most memory at one time.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "spilledBytes": {
+          "description": "What went to files, because the memory had a limit.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "partitions": {
+          "description": "The parts of a join or an aggregate, or the sorted runs of a sort.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "spilledPartitions": {
+          "description": "How many of them went to files.",
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
     "Actual": {
       "description": "What a step did.",
       "type": "object",
@@ -209,6 +242,8 @@
         "inputRows",
         "chunks",
         "milliseconds",
+        "workers",
+        "memory",
         "file"
       ],
       "properties": {
@@ -231,9 +266,25 @@
           "minimum": 0
         },
         "milliseconds": {
-          "description": "The time of the step alone.",
+          "description": "The time of the step alone. The times of all workers are added, so it can be more than the time of the query.",
           "type": "number",
           "minimum": 0
+        },
+        "workers": {
+          "description": "The most workers that took part in the step at the same time.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "memory": {
+          "description": "Only for joins, aggregates and sorts.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Memory"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "file": {
           "description": "Only for a scan of a table in a file.",
@@ -661,18 +712,134 @@
         }
       }
     },
+    "Slice": {
+      "description": "Morsels that a worker did one after the other.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "worker",
+        "firstMorsel",
+        "morsels",
+        "begin",
+        "end"
+      ],
+      "properties": {
+        "worker": {
+          "description": "The number of the worker in the pipeline.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "firstMorsel": {
+          "description": "Counted from 0 in the pipeline.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "morsels": {
+          "description": "Other workers may have done some in between.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "begin": {
+          "description": "In milliseconds since the query began.",
+          "type": "number",
+          "minimum": 0
+        },
+        "end": {
+          "description": "In milliseconds since the query began.",
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "Pipeline": {
+      "description": "Steps that ran at the same time. Every worker pushed its morsels through all of them.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "steps",
+        "morsels",
+        "workers",
+        "begin",
+        "end",
+        "slices"
+      ],
+      "properties": {
+        "steps": {
+          "description": "The numbers of the steps, in the order in which the rows went through them.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "morsels": {
+          "description": "The parts into which its input was cut.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "workers": {
+          "description": "Threads that took them.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "begin": {
+          "description": "In milliseconds since the query began.",
+          "type": "number",
+          "minimum": 0
+        },
+        "end": {
+          "description": "In milliseconds since the query began.",
+          "type": "number",
+          "minimum": 0
+        },
+        "slices": {
+          "description": "When each worker was busy. Neighbours are put together if there are many.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Slice"
+          }
+        }
+      }
+    },
     "Measured": {
       "description": "Measurements of the whole query.",
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "milliseconds"
+        "milliseconds",
+        "threads",
+        "memoryLimit",
+        "pipelines"
       ],
       "properties": {
         "milliseconds": {
           "description": "The time from the first row to the last one.",
           "type": "number",
           "minimum": 0
+        },
+        "threads": {
+          "description": "The most threads that a statement may use.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "memoryLimit": {
+          "description": "The memory in bytes that joins, aggregates and sorts may use together. Nothing if there was no limit.",
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pipelines": {
+          "description": "In the order in which they were at an end, but not more than 256.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Pipeline"
+          }
         }
       }
     }

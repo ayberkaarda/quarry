@@ -3,6 +3,7 @@
 #include "engine/api/storage_report.hpp"
 #include "engine/sql/token.hpp"
 #include "engine/storage/table_file.hpp"
+#include "interrupt.hpp"
 
 #include <array>
 #include <cstdio>
@@ -107,16 +108,19 @@ int run_shell(Database& database, Format format, const std::vector<std::string>&
     };
     Connection connection(database);
     connection.set_join_orders(orders);
+    connection.set_cancel_token(interrupt_token());
     std::string text;
     std::string line;
     /// Returns whether the shell goes on.
     const auto run = [&] {
+        const Interruptible running;
         const auto done =
             connection.run(text, [&](QueryResult result) { write_out(render(result, format)); });
         const bool worked = report(done, text);
         text.clear();
-        // Also after an error, because the statements before it have worked.
-        return report(database.save(), {}) && worked;
+        // Also after an error or Ctrl+C, because the statements before it have worked.
+        running.go_on();
+        return report(database.save(interrupt_token()), {}) && worked;
     };
     const auto columns = [&](std::string_view name) -> Result<void> {
         const storage::TablePtr table = database.catalogue().find(name);
@@ -136,9 +140,11 @@ int run_shell(Database& database, Format format, const std::vector<std::string>&
         } else if (line == ".save" && database.path().empty()) {
             return report(fail(ErrorCode::file, "no file is open", "name one with .save FILE"), {});
         } else if (line == ".save") {
-            return report(database.save(), {});
+            const Interruptible running;
+            return report(database.save(interrupt_token()), {});
         } else if (line.starts_with(".save ")) {
-            return report(database.save_as(argument), {});
+            const Interruptible running;
+            return report(database.save_as(argument, interrupt_token()), {});
         } else if (line == ".check") {
             const auto done = check(database);
             if (done)

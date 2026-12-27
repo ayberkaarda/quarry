@@ -126,6 +126,8 @@ class Vector {
     /// Keeps the memory alive that texts of this vector point to.
     void keep(Owner owner) { owners_.push_back(std::move(owner)); }
     void keep_texts_of(const Vector& other);
+    /// Texts get memory of their own. Not for a vector that is a view.
+    void copy_texts();
     /// The same values under another type with the same physical type.
     [[nodiscard]] Vector as(Type type) const;
     /// The same values with nulls, one byte for each value. Not for a constant.
@@ -153,7 +155,23 @@ class TextArena {
     [[nodiscard]] std::string_view add(std::string_view text);
     /// Room for a text of this size, to be filled by the caller.
     [[nodiscard]] char* allocate(std::size_t size);
+    /// The bytes of the texts, without room that is not used.
     [[nodiscard]] std::size_t bytes() const { return bytes_; }
+
+    /// All memory that it has taken from the system.
+    [[nodiscard]] std::size_t memory() const { return memory_ + known_.size() * sizeof(Known); }
+    /// How much more it needs at most for texts with this many bytes together. After `prepare`
+    /// for them they need nothing else.
+    [[nodiscard]] std::size_t cost_of(std::size_t size) const;
+    void prepare(std::size_t size);
+
+    /// The texts lie in blocks one after the other.
+    struct Block {
+        std::unique_ptr<char[]> bytes; // NOLINT(modernize-avoid-c-arrays)
+        std::size_t used = 0;
+        std::size_t capacity = 0;
+    };
+    [[nodiscard]] const std::vector<Block>& blocks() const { return blocks_; }
 
   private:
     /// Shorter texts are not looked up. A copy needs little more than its string_view.
@@ -166,14 +184,20 @@ class TextArena {
     [[nodiscard]] std::string_view copy(std::string_view text);
     [[nodiscard]] std::string_view add_long(std::string_view text);
     void grow_known();
+    void add_block(std::size_t size);
+    [[nodiscard]] std::size_t next_block(std::size_t size) const;
+    [[nodiscard]] std::size_t room() const {
+        return blocks_.empty() ? 0 : blocks_.back().capacity - blocks_.back().used;
+    }
+    /// The slots that the table has with this many texts more.
+    [[nodiscard]] std::size_t known_slots(std::size_t more) const;
 
-    std::vector<std::unique_ptr<char[]>> blocks_; // NOLINT(modernize-avoid-c-arrays)
+    std::vector<Block> blocks_;
     std::string_view last_;
     std::vector<Known> known_; // a hash table of the long texts
     std::size_t known_count_ = 0;
-    std::size_t used_ = 0;
-    std::size_t capacity_ = 0;
     std::size_t bytes_ = 0;
+    std::size_t memory_ = 0; // of the blocks
 };
 
 /// Vectors of the same length and the rows that are alive.

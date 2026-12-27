@@ -4,6 +4,8 @@
 #include "engine/opt/optimiser.hpp"
 
 #include <chrono>
+#include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -11,15 +13,17 @@
 namespace quarry {
 
 /// Changes only with the form of the document. A new part that is optional does not count.
-inline constexpr int plan_json_version = 1;
+inline constexpr int plan_json_version = 2;
 
 struct PlanDocument {
     std::string_view query;
     const opt::Settings& settings;
     const opt::Optimised& optimised;
     /// What the steps have done and how long all of them took, if the query has run.
-    const std::vector<exec::StepTrace>* traces = nullptr;
+    const exec::QueryTrace* trace = nullptr;
     std::chrono::nanoseconds time{};
+    std::size_t threads = 1;
+    std::uint64_t memory_limit = 0;
 };
 
 /// The plan, every decision and the measurements, as schema/plan.schema.json says.

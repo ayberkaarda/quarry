@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/common/error.hpp"
+#include "engine/common/workers.hpp"
 #include "engine/storage/catalogue.hpp"
 
 #include <cstddef>
@@ -35,6 +36,12 @@ struct CsvShape {
     std::vector<bool> guessed;
 };
 
+struct CsvLoadOptions {
+    WorkOptions work{};
+    /// About how much text one worker takes at once. It never changes a result. For tests.
+    std::size_t part_bytes = std::size_t{1} << 20U;
+};
+
 struct BadRow {
     std::size_t line = 0; // where the record begins, from 1
     std::string column;   // empty if the record itself is wrong
@@ -59,6 +66,7 @@ struct CsvLoad {
 
 /// Reads everything. Bad rows are not an error here; the caller has to decide.
 /// A quote that is never closed is one, because it hides the rest of the text.
-[[nodiscard]] Result<CsvLoad> load_csv(std::string_view text, const CsvShape& shape, std::string name);
+[[nodiscard]] Result<CsvLoad> load_csv(std::string_view text, const CsvShape& shape, std::string name,
+                                       const CsvLoadOptions& options = {});
 
 } // namespace quarry::storage

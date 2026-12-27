@@ -8,6 +8,7 @@ from pathlib import Path
 import duckdb
 import pytest
 
+import random_memory
 from engine import QUERIES, TPCH_QUERIES, compare, run
 from random_joins import GOOD, check_many
 
@@ -26,6 +27,17 @@ def test_tpch(tpch, query, vector_size, stored):
     text = (QUERIES / f"{query}.sql").read_text(encoding="utf-8")
     result = run(text, vector_size, file=file) if stored else run(setup + text, vector_size)
     compare(result[-1], connection, text)
+
+
+@pytest.mark.parametrize("query", TPCH_QUERIES)
+def test_tpch_with_threads(tpch, query):
+    """The number of threads changes nothing, not even the order of the rows, and little memory neither."""
+    connection, _, file = tpch
+    text = (QUERIES / f"{query}.sql").read_text(encoding="utf-8")
+    one = run(text, file=file, threads=1)[-1]
+    compare(one, connection, text)
+    for threads, memory in ((2, None), (3, None), (8, None), (1, "200KB"), (8, "200KB"), (8, "1MB")):
+        assert run(text, file=file, threads=threads, memory=memory)[-1] == one, f"{threads} {memory}"
 
 
 @pytest.fixture(scope="session")
@@ -76,6 +88,9 @@ def test_small(sample, query):
     for vector_size in (7, 2048):
         compare(run(f"{setup}{query};", vector_size)[-1], connection, query)
         compare(run(f"{query};", vector_size, file=stored)[-1], connection, query)
+    for memory in (None, "100KB"):
+        many = run(f"{setup}{query};", threads=8, morsel_rows=100, memory=memory)
+        compare(many[-1], connection, query)
 
 
 def test_random_joins():
@@ -85,3 +100,11 @@ def test_random_joins():
     assert not wrong, "\n\n".join(wrong)
     # The generator should not drift into queries that say nothing.
     assert sum(kind == "same" for kind, _ in results) > 300
+
+
+def test_random_memory():
+    """`uv run random_memory.py SEED SECONDS` runs more of them."""
+    results = random_memory.check_many(1, range(48))
+    wrong = [f"{kind}\n{text}" for kind, text in results if kind not in random_memory.GOOD]
+    assert not wrong, "\n\n".join(wrong)
+    assert sum(kind == "same" for kind, _ in results) > 40

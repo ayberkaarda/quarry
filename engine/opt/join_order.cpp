@@ -32,8 +32,8 @@ Mask to_mask(const RelationSet& tables) {
 /// orders of two parts and one join. The rows of a set do not depend on the order.
 class Search {
   public:
-    explicit Search(const JoinGraph& graph)
-        : graph_(graph), count_(graph.relations().size()), sets_(std::size_t{1} << count_) {
+    Search(const JoinGraph& graph, const CancelToken& cancel)
+        : graph_(graph), cancel_(cancel), count_(graph.relations().size()), sets_(std::size_t{1} << count_) {
         for (const JoinGraph::Predicate& predicate : graph.predicates()) {
             conditions_.push_back({to_mask(predicate.tables), to_mask(predicate.left),
                                    to_mask(predicate.right), predicate.is_key, predicate.share,
@@ -46,31 +46,38 @@ class Search {
             dependent_ |= relation.joined_by != nullptr ? bit : 0;
             one_row_ |= relation.one_row ? bit : 0;
         }
+    }
+
+    Result<void> run() {
         for (Mask set = 1; set < sets_.size(); ++set) {
+            QUARRY_CHECK(check(set));
             Set& entry = sets_[set];
-            entry.whole = graph.is_whole(to_set(set));
+            entry.whole = graph_.is_whole(to_set(set));
             if (!entry.whole)
                 continue;
-            entry.rows = graph.rows(to_set(set));
-            entry.copy = graph.copy_cost(to_set(set));
+            entry.rows = graph_.rows(to_set(set));
+            entry.copy = graph_.copy_cost(to_set(set));
             for (std::size_t index = 0; index < count_; ++index)
                 entry.links |= (set >> index & 1U) != 0 ? links_[index] : 0;
         }
-        add_written(graph.written());
+        add_written(graph_.written());
         for (Mask set = 1; set < sets_.size(); ++set) {
+            QUARRY_CHECK(check(set));
             if (sets_[set].whole || std::has_single_bit(set))
                 find_best(set);
         }
+        return {};
     }
 
     [[nodiscard]] double cost() const { return sets_.back().cost; }
     [[nodiscard]] JoinTree tree() const { return tree_of(static_cast<Mask>(sets_.size() - 1)); }
 
     /// The cheapest orders and how many there are in all.
-    [[nodiscard]] std::pair<std::vector<JoinTree>, double> best(std::size_t most) const {
+    [[nodiscard]] Result<std::pair<std::vector<JoinTree>, double>> best(std::size_t most) const {
         std::vector<std::vector<Order>> orders(sets_.size());
         std::vector<double> counts(sets_.size());
         for (Mask set = 1; set < sets_.size(); ++set) {
+            QUARRY_CHECK(check(set));
             if (std::has_single_bit(set)) {
                 orders[set].push_back({});
                 counts[set] = 1;
@@ -82,7 +89,7 @@ class Search {
         trees.reserve(orders.back().size());
         for (std::size_t index = 0; index < orders.back().size(); ++index)
             trees.push_back(tree_of(orders, static_cast<Mask>(sets_.size() - 1), index));
-        return {std::move(trees), counts.back()};
+        return std::pair(std::move(trees), counts.back());
     }
 
   private:
@@ -113,6 +120,13 @@ class Search {
 
         friend bool operator>(const Order& a, const Order& b) { return a.cost > b.cost; }
     };
+
+    /// One set takes at most as long as a few thousand joins.
+    [[nodiscard]] Result<void> check(Mask set) const {
+        if (set % 32 == 0 && cancel_.should_stop())
+            return cancelled();
+        return {};
+    }
 
     // NOLINTNEXTLINE(misc-no-recursion)
     Mask add_written(const JoinTree& tree) {
@@ -246,6 +260,7 @@ class Search {
     }
 
     const JoinGraph& graph_;
+    const CancelToken& cancel_;
     std::size_t count_;
     std::vector<Set> sets_;
     std::vector<Condition> conditions_;
@@ -255,7 +270,7 @@ class Search {
 };
 
 /// Joins the two parts with the fewest rows in the result, again and again.
-JoinTree search_greedily(const JoinGraph& graph) {
+Result<JoinTree> search_greedily(const JoinGraph& graph, const CancelToken& cancel) {
     struct Part {
         RelationSet tables;
         JoinTree tree;
@@ -283,6 +298,8 @@ JoinTree search_greedily(const JoinGraph& graph) {
     for (std::size_t part = 0; part < parts.size(); ++part)
         add_row(part);
     for (std::size_t left = parts.size(); left > 1; --left) {
+        if (cancel.should_stop())
+            return cancelled();
         double best = infinite;
         std::pair<std::size_t, std::size_t> pair;
         for (const bool linked : {true, false}) {
@@ -444,22 +461,23 @@ std::string_view name_of(OrderAlgorithm algorithm) {
     return "forced";
 }
 
-OrderChoice choose_order(const JoinGraph& graph, std::size_t listed) {
+Result<OrderChoice> choose_order(const JoinGraph& graph, std::size_t listed, const CancelToken& cancel) {
     OrderChoice choice;
     const double written = graph.cost(graph.written());
     if (graph.relations().size() <= max_searched_relations) {
-        const Search search(graph);
+        Search search(graph, cancel);
+        QUARRY_CHECK(search.run());
         choice.tree = search.tree();
         choice.nanoseconds = search.cost();
         if (listed > 0) {
             const auto begin = std::chrono::steady_clock::now();
-            std::tie(choice.best, choice.considered) = search.best(listed);
+            QUARRY_ASSIGN(std::tie(choice.best, choice.considered), search.best(listed));
             choice.listing = std::chrono::steady_clock::now() - begin;
         }
         return choice;
     }
     choice.algorithm = OrderAlgorithm::greedy;
-    choice.tree = search_greedily(graph);
+    QUARRY_ASSIGN(choice.tree, search_greedily(graph, cancel));
     choice.nanoseconds = graph.cost(choice.tree);
     choice.considered = 2;
     if (written <= choice.nanoseconds) {

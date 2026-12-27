@@ -1,11 +1,11 @@
 // Made from schema/plan.schema.json by scripts/plan_types.py. Change the schema and not this file.
 
-export const PLAN_VERSION = 1;
+export const PLAN_VERSION = 2;
 
 /** The plan of a query, every decision of the optimiser, and what was measured if the query ran. */
 export interface PlanDocument {
   /** Changes if an older reader could not use the document any more. */
-  version: 1;
+  version: 2;
   /** The text of the query. */
   query: string;
   settings: Settings;
@@ -69,6 +69,18 @@ export interface FileRead {
   bytesRead: number;
 }
 
+/** What a step has kept. */
+export interface Memory {
+  /** The most memory at one time. */
+  peakBytes: number;
+  /** What went to files, because the memory had a limit. */
+  spilledBytes: number;
+  /** The parts of a join or an aggregate, or the sorted runs of a sort. */
+  partitions: number;
+  /** How many of them went to files. */
+  spilledPartitions: number;
+}
+
 /** What a step did. */
 export interface Actual {
   /** Rows of the result. */
@@ -77,8 +89,12 @@ export interface Actual {
   inputRows: number[];
   /** Chunks of the result. */
   chunks: number;
-  /** The time of the step alone. */
+  /** The time of the step alone. The times of all workers are added, so it can be more than the time of the query. */
   milliseconds: number;
+  /** The most workers that took part in the step at the same time. */
+  workers: number;
+  /** Only for joins, aggregates and sorts. */
+  memory: Memory | null;
   /** Only for a scan of a table in a file. */
   file: FileRead | null;
 }
@@ -208,8 +224,44 @@ export interface Settings {
   joinOrders: string[];
 }
 
+/** Morsels that a worker did one after the other. */
+export interface Slice {
+  /** The number of the worker in the pipeline. */
+  worker: number;
+  /** Counted from 0 in the pipeline. */
+  firstMorsel: number;
+  /** Other workers may have done some in between. */
+  morsels: number;
+  /** In milliseconds since the query began. */
+  begin: number;
+  /** In milliseconds since the query began. */
+  end: number;
+}
+
+/** Steps that ran at the same time. Every worker pushed its morsels through all of them. */
+export interface Pipeline {
+  /** The numbers of the steps, in the order in which the rows went through them. */
+  steps: number[];
+  /** The parts into which its input was cut. */
+  morsels: number;
+  /** Threads that took them. */
+  workers: number;
+  /** In milliseconds since the query began. */
+  begin: number;
+  /** In milliseconds since the query began. */
+  end: number;
+  /** When each worker was busy. Neighbours are put together if there are many. */
+  slices: Slice[];
+}
+
 /** Measurements of the whole query. */
 export interface Measured {
   /** The time from the first row to the last one. */
   milliseconds: number;
+  /** The most threads that a statement may use. */
+  threads: number;
+  /** The memory in bytes that joins, aggregates and sorts may use together. Nothing if there was no limit. */
+  memoryLimit: number | null;
+  /** In the order in which they were at an end, but not more than 256. */
+  pipelines: Pipeline[];
 }

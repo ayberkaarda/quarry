@@ -237,10 +237,10 @@ StatisticsCollector::StatisticsCollector(const std::vector<Type>& types) {
 
 StatisticsCollector::~StatisticsCollector() = default;
 
-void StatisticsCollector::add(const DataChunk& chunk) {
+StatisticsCollector::Places StatisticsCollector::choose(const SelectionVector& selection) {
     // Every row has the same chance to be in the sample at the end (algorithm R).
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> places;
-    chunk.selection.for_each([&](std::size_t row) {
+    Places places;
+    selection.for_each([&](std::size_t row) {
         std::uint64_t place = rows_++;
         if (place >= statistics_sample) {
             random_ += 0x9e37'79b9'7f4a'7c15U;
@@ -249,8 +249,29 @@ void StatisticsCollector::add(const DataChunk& chunk) {
         if (place < statistics_sample)
             places.emplace_back(static_cast<std::uint32_t>(place), static_cast<std::uint32_t>(row));
     });
+    return places;
+}
+
+void StatisticsCollector::add(const DataChunk& chunk) {
+    const Places places = choose(chunk.selection);
     for (std::size_t index = 0; index < columns_.size(); ++index)
         columns_[index]->add(chunk.columns[index], chunk.selection, places);
+}
+
+Result<void> StatisticsCollector::add(std::size_t count, const std::function<DataChunk(std::size_t)>& chunk,
+                                      const WorkOptions& work) {
+    std::vector<Places> places;
+    places.reserve(count);
+    for (std::size_t number = 0; number < count; ++number)
+        places.push_back(choose(chunk(number).selection));
+    return run_tasks(work.workers, columns_.size(), [&](std::size_t index) -> Result<void> {
+        for (std::size_t number = 0; number < count; ++number) {
+            QUARRY_CHECK(work.check());
+            const DataChunk rows = chunk(number);
+            columns_[index]->add(rows.columns[index], rows.selection, places[number]);
+        }
+        return {};
+    });
 }
 
 StatisticsPtr StatisticsCollector::finish() const {

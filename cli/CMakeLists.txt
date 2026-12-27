@@ -1,6 +1,6 @@
 find_package(CLI11 CONFIG REQUIRED)
 
-add_executable(quarry main.cpp output.cpp shell.cpp)
+add_executable(quarry interrupt.cpp main.cpp output.cpp shell.cpp)
 target_link_libraries(quarry PRIVATE quarry_engine CLI11::CLI11)
 
 add_test(NAME cli_version COMMAND quarry --version)
@@ -33,6 +33,19 @@ set_tests_properties(cli_open_quote PROPERTIES PASS_REGULAR_EXPRESSION
 add_test(NAME cli_open_quote_code COMMAND quarry load ${PROJECT_SOURCE_DIR}/tests/cli/open.csv --skip-bad)
 set_tests_properties(cli_open_quote_code PROPERTIES WILL_FAIL ON)
 
+# Threads and memory.
+set(numbers "create table t as select 1 as x union all select 2 union all select 3$<SEMICOLON>")
+add_test(NAME cli_threads COMMAND quarry --format csv --threads 3 --morsel-rows 1 --memory 100KB
+                                  -c "${numbers} select x, count(*) as n from t group by x order by x")
+set_tests_properties(cli_threads PROPERTIES PASS_REGULAR_EXPRESSION "x,n\n1,1\n2,1\n3,1\n$")
+add_test(NAME cli_little_memory COMMAND quarry --memory 100B
+                                        -c "${numbers} select x, 'a text of some length' || x as s from t order by s")
+set_tests_properties(cli_little_memory PROPERTIES PASS_REGULAR_EXPRESSION "ORDER BY needs [0-9,]+ bytes")
+add_test(NAME cli_no_threads COMMAND quarry --threads 0 -c "select 1")
+set_tests_properties(cli_no_threads PROPERTIES WILL_FAIL ON)
+add_test(NAME cli_no_spill_folder COMMAND quarry --spill-folder does/not/exist -c "select 1")
+set_tests_properties(cli_no_spill_folder PROPERTIES WILL_FAIL ON)
+
 # The order of the joins and what the optimiser says about it.
 set(joins "create table a as select 1 as x$<SEMICOLON> create table b as select 1 as x$<SEMICOLON> create table c as select 1 as x$<SEMICOLON>")
 set(joined "select count(*) from a, b, c where a.x = b.x and b.x = c.x")
@@ -44,7 +57,7 @@ add_test(NAME cli_order_without_rule COMMAND quarry --order "(b a)" --without jo
 set_tests_properties(cli_order_without_rule PROPERTIES PASS_REGULAR_EXPRESSION
                      "the order \\(b a\\) was asked for, but the rule join-order is off")
 add_test(NAME cli_plan_json COMMAND quarry --without fold-constants -c "explain (format json) select 1 + 1")
-set_tests_properties(cli_plan_json PROPERTIES PASS_REGULAR_EXPRESSION "^{\"version\":1,.*\"disabledRules\":\\[\"fold-constants\"\\]")
+set_tests_properties(cli_plan_json PROPERTIES PASS_REGULAR_EXPRESSION "^{\"version\":2,.*\"disabledRules\":\\[\"fold-constants\"\\]")
 add_test(NAME cli_unknown_rule COMMAND quarry --without nothing -c "select 1")
 set_tests_properties(cli_unknown_rule PROPERTIES WILL_FAIL ON)
 

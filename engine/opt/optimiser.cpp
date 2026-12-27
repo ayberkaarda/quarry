@@ -141,13 +141,16 @@ class Orderer {
             QUARRY_ASSIGN(choice.tree, forced->order.tree(graph));
             choice.algorithm = OrderAlgorithm::forced;
             choice.nanoseconds = graph.cost(choice.tree);
-            write_down([&] {
-                OrderChoice free = choose_order(graph, listed_orders);
+            if (settings_.explain) {
+                const auto begin = Clock::now();
+                QUARRY_TRY(free, choose_order(graph, listed_orders, settings_.cancel));
+                report_time_ += Clock::now() - begin;
                 choice.best = std::move(free.best);
                 choice.considered = free.considered;
-            });
+            }
         } else {
-            choice = choose_order(graph, settings_.explain ? listed_orders : 0);
+            QUARRY_ASSIGN(choice,
+                          choose_order(graph, settings_.explain ? listed_orders : 0, settings_.cancel));
             report_time_ += choice.listing;
         }
         write_down([&] { report(graph, choice); });
@@ -496,8 +499,11 @@ class Optimiser {
                                     settings_.join_orders.front()),
                         "leave out one of the two");
         }
-        for (const RuleInfo& rule : all_rules())
+        for (const RuleInfo& rule : all_rules()) {
+            if (settings_.cancel.should_stop())
+                return cancelled();
             QUARRY_CHECK(apply(rule));
+        }
         QUARRY_CHECK(check_depth(*plan_));
         if (texts_) {
             texts_->add(*plan_);

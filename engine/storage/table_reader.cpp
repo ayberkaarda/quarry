@@ -442,21 +442,26 @@ Result<void> verify(const StoredTable& table) {
     return {};
 }
 
-Result<TablePtr> in_memory(const TablePtr& table) {
+Result<TablePtr> in_memory(const TablePtr& table, const WorkOptions& work) {
     if (!table->stored)
         return table;
     const StoredTable& stored = *table->stored;
     auto result = std::make_shared<Table>(*table);
     result->stored = nullptr;
-    for (std::size_t column = 0; column < stored.data.size(); ++column) {
-        auto data = std::make_shared<Column>(stored.columns[column].type);
+    result->data.resize(stored.data.size());
+    DiscardAtEnd half_done(work.workers, result, rough_bytes(*result));
+    QUARRY_CHECK(run_tasks(work.workers, stored.data.size(), [&](std::size_t column) -> Result<void> {
+        const auto data = std::make_shared<Column>(stored.columns[column].type);
+        result->data[column] = data;
         for (std::size_t group = 0; group < stored.groups(); ++group) {
+            QUARRY_CHECK(work.check());
             QUARRY_TRY_CONST(values, stored.read_segment(column, group));
             const std::size_t rows = stored.data[column].segments[group].rows;
             data->append(values.rows(0, rows), SelectionVector::all(rows));
         }
-        result->data.push_back(std::move(data));
-    }
+        return {};
+    }));
+    half_done.keep();
     return result;
 }
 

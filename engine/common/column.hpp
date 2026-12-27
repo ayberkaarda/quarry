@@ -29,6 +29,10 @@ class Column {
 
     void append(const Vector& vector, const SelectionVector& selection);
     void append_null();
+    /// Adds all rows of another column of the same type, which is empty afterwards. The texts
+    /// stay where they are.
+    void append(Column&& other);
+    void reserve(std::size_t rows);
     /// Copies the bytes of a text.
     template <class T>
     void append_value(T value) {
@@ -64,6 +68,7 @@ class Column {
     Values values_;
     std::vector<std::uint8_t> validity_; // empty while there is no null
     std::shared_ptr<TextArena> texts_ = std::make_shared<TextArena>();
+    std::vector<std::shared_ptr<TextArena>> other_texts_; // from other columns
 };
 
 /// Rows that a step keeps. Columns and the number of rows only grow together, so

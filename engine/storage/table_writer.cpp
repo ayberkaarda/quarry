@@ -51,9 +51,10 @@ void put_statistics(std::string& out, const ColumnStatistics& statistics) {
 } // namespace
 
 struct TableWriter::State {
-    explicit State(ByteSink& to) : sink(to) {}
+    State(ByteSink& to, WorkOptions how) : sink(to), work(std::move(how)) {}
 
     ByteSink& sink;
+    WorkOptions work;
     bool begun = false;
     std::uint64_t tables = 0;
     std::vector<std::string> names;
@@ -69,11 +70,19 @@ struct TableWriter::State {
     std::unique_ptr<StatisticsCollector> statistics;
     std::string segments; // their descriptions
 
+    /// What goes into the file, and its description.
+    struct Written {
+        std::string bytes;
+        std::string description;
+    };
+
     [[nodiscard]] Result<void> write_header();
     [[nodiscard]] Result<void> write_group(const std::vector<Vector>& vectors, std::size_t count);
-    [[nodiscard]] Result<void> write_segment(const Vector& vector, std::size_t count, std::size_t column);
+    [[nodiscard]] Result<Written> make_segment(const Vector& vector, std::size_t count,
+                                               std::size_t column) const;
     [[nodiscard]] Result<void> copy_segments(const StoredTable& table);
-    void describe(const Segment& segment, const Vector& smallest, const Vector& largest);
+    static void describe(std::string& to, const Segment& segment, const Vector& smallest,
+                         const Vector& largest);
 };
 
 Result<void> TableWriter::State::write_header() {
@@ -86,23 +95,26 @@ Result<void> TableWriter::State::write_header() {
     return sink.write(bytes);
 }
 
-void TableWriter::State::describe(const Segment& segment, const Vector& smallest, const Vector& largest) {
-    put(segments, segment.size);
-    put(segments, segment.checksum);
-    put(segments, segment.nulls);
-    put(segments, static_cast<std::uint8_t>(segment.encoding));
+void TableWriter::State::describe(std::string& to, const Segment& segment, const Vector& smallest,
+                                  const Vector& largest) {
+    put(to, segment.size);
+    put(to, segment.checksum);
+    put(to, segment.nulls);
+    put(to, static_cast<std::uint8_t>(segment.encoding));
     for (const std::uint64_t estimate : segment.estimates)
-        put(segments, estimate == no_estimate ? UINT32_MAX : std::min(saturated(estimate), UINT32_MAX - 1));
-    put(segments, segment.rejected);
+        put(to, estimate == no_estimate ? UINT32_MAX : std::min(saturated(estimate), UINT32_MAX - 1));
+    put(to, segment.rejected);
     if (segment.nulls == segment.rows)
         return;
     dispatch(smallest.type().physical(), [&]<class T>() {
-        put_value(segments, smallest.at<T>(0));
-        put_value(segments, largest.at<T>(0));
+        put_value(to, smallest.at<T>(0));
+        put_value(to, largest.at<T>(0));
     });
 }
 
-Result<void> TableWriter::State::write_segment(const Vector& vector, std::size_t count, std::size_t column) {
+Result<TableWriter::State::Written> TableWriter::State::make_segment(const Vector& vector, std::size_t count,
+                                                                     std::size_t column) const {
+    Written result;
     Segment segment;
     segment.rows = static_cast<std::uint32_t>(count);
     std::vector<std::uint32_t> valid;
@@ -117,10 +129,10 @@ Result<void> TableWriter::State::write_segment(const Vector& vector, std::size_t
     if (segment.nulls == segment.rows) {
         segment.encoding = Encoding::constant;
         segment.estimates.fill(0);
-        describe(segment, vector, vector);
-        return {};
+        describe(result.description, segment, vector, vector);
+        return result;
     }
-    std::string bytes;
+    std::string& bytes = result.bytes;
     Vector values = vector;
     if (segment.nulls > 0) {
         bytes.resize((count + 7) / 8);
@@ -135,7 +147,7 @@ Result<void> TableWriter::State::write_segment(const Vector& vector, std::size_t
                  [&]<class T>() { std::fill_n(values.mutable_values<T>(), count, vector.at<T>(0)); });
     }
     const std::size_t value_count = count - segment.nulls;
-    return dispatch(vector.type().physical(), [&]<class T>() -> Result<void> {
+    return dispatch(vector.type().physical(), [&]<class T>() -> Result<Written> {
         const T* const items = values.values<T>();
         T smallest = items[0];
         T largest = items[0];
@@ -168,19 +180,28 @@ Result<void> TableWriter::State::write_segment(const Vector& vector, std::size_t
             std::string above(cut_text(largest, zone_text));
             if (above.size() < largest.size())
                 above += '\xff';
-            describe(segment, Vector::text(cut_text(smallest, zone_text)), Vector::text(above));
+            describe(result.description, segment, Vector::text(cut_text(smallest, zone_text)),
+                     Vector::text(above));
         } else {
-            describe(segment, Vector::constant(vector.type(), smallest),
+            describe(result.description, segment, Vector::constant(vector.type(), smallest),
                      Vector::constant(vector.type(), largest));
         }
-        return sink.write(bytes);
+        return std::move(result);
     });
 }
 
 Result<void> TableWriter::State::write_group(const std::vector<Vector>& vectors, std::size_t count) {
     QUARRY_CHECK(write_header());
-    for (std::size_t column = 0; column < vectors.size(); ++column)
-        QUARRY_CHECK(write_segment(vectors[column], count, column));
+    std::vector<Written> written(vectors.size());
+    QUARRY_CHECK(run_tasks(work.workers, vectors.size(), [&](std::size_t column) -> Result<void> {
+        QUARRY_CHECK(work.check());
+        QUARRY_ASSIGN(written[column], make_segment(vectors[column], count, column));
+        return {};
+    }));
+    for (const Written& segment : written) {
+        QUARRY_CHECK(sink.write(segment.bytes));
+        segments += segment.description;
+    }
     ++groups;
     return {};
 }
@@ -189,10 +210,11 @@ Result<void> TableWriter::State::copy_segments(const StoredTable& table) {
     QUARRY_CHECK(write_header());
     for (std::size_t group = 0; group < table.groups(); ++group) {
         for (std::size_t column = 0; column < table.data.size(); ++column) {
+            QUARRY_CHECK(work.check());
             QUARRY_TRY_CONST(bytes, table.read_bytes(column, group));
             QUARRY_CHECK(sink.write(bytes));
             const StoredColumn& data = table.data[column];
-            describe(data.segments[group], Column::slice(data.smallest, group, 1),
+            describe(segments, data.segments[group], Column::slice(data.smallest, group, 1),
                      Column::slice(data.largest, group, 1));
         }
     }
@@ -200,7 +222,8 @@ Result<void> TableWriter::State::copy_segments(const StoredTable& table) {
     return {};
 }
 
-TableWriter::TableWriter(ByteSink& sink) : state_(std::make_unique<State>(sink)) {}
+TableWriter::TableWriter(ByteSink& sink, WorkOptions work)
+    : state_(std::make_unique<State>(sink, std::move(work))) {}
 TableWriter::~TableWriter() = default;
 
 Result<void> TableWriter::begin_table(std::string_view name, const std::vector<ColumnInfo>& columns) {

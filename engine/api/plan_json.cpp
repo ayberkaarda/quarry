@@ -89,18 +89,42 @@ class DocumentWriter {
         write_steps();
         write_decisions(document_.optimised.decisions);
         out_.key("measured");
-        if (document_.traces == nullptr) {
+        if (document_.trace == nullptr)
             out_.null();
-        } else {
-            out_.open('{');
-            out_.key("milliseconds").milliseconds(document_.time);
-            out_.close('}');
-        }
+        else
+            write_measured(*document_.trace);
         out_.close('}');
         return out_.take();
     }
 
   private:
+    void write_measured(const exec::QueryTrace& trace) {
+        out_.open('{');
+        out_.key("milliseconds").milliseconds(document_.time);
+        out_.key("threads").value(std::uint64_t{document_.threads});
+        out_.key("memoryLimit");
+        document_.memory_limit == 0 ? out_.null() : out_.value(document_.memory_limit);
+        out_.list("pipelines", trace.pipelines, [&](const exec::PipelineTrace& pipeline) {
+            out_.open('{');
+            out_.list("steps", pipeline.steps, [&](std::size_t step) { out_.value(std::uint64_t{step}); });
+            out_.key("morsels").value(pipeline.morsels);
+            out_.key("workers").value(std::uint64_t{pipeline.workers});
+            out_.key("begin").milliseconds(pipeline.begin);
+            out_.key("end").milliseconds(pipeline.end);
+            out_.list("slices", pipeline.slices, [&](const exec::MorselSlice& slice) {
+                out_.open('{');
+                out_.key("worker").value(std::uint64_t{slice.worker});
+                out_.key("firstMorsel").value(slice.first);
+                out_.key("morsels").value(slice.count);
+                out_.key("begin").milliseconds(slice.begin);
+                out_.key("end").milliseconds(slice.end);
+                out_.close('}');
+            });
+            out_.close('}');
+        });
+        out_.close('}');
+    }
+
     void write_line(const bind::PlanLine& line) {
         out_.open('{');
         out_.key("operation").value(line.operation);
@@ -142,7 +166,7 @@ class DocumentWriter {
             out_.key("basis").value(name_of(estimate.basis));
             write_notes(estimate.notes);
             out_.close('}');
-            if (document_.traces == nullptr) {
+            if (document_.trace == nullptr) {
                 out_.key("actual").null();
                 out_.key("qError").null();
             } else {
@@ -154,7 +178,7 @@ class DocumentWriter {
     }
 
     void write_actual(std::size_t index, const std::vector<std::size_t>& inputs) {
-        const auto& traces = *document_.traces;
+        const auto& traces = document_.trace->steps;
         const exec::StepTrace& trace = traces[index];
         out_.key("actual").open('{');
         out_.key("rows").value(trace.rows);
@@ -164,6 +188,18 @@ class DocumentWriter {
         out_.close(']');
         out_.key("chunks").value(trace.chunks);
         out_.key("milliseconds").milliseconds(trace.time);
+        out_.key("workers").value(std::uint64_t{trace.workers});
+        out_.key("memory");
+        if (const auto& memory = trace.memory) {
+            out_.open('{');
+            out_.key("peakBytes").value(memory->peak);
+            out_.key("spilledBytes").value(memory->spilled);
+            out_.key("partitions").value(memory->partitions);
+            out_.key("spilledPartitions").value(memory->spilled_partitions);
+            out_.close('}');
+        } else {
+            out_.null();
+        }
         out_.key("file");
         if (const auto& file = trace.file) {
             out_.open('{');

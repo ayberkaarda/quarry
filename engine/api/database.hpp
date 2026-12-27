@@ -1,12 +1,15 @@
 #pragma once
 
+#include "engine/common/cancel.hpp"
 #include "engine/common/column.hpp"
 #include "engine/common/error.hpp"
 #include "engine/common/types.hpp"
+#include "engine/common/workers.hpp"
 #include "engine/exec/trace.hpp"
 #include "engine/opt/optimiser.hpp"
 #include "engine/storage/catalogue.hpp"
 #include "engine/storage/csv.hpp"
+#include "engine/storage/spill.hpp"
 
 #include <cstdint>
 #include <functional>
@@ -30,6 +33,21 @@ struct Options {
     opt::Rules rules{};
     /// What the optimiser may know about the tables. For tests: it never changes a result.
     opt::StatisticsUse statistics = opt::StatisticsUse::real;
+    /// Threads that work on a statement at the same time. 0 means as many as the processor has.
+    /// It never changes a result.
+    std::size_t threads = 0;
+    /// The memory in bytes that the joins, aggregates and sorts of one query may use together. What has no
+    /// room goes to files. 0 is no limit. It never changes a result, but a query can fail.
+    std::uint64_t memory_limit = 0;
+    /// Where these files go. Empty means the folder of the system for temporary files.
+    std::string spill_folder{};
+    /// For tests: files that somebody else makes, instead of `spill_folder`.
+    std::shared_ptr<storage::SpillFiles> spill_files{};
+    /// For tests: how many rows of a table in memory a worker takes at once. 0 is the usual number.
+    std::size_t morsel_rows = 0;
+    /// For tests: with a limit, how much of the memory of an operator is worth a thread. 0 is the usual
+    /// number.
+    std::uint64_t worker_memory = 0;
     /// Measure the steps of every query, for QueryResult::steps().
     bool trace = false;
 };
@@ -92,20 +110,25 @@ class Database {
     /// Without a file it does nothing. If it fails, the file is as it was before, and
     /// the changes stay in memory. Refuses if somebody else has changed the file. If it
     /// succeeds, the file is complete, and the rows are read from it from then on; when
-    /// it cannot be opened, they stay in memory until an access can open it.
+    /// it cannot be opened, they stay in memory until an access can open it. A token stops it like
+    /// any other error, or comes too late.
     [[nodiscard]] Result<void> save();
+    [[nodiscard]] Result<void> save(const CancelToken& cancel);
     /// Writes all tables to a new file, which is the file of the database from then on.
     [[nodiscard]] Result<void> save_as(const std::string& path);
+    [[nodiscard]] Result<void> save_as(const std::string& path, const CancelToken& cancel);
     /// The path of the file, or empty.
     [[nodiscard]] std::string path() const;
 
     [[nodiscard]] const Options& options() const;
+    /// The threads that all connections share.
+    [[nodiscard]] Workers& workers() const;
     /// The tables as they are now. Later changes do not reach them.
     [[nodiscard]] storage::Catalogue catalogue() const;
     /// Fails if there is such a table already.
     [[nodiscard]] Result<void> create(storage::TablePtr table);
     /// Adds rows to a table with the same columns.
-    [[nodiscard]] Result<void> append(const storage::Table& rows);
+    [[nodiscard]] Result<void> append(const storage::Table& rows, const CancelToken& cancel = {});
     [[nodiscard]] bool drop(std::string_view name);
 
   private:
@@ -128,9 +151,14 @@ class Connection {
     /// tables, or if the rule for the order of the joins is off.
     void set_join_orders(std::vector<std::string> orders) { join_orders_ = std::move(orders); }
 
+    /// `cancel` of this token stops the statement that runs, from any thread. The statement gives
+    /// an error, and nothing of it stays. The token stops all later ones too, until it is reset.
+    void set_cancel_token(CancelToken token) { cancel_ = std::move(token); }
+
   private:
     Database database_;
     std::vector<std::string> join_orders_;
+    std::optional<CancelToken> cancel_;
 };
 
 } // namespace quarry

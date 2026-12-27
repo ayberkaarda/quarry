@@ -57,6 +57,15 @@ void Vector::keep_texts_of(const Vector& other) {
         std::ranges::copy(other.owners_, std::back_inserter(owners_));
 }
 
+void Vector::copy_texts() {
+    if (type_.physical() != PhysicalType::text)
+        return;
+    auto arena = std::make_shared<TextArena>();
+    for (std::string_view& text : std::span(mutable_values<std::string_view>(), size_))
+        text = arena->add(text);
+    keep(std::move(arena));
+}
+
 Vector Vector::as(Type type) const {
     Vector result = *this;
     result.type_ = type;
@@ -98,18 +107,48 @@ Vector Vector::gather(std::span<const std::uint32_t> rows) const {
     return result;
 }
 
+std::size_t TextArena::next_block(std::size_t size) const {
+    // The first ones are small, because there can be thousands of columns or partitions.
+    static constexpr std::size_t smallest = 256;
+    static constexpr std::size_t largest = std::size_t{64} * 1'024;
+    const std::size_t usual = blocks_.empty() ? smallest : std::min(blocks_.back().capacity * 2, largest);
+    return std::max(size, usual);
+}
+
+void TextArena::add_block(std::size_t size) {
+    const std::size_t capacity = next_block(size);
+    blocks_.push_back({std::make_unique_for_overwrite<char[]>(capacity), // NOLINT(modernize-avoid-c-arrays)
+                       0, capacity});
+    memory_ += capacity;
+}
+
 char* TextArena::allocate(std::size_t size) {
-    static constexpr std::size_t block_size = std::size_t{64} * 1'024;
-    if (capacity_ - used_ < size) {
-        const std::size_t next = std::max(size, blocks_.empty() ? std::size_t{256} : block_size);
-        blocks_.push_back(std::make_unique<char[]>(next)); // NOLINT(modernize-avoid-c-arrays)
-        capacity_ = next;
-        used_ = 0;
-    }
-    char* const place = blocks_.empty() ? nullptr : blocks_.back().get() + used_;
-    used_ += size;
+    if (room() < size)
+        add_block(size);
+    if (blocks_.empty())
+        return nullptr;
+    Block& block = blocks_.back();
+    char* const place = block.bytes.get() + block.used;
+    block.used += size;
     bytes_ += size;
     return place;
+}
+
+std::size_t TextArena::known_slots(std::size_t more) const {
+    std::size_t slots = known_.size();
+    while (more > 0 && (known_count_ + more) * 2 > slots)
+        slots = std::max<std::size_t>(slots * 2, 16);
+    return slots;
+}
+
+std::size_t TextArena::cost_of(std::size_t size) const {
+    const std::size_t block = room() < size ? next_block(size) : 0;
+    return block + (known_slots(size / long_text) - known_.size()) * sizeof(Known);
+}
+
+void TextArena::prepare(std::size_t size) {
+    if (room() < size)
+        add_block(size);
 }
 
 std::string_view TextArena::copy(std::string_view text) {

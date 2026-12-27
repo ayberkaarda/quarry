@@ -26,10 +26,13 @@ struct CsvRecord {
 /// Splits CSV text into records. Lines end with \n, \r\n or \r.
 class CsvReader {
   public:
-    CsvReader(std::string_view text, char delimiter);
+    /// A byte order mark at the begin of a file is no part of the first field.
+    CsvReader(std::string_view text, char delimiter, bool begins_file = true);
 
     /// Returns false at the end. The fields are valid until the next call.
     [[nodiscard]] bool next(CsvRecord& record);
+    /// What was not read yet.
+    [[nodiscard]] std::string_view rest() const { return text_.substr(at_); }
     /// The number of the line that was read last.
     [[nodiscard]] std::size_t lines() const { return line_; }
 

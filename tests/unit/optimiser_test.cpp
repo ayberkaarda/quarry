@@ -189,7 +189,7 @@ TEST_CASE("the search finds the cheapest of all orders", "[optimiser]") {
             REQUIRE_FALSE(trees.empty());
             for (const opt::JoinTree& tree : trees)
                 best = std::min(best, graph.cost(tree));
-            const opt::OrderChoice choice = opt::choose_order(graph, 5);
+            const opt::OrderChoice choice = *opt::choose_order(graph, 5);
             CHECK(choice.algorithm == opt::OrderAlgorithm::dynamic_programming);
             CHECK(graph.cost(choice.tree) == Catch::Approx(best).epsilon(1e-6));
             CHECK(choice.nanoseconds == Catch::Approx(best).epsilon(1e-6));

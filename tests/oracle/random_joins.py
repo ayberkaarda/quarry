@@ -361,6 +361,30 @@ def other_plans(source: random.Random, setup: str, query: str, many: bool):
         yield {"orders": [order]}, True
 
 
+def same_with_threads(source: random.Random, text: str, ours: dict | str, query: str, limited: bool):
+    """What goes wrong if many threads run the query, perhaps with little memory, or nothing."""
+    cut = {
+        "vector_size": 1 if limited else source.choice([1, 3, 2048]),
+        "morsel_rows": source.choice([1, 2, 5]),
+        "stored": source.random() < 0.3,
+    }
+    one = attempt(text, threads=1, **cut)
+    many = attempt(text, threads=source.choice([2, 3, 8]), **cut)
+    # Everything is the same: the order of the rows and the text of an error.
+    if one != many:
+        return f"{cut}\n{one}\n{many}"
+    if not agree(ours, one, query, False):
+        return f"{cut}\n{ours}\n{one}"
+    cut["memory"] = source.choice(["3KB", "6KB", "12KB", "30KB"])
+    little = attempt(text, threads=source.choice([1, 3, 8]), **cut)
+    if isinstance(little, str) and little.startswith("out of memory"):
+        return None
+    # Another one of several errors can come first.
+    if little != one and not (isinstance(little, str) and isinstance(one, str)):
+        return f"{cut}\n{one}\n{little}"
+    return None
+
+
 def check(seed: int, number: int, many: bool = False) -> tuple[str, str]:
     """What came out, and the statements with the difference if there is one."""
     source = random.Random(f"{seed} {number}{' many' if many else ''}")
@@ -385,6 +409,8 @@ def check(seed: int, number: int, many: bool = False) -> tuple[str, str]:
             return "a plan has an error of its own", f"{text}{options}\n{other}"
         if not agree(ours, other, query, free):
             return "the engine disagrees with itself", f"{text}{ours}\n{options} {other}"
+    if problem := same_with_threads(source, text, ours, query, generator.limited):
+        return "threads or memory change the result", f"{text}{problem}"
     if isinstance(ours, str) and ours.startswith("not supported"):
         return "not supported", f"{query}\n{ours}"
     with duckdb.connect(config={"threads": 1}) as connection:

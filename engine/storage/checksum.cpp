@@ -31,8 +31,8 @@ constexpr std::array<Table, 8> tables = [] {
 
 } // namespace
 
-std::uint32_t checksum(std::string_view bytes) {
-    std::uint32_t value = 0xffff'ffffU;
+std::uint32_t checksum(std::string_view bytes, std::uint32_t before) {
+    std::uint32_t value = ~before;
     // Eight bytes at once, each with its own table.
     while (bytes.size() >= 8) {
         const std::uint64_t word = load<std::uint64_t>(bytes) ^ value;

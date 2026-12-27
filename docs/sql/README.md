@@ -47,6 +47,23 @@ CSV file, and `quarry music.qry -c "SELECT ..."` runs a query. The shell also kn
 
 [internals/file-format.md](../internals/file-format.md) describes the format.
 
+## Threads, memory and Ctrl+C
+
+| Option | |
+|---|---|
+| `--threads 4` | threads that work on a statement; without it as many as the processor has |
+| `--memory 256MB` | the most memory for the joins, aggregates and sorts of a query; without it there is no limit |
+| `--spill-folder FOLDER` | where rows go that have no room in it; without it to the folder of the system for temporary files |
+
+- No option changes the rows of a result or their order. Only a sum of `DOUBLE` can have other last digits.
+- If even files do not help, the error names the step, the memory that it needs, and a limit that is enough with
+  any number of threads.
+- Tables in memory and the result are not part of the limit. [internals/execution.md](../internals/execution.md#memory) has
+  the whole list.
+- Ctrl+C stops the statement and not the shell. A table that was being loaded is not there then. Without a running
+  statement Ctrl+C ends the program.
+- Ctrl+C also stops a save. The file is as it was before then, and in the shell the next save writes all changes.
+
 ## `EXPLAIN ANALYZE`
 
 One row for each step of the plan, the inputs below it:
@@ -56,12 +73,16 @@ One row for each step of the plan, the inputs below it:
 | `estimated_rows` | what the engine expected |
 | `rows`, `chunks` | what the step has given to the next one |
 | `q_error` | the larger one of estimated / actual and actual / estimated rows, both at least 1 |
-| `milliseconds` | time in this step, without the others |
+| `milliseconds` | time in this step, without the others; added up over all threads, so it can be more than the query took |
+| `workers` | threads that worked on this step at the same time |
+| `memory_bytes` | the most that the step kept at one time, for joins, aggregates and sorts |
+| `spilled_bytes` | what it wrote to temporary files because of `--memory` |
+| `partitions`, `spilled_partitions` | parts into which it divided its rows, and how many of them went to files |
 | `groups_read`, `groups_skipped` | row groups of 122,880 rows. One is skipped if its zone maps show that no row can fit |
 | `segments_read`, `segments_skipped` | columns of row groups that the query uses. One is also skipped if no row was left for which it was needed |
 | `bytes_read` | size of these segments in the file |
 
-The last five are `NULL` for all steps other than the scan of a table in a file. If a `LIMIT` is full, the rest is
+The five about groups, segments and bytes read are `NULL` for all steps other than the scan of a table in a file. If a `LIMIT` is full, the rest is
 neither read nor skipped. For a query on such a table, conditions right above the scan are computed together with it;
 where the segment has a dictionary or runs, once for each different value.
 
@@ -197,5 +218,10 @@ Subqueries are the exception. A subquery, a table in `FROM` and a table of `WITH
 
 `LIMIT` without `ORDER BY` stops early. Rows that it or `OFFSET` leaves out are not computed, so they cause no
 error, also in the parts of a `UNION ALL`. Conditions and joins are the exception: if `WHERE`, `HAVING`, `ON` or a
-subquery fails for a row that the result would not have needed, the query may stop with that error or not. The rows that a query gives
-never depend on this.
+subquery fails for a row that the result would not have needed, or a `sum` in it is too large, the query may stop
+with that error or not. The rows that a query gives never depend on this.
+
+### Several errors
+
+If several rows would cause an error, a query gives the same one with any number of threads. With `--memory` it can be
+another one of them, and so can the error for a result with too many rows.

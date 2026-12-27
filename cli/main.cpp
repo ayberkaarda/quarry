@@ -2,6 +2,8 @@
 #include "engine/common/text.hpp"
 #include "engine/sql/parser.hpp"
 #include "engine/storage/file.hpp"
+#include "engine/storage/spill.hpp"
+#include "interrupt.hpp"
 #include "output.hpp"
 #include "quarry/version.hpp"
 #include "shell.hpp"
@@ -71,10 +73,13 @@ int run_queries(Database& database, const std::string& text, Format format,
                 const std::vector<std::string>& orders) {
     Connection connection(database);
     connection.set_join_orders(orders);
+    connection.set_cancel_token(interrupt_token());
+    const Interruptible running;
     const auto done = connection.run(text, [&](QueryResult result) { write_out(render(result, format)); });
     const int code = done ? 0 : complain(done.error(), text);
-    // Also after an error, because the statements before it have worked.
-    const auto saved = database.save();
+    // Also after an error or Ctrl+C, because the statements before it have worked.
+    running.go_on();
+    const auto saved = database.save(interrupt_token());
     return saved ? code : complain(saved.error());
 }
 
@@ -86,7 +91,10 @@ Result<void> load(Database& database, const LoadArguments& arguments, bool quiet
         options.header = true;
     if (arguments.no_header)
         options.header = false;
-    QUARRY_TRY_CONST(content, storage::read_file(arguments.file));
+    const Interruptible running;
+    const WorkOptions work{&database.workers(), interrupt_token()};
+    QUARRY_TRY(content, storage::read_file(arguments.file, work));
+    const DiscardAtEnd text(work.workers, content, content.size());
     QUARRY_TRY(shape, storage::inspect_csv(content, options));
     for (const std::string& change : arguments.types)
         QUARRY_CHECK(change_type(shape, change));
@@ -102,7 +110,7 @@ Result<void> load(Database& database, const LoadArguments& arguments, bool quiet
         const std::u8string stem = std::filesystem::path(path).stem().u8string();
         name.assign(stem.begin(), stem.end());
     }
-    QUARRY_TRY(loaded, storage::load_csv(content, shape, name));
+    QUARRY_TRY(loaded, storage::load_csv(content, shape, name, {.work = work}));
     report(render(loaded));
     const std::size_t bad = loaded.bad.size();
     const std::size_t rows = loaded.table->rows;
@@ -113,7 +121,7 @@ Result<void> load(Database& database, const LoadArguments& arguments, bool quiet
                     "change a type with --type column=TYPE, or leave these rows out with --skip-bad");
     }
     QUARRY_CHECK(database.create(std::move(loaded.table)));
-    QUARRY_CHECK(database.save());
+    QUARRY_CHECK(database.save(interrupt_token()));
     report(std::to_string(rows) + " rows in table " + name +
            (bad > 0 ? ", " + std::to_string(bad) + " left out" : "") + "\n");
     return {};
@@ -141,6 +149,21 @@ int run(int argc, char** argv) {
         ->capture_default_str();
     app.add_option("--vector-size", options.vector_size, "Rows that are computed at once, for tests")
         ->check(CLI::Range(std::size_t{1}, default_vector_size));
+    app.add_option("--threads", options.threads,
+                   "Threads that work on a statement; without it as many as the processor has")
+        ->check(CLI::Range(std::size_t{1}, std::size_t{1'024}));
+    app.add_option("--memory", options.memory_limit,
+                   "The most memory for the joins, aggregates and sorts of a query, like 256MB. What has no "
+                   "room goes to temporary files")
+        ->transform(CLI::AsSizeValue(false))
+        ->type_name("SIZE");
+    app.add_option("--spill-folder", options.spill_folder,
+                   "Where these files go; without it to the folder of the system for temporary files")
+        ->check(CLI::ExistingDirectory);
+    app.add_option("--morsel-rows", options.morsel_rows,
+                   "Rows of a table in memory that a thread takes at once, for tests");
+    app.add_option("--worker-memory", options.worker_memory,
+                   "With --memory, bytes of a step that are worth another thread, for tests");
     std::map<std::string, bool opt::Rules::*> rules;
     std::string rule_names;
     for (const opt::RuleInfo& rule : opt::all_rules()) {
@@ -182,6 +205,9 @@ int run(int argc, char** argv) {
     for (const std::string& rule : without)
         options.rules.*rules.at(rule) = false;
 
+    handle_interrupts();
+    // What a crash or a power cut has left. If it does not work, the next start tries it again.
+    storage::SpillFiles::remove_old(options.spill_folder);
     auto opened = path.empty() ? Result<Database>(Database(options)) : Database::open(path, options);
     if (!opened)
         return complain(opened.error());
