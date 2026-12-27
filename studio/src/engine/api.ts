@@ -104,7 +104,7 @@ export interface StoppedNotice {
 }
 
 export interface EngineInfo {
-  /** Such as "0.1.0". */
+  /** Such as "1.0.0". */
   version: string;
   /** Always 1 in the browser. */
   threads: number;
