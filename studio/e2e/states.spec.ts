@@ -47,6 +47,27 @@ const states: Record<string, State> = {
     },
     title: () => numbers,
   },
+  "Timeline-own": {
+    reach: async (studio) => {
+      await studio.run();
+      await studio.go("timeline");
+    },
+    title: () => numbers,
+  },
+  Explain: {
+    reach: async (studio) => {
+      await studio.write(`EXPLAIN ${sql}`);
+      await studio.run();
+    },
+    title: (studio) => studio.t("head.planned"),
+  },
+  "Script-failed": {
+    reach: async (studio) => {
+      await studio.write("CREATE TABLE kept AS SELECT 1 AS a;\nSELECT nme FROM stations");
+      await studio.run();
+    },
+    title: () => /nme/,
+  },
   Csv: {
     reach: (studio) => studio.csv("requests.csv", requests()),
     title: () => "requests.csv",
