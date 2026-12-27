@@ -68,7 +68,7 @@ Small decisions that are cheap to change. Larger ones are in [adr](adr).
 | 2026-12-27 | `--worker-memory` is an option for tests. | Without it a small limit means one worker, and the tests would never see many of them share little memory. |
 | 2026-12-27 | The number of rows of a CSV file is estimated from its first rows and from samples of the whole text, and the smaller number counts. | Short rows at the beginning made it take 6.9 GB for a file that needs 0.8. |
 | 2026-12-27 | In the browser the running engine asks a `blob:` address every 20 ms whether it was cancelled. | It needs no shared memory, which a static host cannot allow, and the tables stay. See ADR 0009. |
-| 2026-12-27 | The browser build has the exceptions of WebAssembly. | A full memory becomes an error and no crash. The program is 0.82 MB with gzip, far below the limit of 3 MB. |
+| 2026-12-27 | The browser build has the exceptions of WebAssembly. | A full memory becomes an error and no crash. The program is 0.83 MB with gzip, far below the limit of 3 MB. |
 | 2026-12-27 | The engine in the browser gets at most 2 GB. | More needs unsigned addresses everywhere in JavaScript, and a tab with more is in danger on most computers. |
 | 2026-12-27 | The sample is made by the engine itself, and `--sample` makes it natively. | Nothing has to be downloaded, and traces of the native engine fit the tables of the studio. |
 | 2026-12-27 | Without files for rows that have no room, the error of a small limit says only that the step needs more than it can have. | Nobody knows how much would have been enough without running the query to its end. |
