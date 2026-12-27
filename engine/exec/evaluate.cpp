@@ -39,8 +39,8 @@ double round_text(double value, std::size_t digits) {
     if (digits == 23 && std::abs(value) == 0x1p-24)
         return value;
     std::array<char, 330> text{}; // no more than 308 digits, or the power of ten would be infinite
-    const auto written = std::to_chars(text.data(), text.data() + text.size(), value, std::chars_format::fixed,
-                                       static_cast<int>(digits));
+    const auto written = std::to_chars(text.data(), text.data() + text.size(), value,
+                                       std::chars_format::fixed, static_cast<int>(digits));
     double rounded = value;
     if (written.ec == std::errc())
         std::from_chars(text.data(), written.ptr, rounded);
@@ -381,7 +381,7 @@ class Node {
     Result<Vector> round() {
         const Operation operation = expression_.operation;
         if (type().is(TypeId::real)) {
-            const std::size_t digits = expression_.count;
+            const auto digits = static_cast<std::size_t>(expression_.count);
             const double factor = std::pow(10.0, static_cast<double>(digits));
             return map<double, double>(
                 type(), chunk_, selection_,
@@ -408,8 +408,7 @@ class Node {
                                factor;
                     double rounded = std::round(product);
                     // 2.675 is a little less than it seems, and its product with 100 is exactly 267.5.
-                    if (std::abs(product - std::trunc(product)) == 0.5 &&
-                        rest * value < 0)
+                    if (std::abs(product - std::trunc(product)) == 0.5 && rest * value < 0)
                         rounded = std::trunc(product);
                     return rounded / factor;
                 },

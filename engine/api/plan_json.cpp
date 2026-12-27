@@ -34,8 +34,8 @@ class Endings {
         : traces_(trace.steps), has_error_(trace.has_error) {
         add(plan, false);
     }
-    /// Not of a temporary: before C++23 a loop over the result does not keep it alive, and not all compilers do
-    /// it now.
+    /// Not of a temporary: before C++23 a loop over the result does not keep it alive, and not all compilers
+    /// do it now.
     [[nodiscard]] const std::vector<Ending>& all() const& { return all_; }
     void all() const&& = delete;
 

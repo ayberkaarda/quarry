@@ -905,8 +905,8 @@ class HashJoin::SpilledSource : public Source {
             const Partition& right = join.right_.all()[index];
             const Partition& left = join.left_->all()[index];
             rows += right.count() + left.count();
-            largest = std::max(
-                largest, join.cost_with(right.spilled_cost(), right.count(), left.largest_spilled()));
+            largest = std::max(largest,
+                               join.cost_with(right.spilled_cost(), right.count(), left.largest_spilled()));
         }
         QUARRY_CHECK(join.execution_.make_room(join.memory_, largest));
         spaces_ = Workspace::for_workers(join.memory_, largest, join.execution_.workers_for(rows));
@@ -1049,8 +1049,7 @@ class HashJoin::SpilledSource::Work : public MorselWork {
                 rows += spilled.count;
             }
             Result<void> made = join_.make_table(part, space_.memory(), worker_);
-            if (made ? most_left > space_.memory().available()
-                     : made.error().code == ErrorCode::memory) {
+            if (made ? most_left > space_.memory().available() : made.error().code == ErrorCode::memory) {
                 // The error counts all that is needed at once, and not only what came last.
                 parts.clear();
                 return space_.memory().too_small(join_.cost_with(bytes, rows, most_left));

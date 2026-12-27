@@ -113,9 +113,9 @@ TEST_CASE("the time to bind a list grows with its length only", "[api]") {
     };
     const std::string plain = list("", "");
     const std::string once = std::format("select {} from t", plain);
-    // Each of these takes far longer if every expression is compared with every other one. Both times are taken
-    // one after the other, and one such pair is enough: a busy machine slows both, and cannot make the slow one
-    // fast.
+    // Each of these takes far longer if every expression is compared with every other one. Both times are
+    // taken one after the other, and one such pair is enough: a busy machine slows both, and cannot make the
+    // slow one fast.
     const auto is_near = [&](const std::string& query) {
         for (int round = 0; round < 20; ++round) {
             if (time(query) < 10 * time(once))

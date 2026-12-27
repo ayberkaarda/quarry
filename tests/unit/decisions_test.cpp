@@ -370,8 +370,8 @@ TEST_CASE("the time of the optimiser does not contain the log", "[decisions]") {
         for (int other = 0; other < table; ++other)
             query += std::format(" and x{}.k = x{}.k", other, table);
     }
-    // With the list it would be more than twice as much. Both times are taken one after the other, and one such
-    // pair is enough: a busy machine slows both, and cannot make the time with the list small.
+    // With the list it would be more than twice as much. Both times are taken one after the other, and one
+    // such pair is enough: a busy machine slows both, and cannot make the time with the list small.
     bool is_right = false;
     for (int round = 0; round < 50 && !is_right; ++round) {
         auto plan = bound(query, database);
