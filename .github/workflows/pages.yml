@@ -2,6 +2,7 @@ name: pages
 
 # Puts the studio of the main branch on GitHub Pages, after all checks of the same commit have passed. The settings of
 # the repository need "GitHub Actions" as the source of the pages, or the last job fails. It can be run again then.
+# Only the newest commit of main is published, so a check that runs again for an older one changes nothing.
 on:
   workflow_run:
     workflows: [ci]
@@ -58,9 +59,19 @@ jobs:
     permissions:
       pages: write
       id-token: write
+      contents: read
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - id: newest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          newest=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          test "$newest" = "$COMMIT" && echo "yes=true" >> "$GITHUB_OUTPUT" ||
+            echo "::notice::$COMMIT is not published, because main is at $newest now"
       - id: deployment
+        if: steps.newest.outputs.yes == 'true'
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
