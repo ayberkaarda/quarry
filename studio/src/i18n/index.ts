@@ -39,15 +39,26 @@ export function createTexts(language: Language) {
   const day = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeZone: "UTC" });
   const digits = (value: number, count: 0 | 1 | 2) => fixed[count]?.format(value) ?? whole.format(value);
 
-  /** A text of the language. If `n` is 1 and there is a text for one, it is used. */
-  function t(key: Key, values: Values = {}): string {
+  const textFor = (key: Key, values: Values) => {
     const single = `${key}.one`;
-    const text = values["n"] === 1 && single in all ? all[single as Key] : all[key];
-    return text.replace(/\{(\w+)\}/g, (place, name: string) => {
+    return values["n"] === 1 && single in all ? all[single as Key] : all[key];
+  };
+  const fill = (text: string, values: Values) =>
+    text.replace(/\{(\w+)(?:\|([^{}|]*)\|([^{}|]*))?\}/g, (place, name: string, one?: string, many?: string) => {
       const value = values[name];
-      return value === undefined ? place : typeof value === "number" ? whole.format(value) : value;
+      if (value === undefined) return place;
+      if (one !== undefined && many !== undefined) return value === 1 || value === "1" ? one : many;
+      return typeof value === "number" ? whole.format(value) : value;
     });
-  }
+
+  /**
+   * A text of the language. If `n` is 1 and there is a text for one, it is used. In a text with several numbers,
+   * `{came|row|rows}` is the word that fits to the number `came`.
+   */
+  const t = (key: Key, values: Values = {}): string => fill(textFor(key, values), values);
+
+  /** The same in small letters for the middle of a sentence. Names in the values stay as they are. */
+  const small = (key: Key, values: Values = {}): string => fill(textFor(key, values).toLocaleLowerCase(language), values);
 
   function milliseconds(value: number): string {
     // The clock of a browser has steps of 0.1 ms, so a short step can take no time at all.
@@ -59,6 +70,7 @@ export function createTexts(language: Language) {
   return {
     language,
     t,
+    small,
     /** 1,212,666 */
     count: (value: number) => whole.format(value),
     /** 2026, for numbers that are names. */
@@ -97,7 +109,10 @@ export function createTexts(language: Language) {
     date: (text: string) => {
       const [, year, month, date, time] = /^(\d{4})-(\d\d)-(\d\d)(?:[ T](.+))?$/.exec(text) ?? [];
       if (!year || !month || !date) return text;
-      const written = day.format(Date.UTC(Number(year), Number(month) - 1, Number(date)));
+      const at = new Date(0);
+      // Date.UTC would take the years up to 99 for those of the last century.
+      at.setUTCFullYear(Number(year), Number(month) - 1, Number(date));
+      const written = day.formatToParts(at).map((part) => (part.type === "year" ? year : part.value)).join("");
       return time ? `${written} ${time}` : written;
     },
   };

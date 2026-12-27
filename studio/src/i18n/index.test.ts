@@ -3,7 +3,8 @@ import { samples } from "../samples.ts";
 import { createTexts, initialLanguage, texts, type Key } from "./index.ts";
 import { translateChoice, translateMessage, translateReason } from "./messages.ts";
 
-const places = (text: string) => [...new Set([...text.matchAll(/\{\w+\}/g)].map(([place]) => place))].sort();
+/** Turkish has one form for all numbers, so only the names of the values have to be the same. */
+const places = (text: string) => [...new Set([...text.matchAll(/\{(\w+)\}/g)].map(([, name]) => name))].sort();
 const [english, turkish] = [createTexts("en"), createTexts("tr")];
 
 test("both languages have the same texts with the same places", () => {
@@ -26,6 +27,18 @@ test("values are filled in, and the text for one is used for one", () => {
   expect(english.t("message.created")).toContain("{name}");
 });
 
+test("each number in a text has the word that fits to it", () => {
+  const load = (good: number, n: number) => english.t("bad.load", { good, n });
+  expect([load(1, 4), load(23_996, 4)]).toEqual(["Load 1 row, leave out 4", "Load 23,996 rows, leave out 4"]);
+  expect(english.t("spoken.waiting", { name: "Scan a", expected: 1 })).toBe("Scan a, 1 row expected, not run yet");
+  expect(english.t("spoken.waiting", { name: "Scan a" })).toBe("Scan a, {expected} {expected|row|rows} expected, not run yet");
+});
+
+test("small letters are for the words of a text and not for the names in it", () => {
+  expect(turkish.small("step.join", { table: "IMPORTS" })).toBe("IMPORTS birleşimi");
+  expect(english.small("step.join", { table: "IMPORTS" })).toBe("join IMPORTS");
+});
+
 test("numbers and dates are written the way the language does it", () => {
   expect([english.time(66.52), turkish.time(66.52)]).toEqual(["66.52\u00a0ms", "66,52\u00a0ms"]);
   expect([english.milliseconds(0), english.milliseconds(0.004), english.milliseconds(1234.5)]).toEqual(["<0.1", "<0.01", "1,235"]);
@@ -41,6 +54,11 @@ test("numbers and dates are written the way the language does it", () => {
     "none",
   ]);
   expect(english.list(["1", "2", "3"])).toBe("1, 2 and 3");
+  expect([english.date("0050-03-01"), turkish.date("0001-01-01"), english.date("0099-12-31 23:59:59")]).toEqual([
+    "Mar 1, 0050",
+    "1 Oca 0001",
+    "Dec 31, 0099 23:59:59",
+  ]);
 });
 
 test("a stored language wins over the one of the browser", () => {

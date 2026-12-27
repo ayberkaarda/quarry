@@ -41,6 +41,15 @@ test("values are written for the language and lose no digit", () => {
   expect(writeCell("NaN", { name: "x", type: "DOUBLE" }, en)).toBe("NaN");
 });
 
+test("only the last word of a name makes a number a name, and only a whole number", () => {
+  const en = createTexts("en");
+  const written = (name: string, type = "INTEGER") => writeCell("12345", { name, type }, en);
+  for (const name of ["id", "track_id", "trackId", "ID", "release_year", "zip", "House No"]) expect(written(name), name).toBe("12345");
+  for (const name of ["amount_paid", "bid", "casino", "valid", "monkey", "encode"]) expect(written(name), name).toBe("12,345");
+  expect(writeCell("1234.50", { name: "amount_paid", type: "DECIMAL(10,2)" }, createTexts("tr"))).toBe("1.234,50");
+  expect(writeCell("1234.50", { name: "unit_key", type: "DECIMAL(10,2)" }, createTexts("tr"))).toBe("1.234,50");
+});
+
 test("the closest word is close", () => {
   expect(closestTo("Cost", ["Border", "Coast", "Hills"])).toBe("Coast");
   expect(closestTo("Cost", ["Border", "Hills"])).toBeNull();
