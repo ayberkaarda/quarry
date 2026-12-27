@@ -8,7 +8,7 @@ import { withoutExplain } from "./normalise.ts";
 import { flowsOf, ticks } from "./pipelines.ts";
 import { logicalPlan, physicalPlan, ruleView, summaryOf, syntaxTree } from "./stages.ts";
 import type { PlanDocument, RuleName } from "./types.ts";
-import { capital, explain, groupsOf, headline, spoken, title, verdict } from "./words.ts";
+import { capital, explain, groupsOf, headline, lead, spoken, title, verdict } from "./words.ts";
 
 const texts = createTexts("en");
 const turkish = createTexts("tr");
@@ -20,6 +20,16 @@ const plain = (text: string) => text.replaceAll("\u00a0", " ");
 test("the headline says what is worth knowing", () => {
   expect(plain(headline(main, texts))).toMatch(/^Half of [\d.]+ ms went into one join$/);
   expect(plain(headline(createModel(documents.large), texts))).toMatch(/^The same join, five times, took \d+ of \d+ ms$/);
+});
+
+test("the step to look at first is the one of the headline", () => {
+  expect(lead(main, texts)).toBe(slowest);
+  const large = createModel(documents.large);
+  const other = large.blocks.find((block) => title(block, texts) === "Join credits") ?? large.root;
+  other.milliseconds = (large.slowest?.milliseconds ?? 0) + 1;
+  const model = { ...large, slowest: other };
+  expect(title(lead(model, texts), texts)).toBe(groupsOf(model, texts)[0]?.name);
+  expect(title(lead(model, texts), texts)).toBe("Join tracks");
 });
 
 test("a step is described by its table, its rows and its mark", () => {

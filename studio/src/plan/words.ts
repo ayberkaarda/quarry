@@ -48,6 +48,14 @@ export function shortTitle(block: Block, texts: Texts): string {
   return t(joinTitles[block.core.operation] ?? "step.join", { table: t("step.tables", { n: tables.length }) });
 }
 
+/** The title for a narrow label. A long word at its end would be cut, and a join look like a scan. */
+export function tightTitle(block: Block, texts: Texts): string {
+  const { t } = texts;
+  if (block.kind === "scan") return t("step.scan.tight", { table: block.table ?? "" });
+  if (block.kind !== "join" || (joinTitles[block.core.operation] ?? "step.join") !== "step.join") return shortTitle(block, texts);
+  return t("step.join.tight", { table: sideName(block, texts) });
+}
+
 /** The kind of a step in a sentence, such as "join". */
 export const kindName = (block: Block, { t }: Texts): string => t(`kind.${block.kind}`);
 
@@ -219,16 +227,28 @@ export function groupsOf(model: Model, texts: Texts): Group[] {
   return [...groups.values()].sort((a, b) => b.milliseconds - a.milliseconds);
 }
 
+/** A step that comes several times and took more in all than the slowest single one. */
+function repeated(model: Model, texts: Texts): Group | null {
+  const [group] = groupsOf(model, texts);
+  return group && group.blocks.length > 1 && model.slowest && group.milliseconds > model.slowest.milliseconds ? group : null;
+}
+
+/** The step to look at first, which is the one that the headline speaks of. */
+export function lead(model: Model, texts: Texts): Block {
+  const group = repeated(model, texts);
+  if (group) return group.blocks.reduce((most, block) => (block.milliseconds > most.milliseconds ? block : most));
+  return model.slowest ?? model.root;
+}
+
 /** The one thing to know about a plan that has run. */
 export function headline(model: Model, texts: Texts): string {
   const { t, time, count, wholePercent } = texts;
   const all = model.milliseconds;
-  const [group] = groupsOf(model, texts);
-  if (!group || !model.slowest || all <= 0) return t("head.quick", { time: time(all) });
-  const [first] = group.blocks;
-  if (group.blocks.length > 1 && first && group.milliseconds > model.slowest.milliseconds) {
+  if (!model.slowest || all <= 0) return t("head.quick", { time: time(all) });
+  const group = repeated(model, texts);
+  if (group) {
     return t("head.repeated", {
-      kind: kindName(first, texts),
+      kind: kindName(lead(model, texts), texts),
       times: word(group.blocks.length, texts),
       part: all < 10 ? texts.milliseconds(group.milliseconds) : count(group.milliseconds),
       all: all < 10 ? time(all) : `${count(all)}\u00a0ms`,

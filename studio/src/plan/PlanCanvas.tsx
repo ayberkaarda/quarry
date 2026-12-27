@@ -4,7 +4,7 @@ import { useTexts } from "../i18n/context.tsx";
 import { Chevron, Triangle } from "../ui/marks.tsx";
 import { thinBelow, type Edge, type Layout, type Level, type Shape } from "./layout.ts";
 import { below, inputsOf, nameOfPart, type Block, type Model } from "./model.ts";
-import { spoken, shortTitle, title, verdict } from "./words.ts";
+import { lead, spoken, shortTitle, tightTitle, title, verdict } from "./words.ts";
 
 /** How much is written next to a step. "full" is the plan with one line of steps. */
 export type Detail = Level | "full" | "pair";
@@ -164,7 +164,7 @@ function Label({ shape, detail, model }: { shape: Shape; detail: Detail; model: 
   const texts = useTexts();
   const { t, count, milliseconds, time } = texts;
   const { block, form } = shape;
-  const name = title(block, texts);
+  const name = detail === 0 || detail === 1 ? tightTitle(block, texts) : title(block, texts);
   const wrong = block.mark !== "fine";
   const own = block.mark === "own";
   const mark = wrong && (
@@ -175,7 +175,7 @@ function Label({ shape, detail, model }: { shape: Shape; detail: Detail; model: 
   );
   const rows =
     block.came === null ? (
-      <span className="whitespace-nowrap text-second">{t("rows.expected", { n: block.expected })}</span>
+      <span className="text-second">{t("rows.expected", { n: block.expected })}</span>
     ) : (
       <>
         <span className="text-second">{count(block.expected)} →</span> {count(block.came)}
@@ -201,9 +201,8 @@ function Label({ shape, detail, model }: { shape: Shape; detail: Detail; model: 
       <>
         <span
           className={`max-w-full truncate leading-[18px] ${form === "bar" ? "text-sm font-semibold" : "text-sm"}`}
-         
         >
-          {form === "bar" ? shortTitle(block, texts) : block.tables.join(" ⋈ ")}
+          {form === "bar" ? (shape.label.width < 130 ? tightTitle : shortTitle)(block, texts) : block.tables.join(" ⋈ ")}
         </span>
         {(form === "bar" || inputsOf(block).length > 0) && (
           <span className="mono text-[13px] leading-[17px]">{time(subtreeTime(block, form))}</span>
@@ -245,7 +244,6 @@ function Label({ shape, detail, model }: { shape: Shape; detail: Detail; model: 
     <>
       <span
         className={`max-w-full truncate leading-[18px] ${detail === 0 ? "text-[13px]" : "text-sm"} ${own ? "font-bold" : ""}`}
-       
       >
         <span data-name="">{name}</span>
         {detail > 0 && model.ran && (
@@ -300,6 +298,7 @@ interface DrawingProps {
 
 const Drawing = memo(function Drawing({ layout, model, detail, framed, onSelect, texts }: DrawingProps) {
   const { shapes, edges, width, height } = layout;
+  const speaks = useMemo(() => title(lead(model, texts), texts), [model, texts]);
   return (
     <svg width={width} height={height} aria-hidden="true" className="absolute inset-0">
       {edges.map((edge) => (
@@ -334,7 +333,7 @@ const Drawing = memo(function Drawing({ layout, model, detail, framed, onSelect,
               strokeDasharray={bar.width > 10 ? "6 4" : undefined}
             />
           )}
-          {model.ran && <BarText block={block} form={form} bar={bar} model={model} detail={detail} texts={texts} />}
+          {model.ran && <BarText block={block} form={form} bar={bar} model={model} detail={detail} texts={texts} speaks={speaks} />}
         </g>
       ))}
     </svg>
@@ -348,7 +347,8 @@ function BarText({
   model,
   detail,
   texts,
-}: Pick<Shape, "block" | "form" | "bar"> & Pick<DrawingProps, "model" | "detail" | "texts">) {
+  speaks,
+}: Pick<Shape, "block" | "form" | "bar"> & Pick<DrawingProps, "model" | "detail" | "texts"> & { speaks: string }) {
   const { t, time, milliseconds } = texts;
   const x = bar.x + bar.width / 2;
   const y = bar.y + bar.height / 2;
@@ -368,8 +368,8 @@ function BarText({
       </>
     );
   }
-  // The slowest step says it itself. In a plan with equal parts so does each of the others that are as slow.
-  const slow = block.milliseconds >= (model.slowest?.milliseconds ?? Infinity) * 0.85;
+  // The step of the headline says its time itself, in each part of the plan, and so does the slowest one.
+  const slow = block === model.slowest || title(block, texts) === speaks;
   if (detail === "pair" || form !== "bar" || !slow || bar.height < 40) return null;
   if (detail === 0) {
     return (

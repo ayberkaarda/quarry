@@ -69,6 +69,8 @@
   "step.join.single": "{table} tekil birleşimi",
   "step.join.mark": "{table} işaret birleşimi",
   "step.join.cross": "{table} çapraz birleşimi",
+  "step.scan.tight": "{table} okuma",
+  "step.join.tight": "{table} ⋈",
   "step.tables": "{n} tablo",
   "step.top": "İlk {count}",
   "step.limit": "Baştan {count}",

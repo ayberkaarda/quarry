@@ -69,6 +69,8 @@
   "step.join.single": "Single join {table}",
   "step.join.mark": "Mark join {table}",
   "step.join.cross": "Cross join {table}",
+  "step.scan.tight": "Scan {table}",
+  "step.join.tight": "Join {table}",
   "step.tables": "{n} tables",
   "step.top": "Top {count}",
   "step.limit": "First {count}",

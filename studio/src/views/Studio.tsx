@@ -7,7 +7,7 @@ import { isSimple } from "../plan/layout.ts";
 import { below, createModel, nameOfPart, type Block, type Model } from "../plan/model.ts";
 import { partName } from "../plan/PlanCanvas.tsx";
 import type { PlanDocument } from "../plan/types.ts";
-import { explain, groupsOf, headline, subtitle, title, type Group } from "../plan/words.ts";
+import { explain, groupsOf, headline, lead, subtitle, title, type Group } from "../plan/words.ts";
 import { useStudio, useStudioState } from "../state/context.tsx";
 import type { Finished, OpenFile, Run } from "../state/studio.ts";
 import { ProgressMark } from "../ui/marks.tsx";
@@ -111,10 +111,12 @@ function Messages({ finished }: { finished: Finished }) {
   );
 }
 
-/** Which step somebody looks at. It is the slowest one until another one is chosen. */
+/** Which step somebody looks at. It is the one of the headline until another one is chosen. */
 function useSelection(model: Model) {
+  const texts = useTexts();
   const [chosen, choose] = useState<number | null>(null);
-  const block = (chosen === null ? null : model.byStep.get(chosen)) ?? model.slowest ?? model.root;
+  const first = useMemo(() => lead(model, texts), [model, texts]);
+  const block = (chosen === null ? null : model.byStep.get(chosen)) ?? first;
   return { block, choose: (next: Block) => { choose(next.id); } };
 }
 
@@ -328,7 +330,7 @@ function TimeByStep({ model, selected, onSelect }: { model: Model; selected: Blo
             }}
             className="flex h-[34px] w-full items-center gap-3 border-b border-rule px-2 text-left text-sm hover:bg-selected aria-pressed:bg-white aria-pressed:font-semibold aria-pressed:outline-2 aria-pressed:-outline-offset-2 aria-pressed:outline-ink"
           >
-            <span className="w-[108px] flex-none truncate" title={one.name}>
+            <span className="w-[124px] flex-none truncate" title={one.name}>
               {one.name}
             </span>
             <span className="flex-1">
