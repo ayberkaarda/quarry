@@ -437,6 +437,8 @@ def compare_with(connection, ours: dict | str, query: str, where: str, parts: di
     try:
         compare(ours, connection, query)
     except AssertionError as error:
+        if has_other_nulls_only(ours, connection, query):
+            return "another type of the year of a null", f"{where}\n{error}"
         if "DECIMAL(38," in str(error) and has_other_digits_only(ours, connection, query):
             return "another type of a wide decimal", f"{where}\n{error}"
         connection.execute("pragma disable_optimizer")
@@ -456,6 +458,28 @@ def is_right_in_stages(connection, ours: dict, query: str, parts: dict) -> bool:
     try:
         compare(ours, connection, Reasons(connection, query, parts).staged_query())
     except (AssertionError, duckdb.Error):
+        return False
+    return True
+
+
+def has_other_nulls_only(ours: dict, connection, query: str) -> bool:
+    """Whether nothing differs but a BIGINT that is a DOUBLE in DuckDB and null in all rows."""
+    names = [column[0] for column in connection.execute(query).description]
+    types = [expected_type(str(column[1])) for column in connection.description]
+    casts = []
+    for number, (column, name) in enumerate(zip(ours["columns"], types, strict=True)):
+        if column["type"] == name:
+            casts.append(names[number])
+            continue
+        if (column["type"], name) != ("BIGINT", "DOUBLE") or any(
+            row[number] is not None for row in ours["rows"]
+        ):
+            return False
+        casts.append(f"cast({names[number]} as bigint) as {names[number]}")
+    order = " order by " + query.rpartition(" order by ")[2] if is_ordered(query) else ""
+    try:
+        compare(ours, connection, f"select {', '.join(casts)} from ({query}) as q{order.split(' limit ')[0]}")
+    except AssertionError:
         return False
     return True
 
@@ -508,6 +532,7 @@ GOOD = {
     "error only in DuckDB, for a product that fits",
     "error only in the engine, beside a null",
     "another type of a wide decimal",
+    "another type of the year of a null",
     "DuckDB disagrees with itself",
     "division by zero",
     "year out of range",

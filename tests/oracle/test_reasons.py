@@ -65,3 +65,11 @@ def test_a_key_that_is_too_large():
     conditions = ["x.k = y.k", "(y.i + 1) = x.i"]
     query = f"select x.k as c0 from a as x join b as y on {' and '.join(conditions)}"
     assert kind_of(query, result(), conditions) in GOOD
+
+
+def test_another_type_only_for_nulls():
+    query = "select extract(year from nullif(date '2026-12-31', date '2026-12-31')) as c0 from a as x"
+    columns = [{"name": "c0", "type": "BIGINT"}]
+    assert kind_of(query, {"columns": columns, "rows": [[None], [None]]}, []) in GOOD
+    assert kind_of(query, {"columns": columns, "rows": [[None], [1]]}, []) not in GOOD
+    assert kind_of(query, {"columns": columns, "rows": [[None]]}, []) not in GOOD

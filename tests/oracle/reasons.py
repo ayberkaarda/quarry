@@ -16,6 +16,7 @@ VALUES = re.compile(
     r"|error: division by zero: "
 )
 MEMORY = re.compile(r"out of memory: .+ needs ")
+PARTNERS = ("has_x and has_y", "not has_x", "not has_y")
 OPERATORS = r"<=|>=|<>|\|\||[-+*/%=<>]|not between|between|and|not in|in|like"
 
 
@@ -119,9 +120,10 @@ class Reasons:
             return
         self.staged = True
         conditions = list(self.parts["conditions"])
-        if with_where and self.parts["word"] == "join":
+        if with_where:
             # The planner moves conditions that can never fail to the front, also those of WHERE.
-            conditions += split(self.parts["where"], "and") if self.parts["where"] else []
+            if self.parts["word"] == "join" and self.parts["where"]:
+                conditions += split(self.parts["where"], "and")
             conditions.sort(key=lambda text: self.fails(f"select {text} from a as x, b as y"))
         condition = "true"
         for part in reversed(conditions):
@@ -129,8 +131,9 @@ class Reasons:
         # A null is equal to nothing, so then there are no pairs, and no key has to be computed.
         if any(self.is_never_true(part) for part in self.parts["conditions"]):
             condition = "false"
+        partners = "x.rowid is not null as has_x, y.rowid is not null as has_y"
         join = f"a as x {self.parts['word']} b as y on {condition}"
-        self.connection.execute(f"create temp table joined as select x, y from {join}")
+        self.connection.execute(f"create temp table joined as select x, y, {partners} from {join}")
         self.rows = "joined"
 
     def is_never_true(self, condition: str) -> bool:
@@ -172,7 +175,7 @@ class Reasons:
 
     def has_rows(self, rows: str, condition: str, test: str) -> bool:
         return (
-            self.one(f"select count(*) from (select 1 from {rows} where {condition} and ({test})) as q") > 0
+            self.one(f"select count(*) from (select 1 from {rows} where ({condition}) and ({test})) as q") > 0
         )
 
     def of_error(self, error: str) -> str | None:
@@ -242,9 +245,12 @@ class Reasons:
 
     def is_skipped(self, own: str, others: list[str], rows: str, condition: str) -> bool:
         """Whether DuckDB finds the error too if it has to compute this side, and the other one is null."""
-        return any(self.is_null(rows, condition, other) for other in others) and self.fails(
-            f"select {own} from {rows} where {condition}"
-        )
+        parts = [condition]
+        if rows == "joined":
+            # Rows without a partner come after the others and are computed for themselves.
+            parts = [f"({condition}) and {pair}" for pair in PARTNERS]
+        bad = [part for part in parts if self.fails(f"select {own} from {rows} where {part}")]
+        return bool(bad) and all(any(self.is_null(rows, part, other) for other in others) for part in bad)
 
 
 def words(text: str, begin: int):
