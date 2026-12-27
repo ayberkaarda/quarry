@@ -175,8 +175,11 @@ class Reasons:
             if self.parts["word"] == "join" and self.parts["where"]:
                 conditions += split(self.parts["where"], "and")
             conditions.sort(key=lambda text: self.fails(f"select {text} from a as x, b as y"))
+        # For an inner join each one can be a step of its own. DuckDB computes the left side of IN (SELECT ...)
+        # before a CASE around it.
+        steps = conditions[1:] if self.parts["word"] == "join" else []
         condition = "true"
-        for part in reversed(conditions):
+        for part in reversed(conditions[:1] if steps else conditions):
             condition = f"case when {part} then {condition} else false end"
         # A null is equal to nothing, so then there are no pairs, and no key has to be computed.
         if any(self.is_never_true(part) for part in self.parts["conditions"]):
@@ -184,6 +187,10 @@ class Reasons:
         partners = "x.rowid is not null as has_x, y.rowid is not null as has_y"
         join = f"a as x {self.parts['word']} b as y on {condition}"
         self.connection.execute(f"create temp table joined as select x, y, {partners} from {join}")
+        for part in steps:
+            self.connection.execute(
+                f"create or replace temp table joined as select * from joined where {part}"
+            )
         self.rows = "joined"
 
     def is_never_true(self, condition: str) -> bool:
