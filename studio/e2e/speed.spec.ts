@@ -1,9 +1,10 @@
-import { expect, Studio, test } from "./page.ts";
+import { expect, slower, Studio, test } from "./page.ts";
 
 /** The times between the frames that the browser drew while `move` ran, from the shortest to the longest. */
 const between = (values: number[], share: number) => values[Math.min(values.length - 1, Math.floor(values.length * share))] ?? 0;
 
 test("a large plan moves and zooms at 60 frames per second", async ({ page }) => {
+  test.skip(slower > 1, "a slowed page has other limits");
   const studio = await (await Studio.open(page)).ready();
   await studio.choose("every-region");
   await studio.run();
