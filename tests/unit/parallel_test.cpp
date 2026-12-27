@@ -1,5 +1,6 @@
 #include "engine/api/database.hpp"
 #include "engine/common/text.hpp"
+#include "engine/common/workers.hpp"
 #include "engine/storage/spill.hpp"
 #include "folder.hpp"
 
@@ -723,7 +724,8 @@ TEST_CASE("the plan counts what a worker did before an error that a LIMIT does n
             ++errors;
     }
     INFO(errors << " rounds had the error");
-    CHECK(errors > 0);
+    // With one thread, as in the browser, nobody works on a morsel that is not needed.
+    CHECK((errors > 0) == Workers::has_threads());
 }
 
 TEST_CASE("an error of rows without an order is looked for once more") {
