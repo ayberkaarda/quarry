@@ -167,6 +167,7 @@ function Label({ shape, detail, model }: { shape: Shape; detail: Detail; model: 
   const name = detail === 0 || detail === 1 ? tightTitle(block, texts) : title(block, texts);
   const wrong = block.mark !== "fine";
   const own = block.mark === "own";
+  const timed = model.ran && block.ending !== "not run";
   const mark = wrong && (
     <span className={`flex items-center gap-1.5 text-[13px] leading-[17px] ${own ? "font-bold" : ""}`}>
       <Triangle filled={own} down={block.ratio < 1} />
@@ -187,7 +188,7 @@ function Label({ shape, detail, model }: { shape: Shape; detail: Detail; model: 
       <>
         <span className="max-w-full truncate text-[15px] leading-[18px]">
           <b data-name="" className="font-semibold">{name}</b>
-          {model.ran && <span className="mono ml-2 text-[13px]">{time(block.milliseconds)}</span>}
+          {timed && <span className="mono ml-2 text-[13px]">{time(block.milliseconds)}</span>}
         </span>
         <span className="mono text-[13px] leading-[17px]">{rows}</span>
         {model.ran &&
@@ -246,12 +247,15 @@ function Label({ shape, detail, model }: { shape: Shape; detail: Detail; model: 
         className={`max-w-full truncate leading-[18px] ${detail === 0 ? "text-[13px]" : "text-sm"} ${own ? "font-bold" : ""}`}
       >
         <span data-name="">{name}</span>
-        {detail > 0 && model.ran && (
+        {detail > 0 && timed && (
           <span className="mono ml-2 text-[13px] font-normal">{milliseconds(block.milliseconds)}</span>
         )}
       </span>
       {detail === 2 && <span className="mono text-[13px] leading-[17px]">{rows}</span>}
       {mark}
+      {detail > 0 && model.ran && block.ending !== "complete" && (
+        <span className="text-[13px] leading-[17px] text-second">{verdict(block, texts)}</span>
+      )}
     </>
   );
 }

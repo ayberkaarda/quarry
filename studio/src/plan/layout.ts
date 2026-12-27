@@ -109,8 +109,8 @@ export function layoutRoomy(model: Model, { width, height, clear }: RoomyOptions
   const chain = spineOf(model.root);
   const bar = { x: 270 * scale, width: 180 * scale };
   const top = clear > 0 ? 92 : 40;
-  // Without times the inputs at the side end a little below the last step.
-  const room = height - top - (model.ran ? 28 : 48);
+  // The name of the last step is higher than a thin step. Without times the inputs at the side end a little below it.
+  const room = height - top - (model.ran ? 42 : 48);
   const measures = measure(model, {
     ran: model.ran,
     room: room * 0.27,
@@ -126,6 +126,7 @@ export function layoutRoomy(model: Model, { width, height, clear }: RoomyOptions
   const edges: Edge[] = [];
   let y = top;
   let sideFrom = clear;
+  const layoutEnd = height - 12;
   chain.forEach((block, index) => {
     const own = heights[index] ?? thinStep;
     const next = heights[index + 1] ?? 0;
@@ -140,8 +141,10 @@ export function layoutRoomy(model: Model, { width, height, clear }: RoomyOptions
     const end = y + own;
     for (const side of block.sides) {
       const height = heightOf(side, measures);
-      const from = Math.max(end + clamp(gap, 60, 110) * 1.15, sideFrom);
-      sideFrom = from + Math.max(height, 3) + 70;
+      // Nearer to its step if its name would be below the end of the screen.
+      const last = layoutEnd - Math.max(height, height / 2 + 29);
+      const from = Math.max(Math.min(end + clamp(gap, 60, 110) * 1.15, Math.max(end + 40, last)), sideFrom);
+      sideFrom = from + Math.max(height, 3) + 65;
       const stub = { x: 560 * scale, y: from, width: 60 * scale, height };
       const labelX = stub.x + stub.width + 12;
       shapes.push({
