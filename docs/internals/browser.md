@@ -57,7 +57,7 @@ An AMD Ryzen 5 7600 with Windows 11, 2026-12-27. `just e2e` measures the times a
 | `quarry.wasm`, unpacked | 2.57 MB | |
 | `quarry.mjs`, with gzip | 4 KB | |
 | From the ready engine to the first rows: make 750,000 sample rows and run a query | 0.25 s | 1 s |
-| From `cancel` to the end of the query, 8 moments | 3 to 24 ms | 100 ms |
+| From `cancel` to the end of the query, 8 moments | 3 to 25 ms | 100 ms |
 
 The times are those of headless Chromium, build 1260 of Playwright. Firefox and WebKit take 0.21 and 0.18 s to the first rows, and at most 20 and
 44 ms for a cancel. Only Chromium is part of `just e2e`; `QUARRY_BROWSERS` names others.

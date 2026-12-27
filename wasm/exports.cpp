@@ -27,14 +27,13 @@ using namespace quarry;
 
 /// Asking takes much longer than the loops need between two questions.
 constexpr double milliseconds_between_questions = 20;
+double last_question = 0; // or the beginning of the request
 
 bool poll() {
-    static double last = 0;
-    const double now = emscripten_get_now();
-    if (now - last < milliseconds_between_questions)
+    if (emscripten_get_now() - last_question < milliseconds_between_questions)
         return false;
     const bool result = ask_if_cancelled() != 0;
-    last = emscripten_get_now();
+    last_question = emscripten_get_now();
     return result;
 }
 
@@ -73,6 +72,7 @@ template <class Request>
 int ask(Request request) {
     reply = {};
     token().reset();
+    last_question = emscripten_get_now();
     const std::vector<std::string> texts = take_arguments();
     return answer(guarded([&] { return request(texts); }), texts.empty() ? std::string_view() : texts[0]);
 }
