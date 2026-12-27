@@ -70,7 +70,7 @@ addEventListener("fetch", (event) => {
   event.respondWith(
     caches
       .open(name)
-      .then((cache) => cache.match(wanted, { ignoreSearch: true }))
+      .then((cache) => cache.match(wanted, { ignoreSearch: true, ignoreVary: true }))
       .then((found) => found ?? fetch(request)),
   );
 });
