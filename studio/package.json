@@ -13,7 +13,8 @@
     "test": "vitest run",
     "e2e": "playwright test",
     "engine": "node scripts/engine.ts",
-    "examples": "node scripts/examples.ts"
+    "examples": "node scripts/examples.ts",
+    "documents": "node scripts/documents.ts"
   },
   "dependencies": {
     "@codemirror/autocomplete": "6.20.4",
