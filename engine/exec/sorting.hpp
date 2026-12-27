@@ -11,7 +11,8 @@ namespace quarry::exec {
 /// Sorts like std::sort, but asks `check` every few milliseconds whether it has to stop.
 template <class T, class Less, class Check>
 [[nodiscard]] Result<void> sort_checked(std::vector<T>& values, Less less, Check check) {
-    static constexpr std::size_t run = 32'768;
+    // Rows with long texts that begin in the same way take about a microsecond each.
+    static constexpr std::size_t run = 8'192;
     for (std::size_t begin = 0; begin < values.size(); begin += run) {
         QUARRY_CHECK(check());
         const auto first = values.begin() + static_cast<std::ptrdiff_t>(begin);

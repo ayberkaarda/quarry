@@ -3,6 +3,7 @@
 #include "engine/common/guard.hpp"
 #include "engine/exec/kernels.hpp"
 #include "engine/exec/partitions.hpp"
+#include "engine/exec/sorting.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -15,7 +16,7 @@ namespace quarry::exec {
 
 namespace {
 
-/// A run of this size is sorted in a few milliseconds, and its entries fit in the cache of a core.
+/// The entries of a run of this size fit in the cache of a core.
 constexpr std::size_t run_rows = 65'536;
 /// The rows that one worker merges at once.
 constexpr std::size_t merge_rows = 65'536;
@@ -303,8 +304,7 @@ class SortStage::SortSink : public Sink {
             return {};
         if (best_ != 0)
             QUARRY_CHECK(keep_best());
-        QUARRY_CHECK(worker_.check());
-        std::ranges::sort(entries_, less());
+        QUARRY_CHECK(sort_checked(entries_, less(), [this] { return worker_.check(); }));
         const std::size_t count = entries_.size();
         rows_->settle();
         stage_.add({.rows = std::exchange(rows_, nullptr),
@@ -369,7 +369,13 @@ class Merger {
 /// all rows of the one before.
 class SortStage::MemorySource : public Source {
   public:
-    explicit MemorySource(SortStage& stage) : stage_(stage) {
+    explicit MemorySource(SortStage& stage) : stage_(stage) {}
+
+    /// Finds the ranges. There are more of them and more runs if there are more rows, so many workers
+    /// do it.
+    [[nodiscard]] Result<void> cut() {
+        SortStage& stage = stage_;
+        const WorkOptions work{stage.execution_.options().workers, stage.execution_.options().cancel};
         std::size_t rows = 0;
         for (const Run& run : stage.runs_)
             rows += run.count;
@@ -383,10 +389,12 @@ class SortStage::MemorySource : public Source {
                 samples.push_back(run.entries[index]);
         }
         const auto less = [&](const Entry& a, const Entry& b) { return stage.order_.before(a, b); };
-        std::ranges::sort(samples, less);
+        QUARRY_CHECK(sort_checked(samples, less, [&] { return work.check(); }));
         begins_.resize(ranges + 1, std::vector<std::size_t>(stage.runs_.size()));
         firsts_.resize(ranges + 1);
-        for (std::size_t range = 1; range <= ranges; ++range) {
+        QUARRY_CHECK(quarry::run_tasks(work.workers, ranges, [&](std::size_t task) -> Result<void> {
+            const std::size_t range = task + 1;
+            QUARRY_CHECK(work.check());
             for (std::size_t run = 0; run < stage.runs_.size(); ++run) {
                 const std::vector<Entry>& entries = stage.runs_[run].entries;
                 begins_[range][run] = range == ranges
@@ -397,7 +405,9 @@ class SortStage::MemorySource : public Source {
                                                 entries.begin());
                 firsts_[range] += begins_[range][run];
             }
-        }
+            return {};
+        }));
+        return {};
     }
 
     [[nodiscard]] std::uint64_t morsels() const override { return firsts_.size() - 1; }
@@ -619,6 +629,8 @@ SortStage::SortStage(Execution& execution, std::string_view name, std::vector<So
 
 SortStage::~SortStage() {
     execution_.free_parts(memory_.used(), runs_.size(), [this](std::size_t run) { runs_[run] = Run(); });
+    for (Run& run : runs_)
+        run.claim.free(std::move(run.entries));
 }
 
 Result<SinkPtr> SortStage::open(Worker& worker) { return std::make_unique<SortSink>(*this, worker); }
@@ -708,8 +720,7 @@ Result<void> SortStage::write(Run& run, OperatorMemory& space) {
     files_.give_back(file);
     QUARRY_CHECK(std::move(done));
     run.rows.reset();
-    run.entries = {};
-    run.claim.clear();
+    run.claim.free(std::exchange(run.entries, {}));
     return {};
 }
 
@@ -763,6 +774,7 @@ DataChunk SortStage::chunk_of(std::span<const std::byte* const> rows) const {
 Result<void> SortStage::finish(Stage& next) {
     if (spilled_runs_ == 0) {
         MemorySource source(*this);
+        QUARRY_CHECK(source.cut());
         QUARRY_CHECK(execution_.run(source, next));
     } else {
         // The rest goes to the file too, so that all runs are read in the same way.
