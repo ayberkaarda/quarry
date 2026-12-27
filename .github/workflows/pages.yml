@@ -1,0 +1,62 @@
+name: pages
+
+# Puts the studio of the main branch on GitHub Pages. The settings of the repository need "GitHub Actions" as the
+# source of the pages.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A deployment that has begun is not stopped half way.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/build/packages
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 12.30.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.15.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: packages-browser-${{ hashFiles('vcpkg.json', 'cmake/**', 'scripts/dev.py') }}
+      - run: mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+      - run: python3 scripts/dev.py setup browser
+      - run: python3 scripts/dev.py build browser
+      - run: pnpm --dir studio install --frozen-lockfile
+      - run: pnpm --dir studio engine
+      # The page finds its files from any folder, and the browser tests run it below /quarry/ like here.
+      - run: pnpm --dir studio build
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: studio/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
