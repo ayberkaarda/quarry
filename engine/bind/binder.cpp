@@ -898,11 +898,11 @@ Result<storage::TablePtr> find_table(const sql::Name& name, const storage::Catal
     for (const auto& table : tables)
         names.push_back(table->name);
     const std::string_view close = closest_name(name.text, names);
-    return fail(ErrorCode::binding, std::format("there is no table {}", name.text),
-                names.empty()   ? "load a CSV file or use CREATE TABLE first"
-                : close.empty() ? ""
-                                : std::format("did you mean {}?", close),
-                name.where);
+    if (close.empty()) {
+        return fail(ErrorCode::binding, std::format("there is no table {}", name.text),
+                    names.empty() ? "load a CSV file or use CREATE TABLE first" : "", name.where);
+    }
+    return unknown_name(std::format("there is no table {}", name.text), close, name.where);
 }
 
 Result<PlanPtr> bind_query(const sql::Query& query, std::string_view text,

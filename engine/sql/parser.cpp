@@ -1,5 +1,6 @@
 #include "engine/sql/parser.hpp"
 
+#include "engine/common/text.hpp"
 #include "engine/sql/token.hpp"
 
 #include <algorithm>
@@ -1084,6 +1085,22 @@ Result<Statement> parse_one(std::string_view text) {
         return std::move(statements.front());
     return fail(ErrorCode::syntax,
                 statements.empty() ? "the query is empty" : "only one statement can be run at a time");
+}
+
+std::string name_text(std::string_view name) {
+    const auto is_plain = [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+    };
+    if (!name.empty() && !(name.front() >= '0' && name.front() <= '9') &&
+        std::ranges::all_of(name, is_plain) && !std::ranges::binary_search(reserved, lower_case(name)))
+        return std::string(name);
+    std::string result = "\"";
+    for (const char c : name) {
+        if (c == '"')
+            result += '"';
+        result += c;
+    }
+    return result + '"';
 }
 
 Result<TypeName> parse_type(std::string_view text) {

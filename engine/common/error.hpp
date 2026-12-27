@@ -31,11 +31,23 @@ struct SourceRange {
     friend bool operator==(const SourceRange&, const SourceRange&) = default;
 };
 
+/// Why the memory limit of a query was too small.
+struct MemoryNeed {
+    std::string step;            // as in "GROUP BY"
+    std::uint64_t needed = 0;    // at once
+    std::uint64_t available = 0; // what was left for the step
+    std::uint64_t limit = 0;
+
+    friend bool operator==(const MemoryNeed&, const MemoryNeed&) = default;
+};
+
 struct Error {
     ErrorCode code;
     std::string message;
     std::string hint{};
     std::optional<SourceRange> where{};
+    std::string replacement{}; // SQL that can take the place of `where`, or empty
+    std::optional<MemoryNeed> memory{};
 
     friend bool operator==(const Error&, const Error&) = default;
 };
@@ -45,13 +57,14 @@ using Result = std::expected<T, Error>;
 
 [[nodiscard]] inline std::unexpected<Error> fail(ErrorCode code, std::string message, std::string hint = {},
                                                  std::optional<SourceRange> where = {}) {
-    return std::unexpected(Error{code, std::move(message), std::move(hint), where});
+    return std::unexpected(
+        Error{.code = code, .message = std::move(message), .hint = std::move(hint), .where = where});
 }
 
 } // namespace quarry
 
-/// Hands an error on to the caller. Exceptions are not used, because the browser
-/// build would become larger and slower with them.
+/// Hands an error on to the caller. Errors are never exceptions. Only the standard library throws, see
+/// guard.hpp.
 #define QUARRY_CHECK(...)                                                                                    \
     do {                                                                                                     \
         if (auto checked_result = (__VA_ARGS__); !checked_result) {                                          \

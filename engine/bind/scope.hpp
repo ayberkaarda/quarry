@@ -28,6 +28,10 @@ struct CommonTables {
 };
 
 /// The columns that a name can mean.
+/// An error about a name. `close` is one that could be meant, or empty.
+[[nodiscard]] std::unexpected<Error> unknown_name(std::string message, std::string_view close,
+                                                  SourceRange where);
+
 struct Scope {
     struct Entry {
         std::string table; // empty for a column of no single table
