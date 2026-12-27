@@ -44,5 +44,6 @@ def description(before: float) -> str:
     return (
         f"{processor()} with {os.cpu_count()} threads, {memory()}, {platform.system()} {platform.release()}. "
         f"{version.stdout.strip()}, built by {compiler()}, DuckDB {duckdb.__version__}, "
-        f"{date.today().isoformat()}. Before it began, other programs used {before:.0f} % of the processor."
+        f"{date.today().isoformat()}. Other programs used {before:.0f} % of the processor before it "
+        f"began, and {load():.0f} % after its end."
     )
