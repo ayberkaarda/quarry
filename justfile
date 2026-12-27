@@ -81,6 +81,12 @@ bench-optimiser *scales="0.1 1":
 bench-execution scale="1":
     {{python}} scripts/dev.py run uv run --project tests/oracle --locked python bench/execution.py {{scale}}
 
+# Put every target of the project next to its measured value, in docs/benchmarks/README.md. After the other two.
+bench-targets:
+    pnpm --dir studio engine
+    pnpm --dir studio build
+    {{python}} scripts/dev.py run uv run --project tests/oracle --locked python bench/targets.py
+
 # Measure compression and skipped segments, and write docs/benchmarks/storage.md. Needs `just engine`.
 bench-storage scale="0.1":
     {{python}} scripts/dev.py run uv run --project tests/oracle --locked python bench/storage.py {{scale}}
