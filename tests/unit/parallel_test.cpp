@@ -975,10 +975,20 @@ TEST_CASE("nothing is left in the folder for files") {
         CHECK(folder.count() == 1); // the folder of this database, without a file
         cancel.cancel_after(120);
         CHECK_FALSE(connection.query(sql));
-        for (const auto& entry : std::filesystem::directory_iterator(folder.file(""))) {
-            for (const auto& file : std::filesystem::directory_iterator(entry.path()))
-                CHECK(file.path().filename() == "lock");
-        }
+        // A query that is given up is taken apart in the background, and another thread closes its large
+        // files, so that no cancel waits for the disk. They are gone a moment later.
+        const auto files_left = [&] {
+            std::size_t files = 0;
+            for (const auto& entry : std::filesystem::directory_iterator(folder.file(""))) {
+                for (const auto& file : std::filesystem::directory_iterator(entry.path()))
+                    files += file.path().filename() == "lock" ? 0U : 1U;
+            }
+            return files;
+        };
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (files_left() != 0 && std::chrono::steady_clock::now() < until)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        CHECK(files_left() == 0);
     }
     CHECK(folder.count() == 0);
 }
