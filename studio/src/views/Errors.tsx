@@ -92,13 +92,20 @@ export function ErrorsView() {
             className="grid gap-x-6 gap-y-2.5 border-b border-rule py-3.5 wide:grid-cols-[157px_minmax(0,421px)_minmax(0,1fr)]"
           >
             <dt className="display text-xl leading-7 font-bold">{t(kind)}</dt>
-            <dd className="mono self-start overflow-x-auto bg-pane px-3 py-2.5 text-[13.5px] leading-6 whitespace-pre" tabIndex={0} role="group" aria-label={t("errors.place")}>
+            <dd className="min-w-0 self-start">
+              <div
+                className="mono overflow-x-auto bg-pane px-3 py-2.5 text-[13.5px] leading-6 whitespace-pre"
+                tabIndex={0}
+                role="group"
+                aria-label={t("errors.place")}
+              >
               {line !== undefined && <span className="mr-3 text-second">{line}</span>}
               {before}
               <mark className="border-b-3 border-ink bg-vermilion py-0.5 font-semibold text-ink">
                 {id === "long" ? t("errors.bytes", { n: Number(part) }) : part}
               </mark>
               {after}
+              </div>
             </dd>
             <dd>
               <p className="text-[17px] leading-6 font-semibold">

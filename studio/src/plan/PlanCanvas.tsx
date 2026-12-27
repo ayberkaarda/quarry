@@ -1,4 +1,4 @@
-import { memo, useMemo, type KeyboardEvent } from "react";
+import { Fragment, memo, useMemo, type KeyboardEvent } from "react";
 import type { Texts } from "../i18n/index.ts";
 import { useTexts } from "../i18n/context.tsx";
 import { Chevron, Triangle } from "../ui/marks.tsx";
@@ -31,9 +31,11 @@ export const PlanCanvas = memo(function PlanCanvas(props: Props) {
   const current = shown.find(({ block }) => block.id === selected) ?? shown[0];
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (!current || event.ctrlKey || event.metaKey || event.altKey) return;
-    const at = shown.indexOf(current);
-    const { block } = current;
+    const id = (event.target as HTMLElement).dataset["step"];
+    const focused = shown.find(({ block }) => String(block.id) === id);
+    if (!focused || event.ctrlKey || event.metaKey || event.altKey) return;
+    const at = shown.indexOf(focused);
+    const { block } = focused;
     const isFolded = folded?.has(block.id) ?? false;
     let next: Block | null | undefined;
     switch (event.key) {
@@ -78,28 +80,33 @@ export const PlanCanvas = memo(function PlanCanvas(props: Props) {
           const isSelected = block.id === selected;
           const strong = detail === "full" && isSelected ? "bg-selected outline-2 outline-ink" : "";
           const foldable = layout.heads.some((head) => head.block === block);
+          const box = { left: x, top: y, width, height };
+          const aligned = `absolute flex flex-col justify-center ${side === "left" ? "items-end text-right" : "items-start text-left"} ${detail === "full" ? "px-2" : ""}`;
+          // The name of the item says more than there is room for, so what is seen is a drawing next to it.
           return (
-            <div
-              key={block.id}
-              data-step={block.id}
-              role={onSelect ? "treeitem" : "listitem"}
-              aria-label={spoken(block, texts)}
-              {...(onSelect && {
-                "aria-level": level,
-                "aria-setsize": of,
-                "aria-posinset": at,
-                "aria-selected": isSelected,
-                tabIndex: block === current?.block ? 0 : -1,
-                onClick: () => {
-                  onSelect(block);
-                },
-              })}
-              {...(foldable && { "aria-expanded": !(folded?.has(block.id) ?? false) })}
-              className={`absolute flex flex-col justify-center focus-visible:z-10 focus-visible:outline-3 focus-visible:outline-focus ${side === "left" ? "items-end text-right" : "items-start text-left"} ${onSelect ? "group cursor-pointer" : ""} ${detail === "full" ? "px-2" : ""} ${strong}`}
-              style={{ left: x, top: y, width, height }}
-            >
-              <Label shape={shape} detail={detail} model={model} />
-            </div>
+            <Fragment key={block.id}>
+              <div
+                data-step={block.id}
+                role={onSelect ? "treeitem" : "listitem"}
+                aria-label={spoken(block, texts)}
+                {...(onSelect && {
+                  "aria-level": level,
+                  "aria-setsize": of,
+                  "aria-posinset": at,
+                  "aria-selected": isSelected,
+                  tabIndex: block === current?.block ? 0 : -1,
+                  onClick: () => {
+                    onSelect(block);
+                  },
+                })}
+                {...(foldable && { "aria-expanded": !(folded?.has(block.id) ?? false) })}
+                className={`peer absolute focus-visible:z-10 focus-visible:outline-3 focus-visible:outline-focus ${onSelect ? "cursor-pointer" : ""} ${strong}`}
+                style={box}
+              />
+              <div aria-hidden="true" className={`${aligned} pointer-events-none peer-hover:[&_[data-name]]:underline`} style={box}>
+                <Label shape={shape} detail={detail} model={model} />
+              </div>
+            </Fragment>
           );
         })}
       </div>
@@ -160,7 +167,6 @@ function Label({ shape, detail, model }: { shape: Shape; detail: Detail; model: 
   const name = title(block, texts);
   const wrong = block.mark !== "fine";
   const own = block.mark === "own";
-  const underlined = "group-hover:underline";
   const mark = wrong && (
     <span className={`flex items-center gap-1.5 text-[13px] leading-[17px] ${own ? "font-bold" : ""}`}>
       <Triangle filled={own} down={block.ratio < 1} />
@@ -169,7 +175,7 @@ function Label({ shape, detail, model }: { shape: Shape; detail: Detail; model: 
   );
   const rows =
     block.came === null ? (
-      <span className="text-second">{t("rows.expected", { n: block.expected })}</span>
+      <span className="whitespace-nowrap text-second">{t("rows.expected", { n: block.expected })}</span>
     ) : (
       <>
         <span className="text-second">{count(block.expected)} →</span> {count(block.came)}
@@ -179,8 +185,8 @@ function Label({ shape, detail, model }: { shape: Shape; detail: Detail; model: 
   if (detail === "full") {
     return (
       <>
-        <span className="max-w-full truncate text-[15px] leading-[18px]" title={name}>
-          <b className={`font-semibold ${underlined}`}>{name}</b>
+        <span className="max-w-full truncate text-[15px] leading-[18px]">
+          <b data-name="" className="font-semibold">{name}</b>
           {model.ran && <span className="mono ml-2 text-[13px]">{time(block.milliseconds)}</span>}
         </span>
         <span className="mono text-[13px] leading-[17px]">{rows}</span>
@@ -195,7 +201,7 @@ function Label({ shape, detail, model }: { shape: Shape; detail: Detail; model: 
       <>
         <span
           className={`max-w-full truncate leading-[18px] ${form === "bar" ? "text-sm font-semibold" : "text-sm"}`}
-          title={name}
+         
         >
           {form === "bar" ? shortTitle(block, texts) : block.tables.join(" ⋈ ")}
         </span>
@@ -209,7 +215,7 @@ function Label({ shape, detail, model }: { shape: Shape; detail: Detail; model: 
     if (detail === 0) return null;
     return (
       <>
-        <span className="max-w-full truncate text-[13px] leading-[17px]" title={name}>
+        <span className="max-w-full truncate text-[13px] leading-[17px]">
           {block.tables.join(", ")}
         </span>
         {detail === 2 && <span className="mono text-[13px] leading-[17px]">{count(block.came ?? block.expected)}</span>}
@@ -239,9 +245,9 @@ function Label({ shape, detail, model }: { shape: Shape; detail: Detail; model: 
     <>
       <span
         className={`max-w-full truncate leading-[18px] ${detail === 0 ? "text-[13px]" : "text-sm"} ${own ? "font-bold" : ""}`}
-        title={name}
+       
       >
-        <span className={underlined}>{name}</span>
+        <span data-name="">{name}</span>
         {detail > 0 && model.ran && (
           <span className="mono ml-2 text-[13px] font-normal">{milliseconds(block.milliseconds)}</span>
         )}

@@ -164,7 +164,7 @@ export function SqlEditor({ text, label, tables, marked, onChange, onRun }: Prop
   }, [tables]);
 
   useEffect(() => {
-    const attributes = EditorView.contentAttributes.of({ "aria-label": label, spellcheck: "false" });
+    const attributes = EditorView.contentAttributes.of({ "aria-label": label, spellcheck: "false", tabindex: "0" });
     view.current?.dispatch({ effects: parts.current.label.reconfigure(attributes) });
   }, [label]);
 
