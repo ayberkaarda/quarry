@@ -6,6 +6,7 @@ checksums    SHA256SUMS for all archives that are there
 notes TAG    the part of CHANGELOG.md for this version; fails if TAG is not the version of the project
 """
 
+import gzip
 import hashlib
 import io
 import os
@@ -49,12 +50,14 @@ def write_archive(name: str, files: dict[str, bytes], programs: tuple[str, ...] 
                 entry.external_attr = 0o644 << 16
                 archive.writestr(entry, content)
     else:
-        with tarfile.open(path, "w:gz", compresslevel=9) as archive:
+        tar = io.BytesIO()
+        with tarfile.open(fileobj=tar, mode="w") as archive:
             for file, content in sorted(files.items()):
                 entry = tarfile.TarInfo(f"{name}/{file}")
                 entry.size = len(content)
                 entry.mode = 0o755 if file in programs else 0o644
                 archive.addfile(entry, io.BytesIO(content))
+        path.write_bytes(gzip.compress(tar.getvalue(), 9, mtime=0))
     print(f"{path.name}: {len(files)} files, {path.stat().st_size:,} bytes")
 
 
