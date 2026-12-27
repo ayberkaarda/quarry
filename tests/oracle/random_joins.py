@@ -513,7 +513,7 @@ def fails_alone(connection, query: str, error: str, fails=None) -> bool:
     own = set(re.findall(r"\bas (\w+)", rows))
     failing = query[slice(*place)]
     kept = []
-    for part in conditions_of(split(conditions[0], "group")[0]) if conditions else []:
+    for part in conditions_of(split(conditions[0], "group|order")[0]) if conditions else []:
         if failing in part and len(split(before, "from")) > 1:
             break
         if set(re.findall(r"\b(x\d+)\.", part)) <= own | set(re.findall(r"\bas (x\d+)", part)):
@@ -570,16 +570,20 @@ def divides_by_zero(connection, query: str) -> bool:
         text, number = DIVISION.subn(r"case when \1 = 0 then error('zero') else 12 // \1 end", text)
     text = text.replace("12 // ", "12 / ")
     # A LIMIT without an order may take any rows, and DuckDB takes others. Its count does not need the values.
-    text = without_limit(text).replace("select count(*) from (", "select * from (", 1)
+    if (everything := without_limit(text)) != text:
+        text = everything.replace("select count(*) from (", "select * from (", 1)
+    # The other error that these queries can have must not come first.
+    connection.execute("set scalar_subquery_error_on_multiple_rows = false")
+    found = False
     for step in ("", "pragma disable_optimizer"):
         try:
             if step:
                 connection.execute(step)
             connection.execute(text).fetchall()
         except duckdb.Error as error:
-            if str(error).endswith("Error: zero"):
-                return True
-    return False
+            found = found or str(error).endswith("Error: zero")
+    connection.execute("set scalar_subquery_error_on_multiple_rows = true")
+    return found
 
 
 def is_right_without_optimiser(connection, query: str, ours: dict | str) -> str:

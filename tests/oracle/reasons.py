@@ -175,7 +175,7 @@ class Reasons:
             if self.parts["word"] == "join" and self.parts["where"]:
                 conditions += split(self.parts["where"], "and")
             conditions.sort(key=lambda text: self.fails(f"select {text} from a as x, b as y"))
-        # For an inner join each one can be a step of its own. DuckDB computes the left side of IN (SELECT ...)
+        # For an inner join each one can be a step of its own. DuckDB computes the left side of IN (SELECT)
         # before a CASE around it.
         steps = conditions[1:] if self.parts["word"] == "join" else []
         condition = "true"
