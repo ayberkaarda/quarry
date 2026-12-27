@@ -84,8 +84,9 @@ class GroupBy::Table {
     struct Passing;
     /// The table for rows without room. They are in a file after `flush`.
     [[nodiscard]] Table& passing();
+    /// False if there is none. With `keeps_one` also if a single group would have to be handed over for it.
     [[nodiscard]] Result<bool> make_room(std::span<const std::uint64_t> hashes,
-                                         std::span<const std::size_t> text_bytes);
+                                         std::span<const std::size_t> text_bytes, bool keeps_one = false);
     /// False if there is no room.
     [[nodiscard]] Result<bool> update_part(const std::vector<Vector>& keys,
                                            const std::vector<const Vector*>& inputs,

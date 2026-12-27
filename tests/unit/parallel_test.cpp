@@ -328,6 +328,35 @@ TEST_CASE("what one thread can do with a limit, many can do too") {
     CHECK(done > 120);
 }
 
+TEST_CASE("few groups with long texts need little memory for any number of rows") {
+    const Database plain = with_tables({.threads = 1});
+    REQUIRE(Connection(plain).query("create table texts as select n as id, n % 3 as g, "
+                                    "cast(n % 900 as varchar) || 'x' as s from numbers where n < 3000"));
+    for (int time = 0; time < 9; ++time) {
+        REQUIRE(Connection(plain).query("create table longer as select id, g, s || s as s from texts"));
+        REQUIRE(Connection(plain).query("drop table texts"));
+        REQUIRE(Connection(plain).query("create table texts as select id, g, s from longer"));
+        REQUIRE(Connection(plain).query("drop table longer"));
+    }
+    // Up to 2 KB each. A block has one of them, and the limit has room for few.
+    constexpr std::string_view sql = "select g, max(s), min(s), count(*) from texts group by g";
+    const std::string expected = text_of(Connection(plain).query(sql));
+    REQUIRE_FALSE(expected.starts_with("error"));
+    for (const std::uint64_t limit : {24U, 32U, 48U, 100U}) {
+        for (const std::size_t threads : {1U, 5U}) {
+            Database database({.threads = threads,
+                               .memory_limit = limit * kilobyte,
+                               .spill_files = std::make_shared<TestFiles>(),
+                               .morsel_rows = 10,
+                               .worker_memory = 1});
+            REQUIRE(database.create(plain.catalogue().find("texts")));
+            INFO(threads << " threads and " << limit << " KB");
+            const std::string text = text_of(Connection(database).query(sql));
+            CHECK(text.substr(0, 200) == expected.substr(0, 200));
+        }
+    }
+}
+
 TEST_CASE("long texts take the way through files too") {
     const Database plain = with_tables({.threads = 1});
     REQUIRE(Connection(plain).query("create table texts as select n as id, n % 7 as g, "

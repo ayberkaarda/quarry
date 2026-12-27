@@ -189,7 +189,7 @@ GroupBy::Table::Table(const GroupBy& groups, Partitions& partitions, OperatorMem
       writer_(partitions, memory), largest_(most_local), enough_bytes_(UINT64_MAX) {
     if (memory.is_limited()) {
         enough_bytes_ = std::max<std::uint64_t>(memory.promise() / (2 * partitions.writers()), 1);
-        while (largest_ > first_local && RowDirectory::cost_of(largest_) > enough_bytes_ / 4)
+        while (largest_ > 8 && RowDirectory::cost_of(largest_) > enough_bytes_ / 4)
             largest_ /= 2;
     }
 }
@@ -210,14 +210,18 @@ Result<void> GroupBy::Table::flush() {
 }
 
 Result<void> GroupBy::Table::finish() {
+    if (passing_ != nullptr)
+        QUARRY_CHECK(passing_->table.flush());
     QUARRY_CHECK(flush());
     directory_ = RowDirectory(memory_);
     return {};
 }
 
 Result<bool> GroupBy::Table::make_room(std::span<const std::uint64_t> hashes,
-                                       std::span<const std::size_t> text_bytes) {
-    if (writer_.bytes() > enough_bytes_)
+                                       std::span<const std::size_t> text_bytes, bool keeps_one) {
+    // To hand over a single group helps nobody: its next rows would have to be put together with it later.
+    const auto is_one = [&] { return keeps_one && directory_.count() == 1; };
+    if (writer_.bytes() > enough_bytes_ && !is_one())
         QUARRY_CHECK(flush());
     seen_ += hashes.size();
     while (directory_.room() < hashes.size()) {
@@ -227,8 +231,11 @@ Result<bool> GroupBy::Table::make_room(std::span<const std::uint64_t> hashes,
         if (now >= largest_ && largest_ < most_local_ever && !memory_.is_limited() &&
             seen_ < 2 * directory_.count())
             largest_ *= 4;
-        if (now < largest_ && directory_.grow(std::max({now * 2, first_local, hashes.size()})))
+        if (now < largest_ &&
+            directory_.grow(std::max({now * 2, std::min(first_local, largest_), hashes.size()})))
             continue;
+        if (is_one())
+            return false;
         if (directory_.count() > 0) {
             QUARRY_CHECK(flush());
         } else if (!directory_.grow(hashes.size())) {
@@ -237,6 +244,13 @@ Result<bool> GroupBy::Table::make_room(std::span<const std::uint64_t> hashes,
     }
     if (!memory_.is_limited() || writer_.try_reserve(hashes, text_bytes))
         return true;
+    while (is_one()) {
+        QUARRY_TRY_CONST(more, partitions_.spill_one());
+        if (!more)
+            return false;
+        if (writer_.try_reserve(hashes, text_bytes))
+            return true;
+    }
     QUARRY_CHECK(flush());
     return writer_.reserve(hashes, text_bytes);
 }
@@ -385,9 +399,16 @@ Result<void> GroupBy::Table::absorb(std::span<std::byte* const> rows) {
             continue;
         QUARRY_CHECK(PassingMemory::for_each_part(
             size, some_of(all_texts, begin, size), [&](std::size_t from, std::size_t count) -> Result<void> {
-                QUARRY_CHECK(passing().absorb_part(rows.subspan(begin + from, count),
-                                                   all_hashes.subspan(begin + from, count), {}));
-                return passing().flush();
+                // Rows come from blocks with few of them, or with one. If each of these went to the file
+                // alone, rows of the same group would never meet. With two of them there are fewer rows
+                // each time.
+                Table& table = passing();
+                if (table.seen_ >= 2 && table.writer_.bytes() > PassingMemory::bytes)
+                    QUARRY_CHECK(table.flush());
+                QUARRY_TRY_CONST(done_now, table.absorb_part(rows.subspan(begin + from, count),
+                                                             all_hashes.subspan(begin + from, count), {}));
+                static_cast<void>(done_now); // there is no limit
+                return {};
             }));
     }
     return {};
@@ -397,7 +418,7 @@ Result<bool> GroupBy::Table::absorb_part(std::span<std::byte* const> rows,
                                          std::span<const std::uint64_t> hashes,
                                          std::span<const std::size_t> text_bytes) {
     const RowLayout& layout = groups_.layout_;
-    QUARRY_TRY_CONST(room, make_room(hashes, text_bytes));
+    QUARRY_TRY_CONST(room, make_room(hashes, text_bytes, true));
     if (!room)
         return false;
     for (std::size_t index = 0; index < rows.size(); ++index) {

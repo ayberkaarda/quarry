@@ -107,7 +107,7 @@ whoever asks first.
 | groups on their way through an aggregate | the result, which has [a limit for its rows](../sql/README.md), and `CREATE TABLE AS` |
 | | up to 64 chunks for each worker that waits in a `LIMIT` |
 | | for each worker that writes a file a buffer of up to 64 KB |
-| | for each worker without room up to 256 rows with 64 KB of texts, or one row, on their way to a file |
+| | for each worker without room up to 256 rows with 64 KB of texts, or one row, on their way to a file, and twice that when groups are put together |
 | | 64 bytes for each block in a file |
 | | plans, statistics, and what the library needs for each allocation |
 
@@ -148,7 +148,8 @@ of it. These rules make sure that this is never the end of a query:
    collect rows move them to files first.
 4. **Afterwards a step needs little.** A sort needs two blocks to merge, and a join one block of each side and the
    table for it. A block has at most 256 KB, less if the promise is smaller, or one row. This does not depend on the
-   number of threads. Aggregates divide a partition until it has room.
+   number of threads. Aggregates divide a partition until it has room, and each time at least two rows of the same
+   group become one, also if the memory has only room for one.
 5. **So many workers read files again as have room for that**, and one of them always has.
 
 What is left over is a limit that is too small for the rows themselves. For a query with *n* steps, (2*n* + 1) × (64 KB +
