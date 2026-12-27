@@ -41,6 +41,23 @@ describe("the sample", () => {
     expect(result?.rowCount).toBe(5);
   });
 
+  test("a script that fails says what it has done", () => {
+    const answer = core.run("create table early as select 1 a; select 1 / 0");
+    if (answer.ok) throw new Error("an error was expected");
+    expect(answer.error.code).toBe("division by zero");
+    expect(answer.done).toMatchObject({ statements: 1, messages: ["table early created with 1 rows"] });
+    expect(answer.done.tables).toEqual(valueOf(core.tables()));
+    expect(answer.done.tables.map(({ name }) => name)).toContain("early");
+    valueOf(core.dropTable("early"));
+  });
+
+  test("EXPLAIN has the plan of its query", () => {
+    const { explained, plan, result, statements } = valueOf(core.run("select 1; explain select * from stations limit 3"));
+    expect({ explained, statements, measured: plan?.measured }).toEqual({ explained: true, statements: 2, measured: null });
+    expect(plan?.steps[0]?.limit).toEqual({ rows: 3, offset: 0 });
+    expect(result?.columns.map(({ name }) => name)).toEqual(["plan", "estimated_rows"]);
+  });
+
   test("has the same rows as natively", () => {
     const { result } = valueOf(core.run("select * from tracks order by track_id limit 2"));
     expect(valueOf(core.rows(result?.id ?? 0, 0, 2))).toEqual([

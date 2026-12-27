@@ -8,6 +8,7 @@ import {
   type EngineInfo,
   type EngineState,
   type Progress,
+  type RunAnswer,
   type StudioEngine,
   type TableInfo,
 } from "./api.ts";
@@ -44,6 +45,9 @@ const shown: Partial<Record<Request["ask"], Extract<EngineState, { phase: "busy"
   prepare: "prepare",
   run: "run",
 };
+
+/** Requests that `cancel` does not end while they wait. They are short, and somebody relies on them. */
+const always: readonly Request["ask"][] = ["tables", "rows", "freeResult", "dropCsv", "dropTable"];
 
 const failure = (error: EngineError): { ok: false; error: EngineError } => ({ ok: false, error });
 const createWorker = () => new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
@@ -125,6 +129,7 @@ class Client implements StudioEngine {
         this.#set({ phase: "ready" });
         this.#finishStart(message.answer);
         this.#next();
+        this.#show();
         return;
       case "progress": {
         const phase = this.#running?.request.ask === "inspectCsv" ? "reading" : "checking";
@@ -137,15 +142,25 @@ class Client implements StudioEngine {
         if (!running) return;
         const { answer } = message;
         this.#finish(running, answer, !answer.ok && answer.error.code === "cancelled" ? "cancelled" : "finished");
-        const [next] = this.#queue;
-        if (this.#state.phase !== "ready" && !(next && shown[next.request.ask])) this.#set({ phase: "ready" });
         this.#next();
+        this.#show();
         return;
       }
       case "crashed":
         this.#stop("crash", message.detail);
         return;
     }
+  }
+
+  /** Shows the first request that a person waits for, even if a short one is before it. */
+  #show(): void {
+    const { phase } = this.#state;
+    if (phase !== "ready" && phase !== "busy" && phase !== "cancelling") return;
+    if (phase === "cancelling" && this.#running?.cancelledAt != null) return;
+    const all = this.#running ? [this.#running, ...this.#queue] : this.#queue;
+    const request = all.map((waiting) => shown[waiting.request.ask]).find((name) => name !== undefined);
+    if (request && !(this.#state.phase === "busy" && this.#state.request === request)) this.#set({ phase: "busy", request });
+    if (!request && phase !== "ready") this.#set({ phase: "ready" });
   }
 
   /** Forgets the worker and answers everybody who waits. */
@@ -156,8 +171,10 @@ class Client implements StudioEngine {
     this.#finishStart(failure(error));
     const queue = this.#queue;
     this.#queue = [];
-    if (this.#running) this.#finish(this.#running, failure(error), "stopped");
-    for (const { resolve } of queue) resolve(failure(error));
+    if (this.#running) {
+      this.#finish(this.#running, this.#refusal(this.#running.request, error), "stopped");
+    }
+    for (const waiting of queue) this.#refuse(waiting, error);
   }
   #fail(error: EngineError): void {
     this.#end(error);
@@ -171,13 +188,27 @@ class Client implements StudioEngine {
   }
 
   // Requests
+  /** The answer to a request that has done nothing. */
+  #refusal(request: Request, error: EngineError): Answer<unknown> {
+    if (request.ask !== "run") return failure(error);
+    const answer: RunAnswer = { ...failure(error), done: { statements: 0, messages: [], tables: this.#tables } };
+    return answer;
+  }
+  #refuse({ request, resolve }: Waiting, error: EngineError): void {
+    resolve(this.#refusal(request, error));
+  }
   #ask<T>(request: Request, onProgress?: (progress: Progress) => void): Promise<Answer<T>> {
-    const { phase } = this.#state;
-    if (phase === "failed") return Promise.resolve(failure(this.#state.error));
-    if (!this.#worker) return Promise.resolve(failure(engineError("engine", "the engine has stopped", "start it again")));
     return new Promise((resolve) => {
-      this.#queue.push({ request, onProgress, resolve: resolve as Waiting["resolve"] });
-      this.#next();
+      const waiting = { request, onProgress, resolve: resolve as Waiting["resolve"] };
+      if (this.#state.phase === "failed") {
+        this.#refuse(waiting, this.#state.error);
+      } else if (!this.#worker) {
+        this.#refuse(waiting, engineError("engine", "the engine has stopped", "start it again"));
+      } else {
+        this.#queue.push(waiting);
+        this.#next();
+        this.#show();
+      }
     });
   }
   #next(): void {
@@ -186,8 +217,6 @@ class Client implements StudioEngine {
     if (!waiting) return;
     const ticket = URL.createObjectURL(new Blob(["go on"], { type: "text/plain" }));
     this.#running = { ...waiting, ticket, cancelledAt: null, watchers: [] };
-    const request = shown[waiting.request.ask];
-    if (request) this.#set({ phase: "busy", request });
     this.#post({ is: "request", ticket, request: waiting.request });
   }
   #finish(running: Running, answer: Answer<unknown>, kind: CancelOutcome["kind"]): void {
@@ -199,14 +228,21 @@ class Client implements StudioEngine {
 
   cancel = (): Promise<CancelOutcome> => {
     const begin = performance.now();
+    const waiting = this.#queue.filter(({ request }) => !always.includes(request.ask));
+    this.#queue = this.#queue.filter(({ request }) => always.includes(request.ask));
+    for (const one of waiting) this.#refuse(one, engineError("cancelled", "the request was cancelled"));
     const running = this.#running;
-    if (!running) return Promise.resolve({ kind: "idle", milliseconds: 0 });
+    if (!running) {
+      this.#show();
+      return Promise.resolve({ kind: waiting.length > 0 ? "cancelled" : "idle", milliseconds: performance.now() - begin });
+    }
     const outcome = new Promise<CancelOutcome>((resolve) => {
       running.watchers.push((kind) => {
-        resolve({ kind, milliseconds: performance.now() - begin });
+        const some = kind === "finished" && waiting.length > 0;
+        resolve({ kind: some ? "cancelled" : kind, milliseconds: performance.now() - begin });
       });
     });
-    if (running.cancelledAt === null) {
+    if (running.cancelledAt === null && !always.includes(running.request.ask)) {
       running.cancelledAt = begin;
       URL.revokeObjectURL(running.ticket);
       this.#set({ phase: "cancelling" });
@@ -237,7 +273,8 @@ class Client implements StudioEngine {
   dropCsv: StudioEngine["dropCsv"] = (draft) => this.#ask({ ask: "dropCsv", draft });
 
   prepare: StudioEngine["prepare"] = (text, options = {}) => this.#ask({ ask: "prepare", text, options });
-  run: StudioEngine["run"] = (text, options = {}) => this.#ask({ ask: "run", text, options });
+  run: StudioEngine["run"] = async (text, options = {}) =>
+    (await this.#ask({ ask: "run", text, options })) as RunAnswer; // see #refusal and Core.run
   rows: StudioEngine["rows"] = (result, begin, count) =>
     this.#ask({ ask: "rows", result, begin, count: Math.min(count, mostRowsAtOnce) });
   freeResult: StudioEngine["freeResult"] = (result) => this.#ask({ ask: "freeResult", result });

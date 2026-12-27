@@ -8,9 +8,11 @@ import type {
   CsvCheck,
   CsvDraft,
   CsvOptions,
+  DoneStatements,
   EngineError,
   EngineInfo,
   PlanOptions,
+  RunAnswer,
   RunOptions,
   RunResult,
   TableInfo,
@@ -37,6 +39,7 @@ interface Module {
   _quarry_drop_csv(file: number): void;
   _quarry_prepare(rules: number): number;
   _quarry_run(rules: number, memory: number, withRows: number, keepOthers: number): number;
+  _quarry_done(): number;
   _quarry_rows(result: number, begin: number, count: number): number;
   _quarry_free_result(result: number): void;
 }
@@ -162,14 +165,21 @@ export class Core {
     const { disabledRules: rules = [], joinOrders: orders = [] } = options;
     return this.#ask((module) => module._quarry_prepare(rules.length), [text, ...rules, ...orders]);
   }
-  run(text: string, options: RunOptions = {}): Answer<RunResult> {
+  run(text: string, options: RunOptions = {}): RunAnswer {
     const { disabledRules: rules = [], joinOrders: orders = [], memoryLimit, withRows = true, keepOthers } = options;
     // 0 would be no limit.
     const memory = typeof memoryLimit === "number" ? Math.max(1, Math.floor(memoryLimit)) : 0;
-    return this.#ask(
+    const answer = this.#ask<RunResult>(
       (module) => module._quarry_run(rules.length, memory, Number(withRows), Number(keepOthers === true)),
       [text, ...rules, ...orders],
     );
+    if (answer.ok) return answer;
+    this.isCancelled = () => false; // not a part of what was cancelled
+    const done = this.#ask<DoneStatements>((module) => module._quarry_done());
+    // The memory of the failed statement is free, so this has room. Without an answer the page would show
+    // tables that may be gone, so the engine counts as ended.
+    if (!done.ok) throw new Error(done.error.message);
+    return { ...answer, done: done.value };
   }
   rows(result: number, begin: number, count: number): Answer<Cell[][]> {
     const whole = (number: number) => Math.max(0, Math.min(Math.floor(number) || 0, 0xffffffff));

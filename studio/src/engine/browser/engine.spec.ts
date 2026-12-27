@@ -98,9 +98,38 @@ test("cancel stops a query within 100 ms, and the tables stay", async ({ page })
   expect(outcomes.phases.at(-1)).toBe("ready");
 });
 
+test("one cancel ends a plan and the run behind it, and the answer says what is done", async ({ page }) => {
+  await open(page);
+  const found = await page.evaluate(async () => {
+    const { engine, tools, value } = window;
+    value(await engine.openSample());
+    const long = tools.sampleQueries.find(({ shows }) => shows === "long run")?.sql ?? "";
+    const both = [];
+    for (const ask of [() => engine.prepare(long), () => engine.storage("plays")]) {
+      const [first, run] = [ask(), engine.run(long)];
+      const { kind, milliseconds } = await engine.cancel();
+      const answer = await run;
+      await first;
+      both.push({ kind, quick: milliseconds < 100, code: answer.ok ? "" : answer.error.code });
+    }
+    const script = engine.run(`create table kept as select 1 as a; ${long}`);
+    await new Promise((done) => setTimeout(done, 200));
+    await engine.cancel();
+    const answer = await script;
+    if (answer.ok) throw new Error("the script was not cancelled");
+    return { both, code: answer.error.code, done: answer.done, tables: value(await engine.tables()) };
+  });
+  const expected = { kind: "cancelled", quick: true, code: "cancelled" };
+  expect(found.both).toEqual([expected, expected]);
+  expect(found.code).toBe("cancelled");
+  expect(found.done).toMatchObject({ statements: 1, messages: ["table kept created with 1 rows"] });
+  expect(found.done.tables.map(({ name }) => name)).toContain("kept");
+  expect(found.done.tables).toEqual(found.tables);
+});
+
 test("an engine that does not stop is ended, and says what is lost", async ({ page }) => {
   await open(page, { patienceMs: 200 });
-  const { outcome, code, waiting, stopped, after } = await page.evaluate(async () => {
+  const { outcome, code, done, waiting, stopped, after } = await page.evaluate(async () => {
     const { engine, tools, value } = window;
     value(await engine.run("create table mine as select 1 x"));
     value(await engine.openSample());
@@ -119,6 +148,7 @@ test("an engine that does not stop is ended, and says what is lost", async ({ pa
     return {
       outcome,
       code: answer.ok ? "" : answer.error.code,
+      done: answer.ok ? null : answer.done,
       waiting: waiting.ok || refused.ok,
       stopped,
       after: value(await engine.tables()),
@@ -126,6 +156,7 @@ test("an engine that does not stop is ended, and says what is lost", async ({ pa
   });
   expect(outcome.kind).toBe("stopped");
   expect(code).toBe("engine");
+  expect(done).toEqual({ statements: 0, messages: [], tables: [] });
   expect(waiting).toBe(false);
   if (stopped.phase !== "stopped") throw new Error(`the state is ${stopped.phase}`);
   expect(stopped.notice.reason).toBe("cancel");
@@ -148,7 +179,7 @@ test("an engine that cannot be loaded can be started again", async ({ page }) =>
     return { info, run, state: window.engine.getState() };
   });
   expect(failed.info).toMatchObject({ ok: false, error: { code: "engine" } });
-  expect(failed.run).toEqual(failed.info);
+  expect(failed.run).toEqual({ ...failed.info, done: { statements: 0, messages: [], tables: [] } });
   expect(failed.state.phase).toBe("failed");
   await page.unroute("**/engine/quarry.wasm");
   const again = await page.evaluate(async () => {
