@@ -18,12 +18,13 @@ from pathlib import Path
 import duckdb
 
 from engine import RULES, compare, is_ordered, run, sorted_rows
-from reasons import is_about_values
+from reasons import groups, is_about_values, place_of, split
 
 COLUMNS = {"a": "integer", "b": "bigint", "d": "decimal(6,1)", "s": "varchar"}
 NUMBERS = ["a", "b", "d"]
 # Errors that are not about the size of a value. All others are a mistake of the engine.
 EXPECTED = r"not supported: |[a-z ]+: a subquery that is used as a value gave more than one row"
+DIVISION = re.compile(r"\b12 / (\((?:[^()]|\([^()]*\))*\)|[\w.]+)")
 TABLES = ["t1", "t2", "t3", "nothing"]
 VALUES = {
     "a": ["0", "1", "2", "3"],
@@ -127,13 +128,14 @@ class Generator:
         value = item or self.number(tables, (), 0)
         if item is None and around and self.chance(0.1):
             value = self.number(tables, around, 1 if depth else 0)
-        query = f"select {value} from {text}"
+        rest = f"from {text}"
         if around or self.chance(0.6):
-            query += f" where {self.conditions(tables, around, depth)}"
+            rest += f" where {self.conditions(tables, around, depth)}"
+        query = f"select {value} {rest}"
         if self.chance(0.12):
             group = self.column(tables)
             value = self.source.choice([group, "count(*)", f"max({self.column(tables)})"])
-            query = f"select {item or value}{query[query.index(' from ') :]} group by {group}"
+            query = f"select {item or value} {rest} group by {group}"
             if self.chance(0.5):
                 query += f" having count(*) {self.source.choice(['>', '='])} 1"
         return query
@@ -385,6 +387,12 @@ def same_with_threads(source: random.Random, text: str, ours: dict | str, query:
         return None
     # Another one of several errors can come first.
     if little != one and not (isinstance(little, str) and isinstance(one, str)):
+        if (
+            limited
+            and isinstance(little, str)
+            and is_behind_limit(text.removesuffix(f"{query};\n"), query, little)
+        ):
+            return None
         return f"{cut}\n{one}\n{little}"
     return None
 
@@ -427,19 +435,23 @@ def check(seed: int, number: int, many: bool = False) -> tuple[str, str]:
             connection.execute(query).fetchall()
         except duckdb.NotImplementedException as error:
             return "not in DuckDB", f"{query}\n{error}"
+        except duckdb.InternalException as error:
+            return is_right_without_optimiser(connection, query, ours), f"{text}{ours}\n{error}"
+        except (duckdb.ParserException, duckdb.BinderException) as error:
+            return "DuckDB does not take the query", f"{text}{error}"
         except duckdb.Error as error:
             if isinstance(ours, str):
                 return "error in both", f"{query}\n{ours}"
             if "More than one row returned by a subquery" in str(error):
                 return "too many rows matter only in one", f"{query}\n{error}"
-            if isinstance(error, duckdb.InternalException):
-                return "DuckDB is broken", f"{query}\n{error}"
             return "error only in DuckDB", f"{text}{error}"
         if isinstance(ours, str):
             if "gave more than one row" in ours:
                 return "too many rows matter only in one", f"{query}\n{ours}"
-            if "division by zero" in ours:
+            if "division by zero" in ours and divides_by_zero(connection, query):
                 return "division by zero", f"{query}\n{ours}"
+            if "division by zero" in ours and fails_in_subquery(connection, query, ours):
+                return "division by zero in a subquery that nobody needs", f"{query}\n{ours}"
             return "error only in the engine", f"{text}{ours}"
         try:
             compare(ours, connection, query)
@@ -454,6 +466,68 @@ def check(seed: int, number: int, many: bool = False) -> tuple[str, str]:
     return "same", ""
 
 
+def without_limit(query: str) -> str:
+    return re.sub(r" limit \d+\) as limited\b", ") as limited", query)
+
+
+def is_behind_limit(tables: str, query: str, error: str) -> bool:
+    """Whether a condition fails for a row that the LIMIT may not have needed. Values never may."""
+    everything = attempt(f"{tables}{without_limit(query)};", threads=1)
+    place = place_of(error, query)
+    values = re.search(r"select count\(\*\) from \(select .*? from ", query)
+    if not isinstance(everything, str) or not is_about_values(error) or not place or not values:
+        return False
+    return everything.splitlines()[0] == error.splitlines()[0] and place[0] >= values.end()
+
+
+def fails_in_subquery(connection, query: str, error: str) -> bool:
+    """Whether the subquery divides by zero if all of it is computed, also for no row around it. That is
+    what the engine does, so conditions on the rows around it are left out here."""
+    place = place_of(error, query)
+    around = groups(query, *place) if place else []
+    inside = next((query[begin:end] for begin, end in around if query.startswith("select ", begin)), None)
+    if inside is None:
+        return False
+    rest = split(inside, "from")[1]
+    rows, *conditions = split(rest, "where")
+    own = set(re.findall(r"\bas (\w+)", rows))
+    parts = split(split(conditions[0], "group")[0], "and") if conditions else []
+    parts = [part for part in parts if set(re.findall(r"\b(x\d+)\.", part)) <= own]
+    head = query[: query.index(") select ") + 2] if query.startswith("with ") else ""
+    text = f"{head}select count(*) from {rows}" + (f" where {' and '.join(parts)}" if parts else "")
+    return divides_by_zero(connection, text)
+
+
+def divides_by_zero(connection, query: str) -> bool:
+    """Whether DuckDB also comes to a division by zero, if it is told that this is an error."""
+    text, number = DIVISION.subn(r"case when \1 = 0 then error('zero') else 12 / \1 end", query)
+    if number == 0:
+        return False
+    # A LIMIT without an order may take any rows, and DuckDB takes others. Its count does not need the values.
+    text = without_limit(text).replace("select count(*) from (", "select * from (", 1)
+    for step in ("", "pragma disable_optimizer"):
+        try:
+            if step:
+                connection.execute(step)
+            connection.execute(text).fetchall()
+        except duckdb.Error as error:
+            if str(error).endswith("Error: zero"):
+                return True
+    return False
+
+
+def is_right_without_optimiser(connection, query: str, ours: dict | str) -> str:
+    """What to say of an internal error of DuckDB."""
+    if isinstance(ours, str):
+        return "DuckDB is broken, and an error in the engine"
+    connection.execute("pragma disable_optimizer")
+    try:
+        compare(ours, connection, query)
+    except (AssertionError, duckdb.Error):
+        return "DuckDB is broken, so nothing to compare"
+    return "DuckDB is broken with its optimiser, and the same without it"
+
+
 GOOD = {
     "same",
     "not supported",
@@ -461,8 +535,9 @@ GOOD = {
     "error in both",
     # Which rows need the value of a subquery differs. See docs/sql/README.md.
     "too many rows matter only in one",
+    "division by zero in a subquery that nobody needs",
     "division by zero",  # infinity or NaN in DuckDB
-    "DuckDB is broken",
+    "DuckDB is broken with its optimiser, and the same without it",
     "DuckDB disagrees with itself",
 }
 
