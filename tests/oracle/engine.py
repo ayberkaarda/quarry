@@ -90,6 +90,8 @@ def as_expected(value, type_name: str):
     """A value of DuckDB as `as_actual` gives it."""
     if value is None or type_name in ("INTEGER", "BIGINT", "BOOLEAN", "VARCHAR", "DOUBLE"):
         return value
+    if type_name == "TIMESTAMP" and "." in str(value):
+        return str(value).rstrip("0")
     return Decimal(value) if type_name.startswith("DECIMAL") else str(value)
 
 
@@ -111,8 +113,10 @@ def same(actual, expected) -> bool:
 
 
 def sort_key(row: list) -> list[str]:
-    # Without the last digits, which may differ.
-    return [f"{value:.6e}" if isinstance(value, float) else str(value) for value in row]
+    # First without the last digits, which may differ.
+    row = [value + 0.0 if isinstance(value, float) else value for value in row]  # -0.0 is 0.0
+    rounded = [f"{value:.6e}" if isinstance(value, float) else str(value) for value in row]
+    return rounded + [str(value) for value in row]
 
 
 def without_subqueries(query: str) -> str:
@@ -139,12 +143,13 @@ def compare(result: dict, connection, query: str) -> None:
         [as_expected(value, type_name) for value, type_name in zip(row, types, strict=True)]
         for row in cursor.fetchall()
     ]
-    assert [column["type"] for column in result["columns"]] == types
+    names = [column["type"] for column in result["columns"]]
+    assert names == types, f"types {names} instead of {types}"
     actual = [
         [as_actual(value, type_name) for value, type_name in zip(row, types, strict=True)]
         for row in result["rows"]
     ]
-    assert len(actual) == len(expected)
+    assert len(actual) == len(expected), f"{len(actual)} rows instead of {len(expected)}"
     if not is_ordered(query):
         # Without ORDER BY the order of rows says nothing.
         actual, expected = (sorted(rows, key=sort_key) for rows in (actual, expected))

@@ -57,6 +57,10 @@ oracle:
     {{python}} scripts/dev.py run uv run --project tests/oracle --locked ruff format --check tests/oracle scripts bench
     {{python}} scripts/dev.py run uv run --project tests/oracle --locked pytest -q tests/oracle
 
+# Compare random queries with DuckDB, and with themselves with other threads and memory. Needs `just engine`.
+fuzz seconds="60" seed="1":
+    {{python}} scripts/dev.py run uv run --project tests/oracle --locked python tests/oracle/fuzz.py {{seconds}} {{seed}}
+
 # Write the TypeScript types for schema/plan.schema.json.
 types:
     {{python}} scripts/plan_types.py
