@@ -171,10 +171,12 @@ class DocumentWriter {
             out_.key("depth").value(std::uint64_t{lines[index].depth});
             out_.key("operation").value(lines[index].operation);
             out_.key("text").value(lines[index].text);
-            const bool is_input =
-                parents[index] && std::holds_alternative<bind::Join>(plans[*parents[index]]->node);
             out_.key("side");
-            is_input ? out_.value(inputs[*parents[index]][0] == index ? "left" : "right") : out_.null();
+            const auto& parent_step = parents[index];
+            if (parent_step && std::holds_alternative<bind::Join>(plans[*parent_step]->node))
+                out_.value(inputs[*parent_step][0] == index ? "left" : "right");
+            else
+                out_.null();
             write_node(*plans[index]);
             write_places(lines[index]);
             out_.key("estimate").open('{');
