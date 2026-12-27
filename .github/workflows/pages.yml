@@ -1,11 +1,12 @@
 name: pages
 
-# Puts the studio of the main branch on GitHub Pages. The settings of the repository need "GitHub Actions" as the
-# source of the pages.
+# Puts the studio of the main branch on GitHub Pages, after all checks of the same commit have passed. The settings of
+# the repository need "GitHub Actions" as the source of the pages, or the last job fails. It can be run again then.
 on:
-  push:
+  workflow_run:
+    workflows: [ci]
     branches: [main]
-  workflow_dispatch:
+    types: [completed]
 
 permissions:
   contents: read
@@ -20,11 +21,14 @@ env:
 
 jobs:
   build:
+    # A pull request from a branch with the name main is none of these.
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
