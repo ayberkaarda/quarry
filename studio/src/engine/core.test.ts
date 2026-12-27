@@ -1,9 +1,12 @@
 // @vitest-environment node
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 import { beforeAll, beforeEach, describe, expect, test } from "vitest";
 import type { Step } from "../plan/types.ts";
 import type { Core } from "./core.ts";
 import { sampleQueries } from "./sample.ts";
-import { errorOf, startCore, valueOf } from "./testing.ts";
+import { engineFolder, errorOf, startCore, valueOf } from "./testing.ts";
 
 let core: Core;
 beforeAll(async () => {
@@ -36,6 +39,14 @@ describe("the sample", () => {
       ["tracks", 30_000, "sample"],
     ]);
     expect(result?.rowCount).toBe(5);
+  });
+
+  test("has the same rows as natively", () => {
+    const { result } = valueOf(core.run("select * from tracks order by track_id limit 2"));
+    expect(valueOf(core.rows(result?.id ?? 0, 0, 2))).toEqual([
+      ["1", "Slow Ferry", "electronic", "2000"],
+      ["2", "Glass Parade", "soul", "2017"],
+    ]);
   });
 
   const slowest = (steps: Step[]) => Math.max(...steps.map(({ qError }) => qError ?? 1));
@@ -116,6 +127,11 @@ describe("queries", () => {
     expect(valueOf(core.tables()).find(({ name }) => name === "one")?.origin).toBe("query");
     valueOf(core.dropTable("one"));
   });
+});
+
+test("the engine is small enough to be loaded with the page", () => {
+  const files = ["quarry.wasm", "quarry.mjs"].map((file) => gzipSync(readFileSync(join(engineFolder, file))).length);
+  expect(files.reduce((sum, size) => sum + size)).toBeLessThan(3 * 1024 * 1024);
 });
 
 describe("out of memory", () => {

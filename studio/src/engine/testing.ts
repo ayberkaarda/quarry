@@ -6,13 +6,13 @@ import type { Answer, EngineError } from "./api.ts";
 import { Core, type CreateModule } from "./core.ts";
 
 const root = join(import.meta.dirname, "../../..");
-const folder = join(process.env["QUARRY_BUILD"] ?? join(root, "build"), "browser/wasm");
+export const engineFolder = join(process.env["QUARRY_BUILD"] ?? join(root, "build"), "browser/wasm");
 
 export async function startCore(): Promise<Core> {
-  const script = join(folder, "quarry.mjs");
+  const script = join(engineFolder, "quarry.mjs");
   if (!existsSync(script)) throw new Error("the engine is missing, run `just browser` first");
   const { default: create } = (await import(/* @vite-ignore */ pathToFileURL(script).href)) as { default: CreateModule };
-  return Core.start(create, await WebAssembly.compile(readFileSync(join(folder, "quarry.wasm"))));
+  return Core.start(create, await WebAssembly.compile(readFileSync(join(engineFolder, "quarry.wasm"))));
 }
 
 export function valueOf<T>(answer: Answer<T>): T {
