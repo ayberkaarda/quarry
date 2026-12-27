@@ -3,7 +3,7 @@
 import duckdb
 import pytest
 
-from random_joins import divides_by_zero, fails_in_subquery, is_behind_limit
+from random_joins import divides_by_zero, fails_alone, is_behind_limit, is_right_with_any_row
 from random_queries import GOOD, compare_with
 
 TABLES = """create table a as select 1 as k, 2147483647 as i union all select 2, 5;
@@ -104,4 +104,23 @@ def test_an_error_in_a_subquery_that_nobody_needs(number, fails):
     error = error_at(query, f"12 / ({number})", "error: division by zero: 12.0 / 0")
     with duckdb.connect() as connection:
         connection.execute(TABLES)
-        assert fails_in_subquery(connection, query, error) == fails
+        assert fails_alone(connection, query, error) == fails
+
+
+def test_an_error_in_a_join_before_an_empty_one():
+    rows = "a as x1 join b as x2 on 12 / (x1.k - 1) = x2.k"
+    query = f"select x1.k from {rows} cross join (select k from a where false) as x3 where x3.k > 1"
+    error = error_at(query, "12 / (x1.k - 1)", "error: division by zero: 12.0 / 0")
+    with duckdb.connect() as connection:
+        connection.execute(TABLES)
+        assert fails_alone(connection, query, error)
+        assert not fails_alone(connection, query.replace("- 1", "- 5"), error.replace("- 1", "- 5"))
+
+
+def test_a_subquery_with_too_many_rows():
+    query = "select x1.k from a as x1 where x1.k > {} and x1.k <= (select x2.k from a as x2)"
+    ours = {"columns": [{"name": "k", "type": "INTEGER"}], "rows": []}
+    with duckdb.connect() as connection:
+        connection.execute(TABLES)
+        assert is_right_with_any_row(connection, query.format(5), ours)
+        assert not is_right_with_any_row(connection, query.format(0), ours)

@@ -24,7 +24,8 @@ COLUMNS = {"a": "integer", "b": "bigint", "d": "decimal(6,1)", "s": "varchar"}
 NUMBERS = ["a", "b", "d"]
 # Errors that are not about the size of a value. All others are a mistake of the engine.
 EXPECTED = r"not supported: |[a-z ]+: a subquery that is used as a value gave more than one row"
-DIVISION = re.compile(r"\b12 / (\((?:[^()]|\([^()]*\))*\)|[\w.]+)")
+TOO_MANY = "More than one row returned by a subquery"
+DIVISION = re.compile(r"\b12 / (\((?:(?!12 / )[^()]|\((?:(?!12 / )[^()])*\))*\)|[\w.]+(?:\([^()]*\))?)")
 TABLES = ["t1", "t2", "t3", "nothing"]
 VALUES = {
     "a": ["0", "1", "2", "3"],
@@ -442,16 +443,17 @@ def check(seed: int, number: int, many: bool = False) -> tuple[str, str]:
         except duckdb.Error as error:
             if isinstance(ours, str):
                 return "error in both", f"{query}\n{ours}"
-            if "More than one row returned by a subquery" in str(error):
+            many_rows = TOO_MANY in str(error)
+            if many_rows and is_right_with_any_row(connection, query, ours):
                 return "too many rows matter only in one", f"{query}\n{error}"
             return "error only in DuckDB", f"{text}{error}"
         if isinstance(ours, str):
-            if "gave more than one row" in ours:
+            if "gave more than one row" in ours and fails_alone(connection, query, ours, has_too_many_rows):
                 return "too many rows matter only in one", f"{query}\n{ours}"
             if "division by zero" in ours and divides_by_zero(connection, query):
                 return "division by zero", f"{query}\n{ours}"
-            if "division by zero" in ours and fails_in_subquery(connection, query, ours):
-                return "division by zero in a subquery that nobody needs", f"{query}\n{ours}"
+            if "division by zero" in ours and fails_alone(connection, query, ours):
+                return "division by zero in rows that nobody needs", f"{query}\n{ours}"
             return "error only in the engine", f"{text}{ours}"
         try:
             compare(ours, connection, query)
@@ -480,29 +482,84 @@ def is_behind_limit(tables: str, query: str, error: str) -> bool:
     return everything.splitlines()[0] == error.splitlines()[0] and place[0] >= values.end()
 
 
-def fails_in_subquery(connection, query: str, error: str) -> bool:
-    """Whether the subquery divides by zero if all of it is computed, also for no row around it. That is
-    what the engine does, so conditions on the rows around it are left out here."""
+def fails_alone(connection, query: str, error: str, fails=None) -> bool:
+    """Whether the part with the error divides by zero, or has another problem, without what is around it.
+
+    The engine computes a subquery completely, also for no row around it. And it computes the keys of a
+    join for all rows that come to it, also if a later join or a condition leaves out all of them."""
+    fails = fails or divides_by_zero
     place = place_of(error, query)
-    around = groups(query, *place) if place else []
-    inside = next((query[begin:end] for begin, end in around if query.startswith("select ", begin)), None)
-    if inside is None:
+    if place is None:
         return False
-    rest = split(inside, "from")[1]
-    rows, *conditions = split(rest, "where")
-    own = set(re.findall(r"\bas (\w+)", rows))
-    parts = split(split(conditions[0], "group")[0], "and") if conditions else []
-    parts = [part for part in parts if set(re.findall(r"\b(x\d+)\.", part)) <= own]
     head = query[: query.index(") select ") + 2] if query.startswith("with ") else ""
-    text = f"{head}select count(*) from {rows}" + (f" where {' and '.join(parts)}" if parts else "")
-    return divides_by_zero(connection, text)
+    around = [group for group in groups(query, *place) if query.startswith("select ", group[0])]
+    begin, end = around[0] if around else (len(head), len(query))
+    if begin < len(head):
+        head = ""
+    parts = split(query[begin:end], "from")
+    if len(parts) != 2:
+        return False
+    rows, *conditions = split(parts[1], "where")
+    before = query[begin : place[0]]
+    inside = place[1] - begin - query[begin:end].index(rows)
+    if inside > 0 and len(split(before, "where")) == 1:
+        # In a join: without the joins after this one, and without WHERE.
+        after = split(rows[inside:], "join")[0] if " join " in rows[inside:] else rows[inside:]
+        text = rows[:inside] + re.sub(r" (cross|left|right|full|inner)$", "", after.rstrip())
+        return fails(connection, f"{head}select count(*) from {text}")
+    # In a value or a condition: without the conditions on the rows around the subquery, and those after it.
+    own = set(re.findall(r"\bas (\w+)", rows))
+    failing = query[slice(*place)]
+    kept = []
+    for part in conditions_of(split(conditions[0], "group")[0]) if conditions else []:
+        if failing in part and len(split(before, "from")) > 1:
+            break
+        if set(re.findall(r"\b(x\d+)\.", part)) <= own | set(re.findall(r"\bas (x\d+)", part)):
+            kept.append(part)
+    where = f" where {' and '.join(kept)}" if kept else ""
+    return fails(connection, f"{head}select {failing} from {rows}{where}")
+
+
+def conditions_of(text: str) -> list[str]:
+    """The conditions that all have to be true, also those of an AND in parentheses."""
+    parts = split(text, "and")
+    if len(parts) > 1:
+        return [each for part in parts for each in conditions_of(part)]
+    inside = text.strip()
+    if inside.startswith("(") and groups(inside, 1, 1)[0] == (1, len(inside) - 1):
+        found = split(inside[1:-1], "and")
+        if len(found) > 1:
+            return conditions_of(inside[1:-1])
+    return [text]
+
+
+def has_too_many_rows(connection, query: str) -> bool:
+    try:
+        connection.execute(query).fetchall()
+    except duckdb.Error as error:
+        return TOO_MANY in str(error)
+    return False
+
+
+def is_right_with_any_row(connection, query: str, ours: dict) -> bool:
+    """Whether the value of a subquery with too many rows does not matter, so that no row needs it."""
+    connection.execute("set scalar_subquery_error_on_multiple_rows = false")
+    try:
+        compare(ours, connection, query)
+    except (AssertionError, duckdb.Error):
+        return False
+    return True
 
 
 def divides_by_zero(connection, query: str) -> bool:
     """Whether DuckDB also comes to a division by zero, if it is told that this is an error."""
-    text, number = DIVISION.subn(r"case when \1 = 0 then error('zero') else 12 / \1 end", query)
-    if number == 0:
+    if "12 / " not in query:
         return False
+    text, number = query, 1
+    while number:
+        # From the inside out. The other sign keeps what is done from being found again.
+        text, number = DIVISION.subn(r"case when \1 = 0 then error('zero') else 12 // \1 end", text)
+    text = text.replace("12 // ", "12 / ")
     # A LIMIT without an order may take any rows, and DuckDB takes others. Its count does not need the values.
     text = without_limit(text).replace("select count(*) from (", "select * from (", 1)
     for step in ("", "pragma disable_optimizer"):
@@ -535,7 +592,7 @@ GOOD = {
     "error in both",
     # Which rows need the value of a subquery differs. See docs/sql/README.md.
     "too many rows matter only in one",
-    "division by zero in a subquery that nobody needs",
+    "division by zero in rows that nobody needs",
     "division by zero",  # infinity or NaN in DuckDB
     "DuckDB is broken with its optimiser, and the same without it",
     "DuckDB disagrees with itself",
