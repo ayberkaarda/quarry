@@ -42,7 +42,8 @@ std::string_view next_value(std::string_view text, std::string_view key, std::si
     return text.substr(value, place - value);
 }
 
-/// Each step of a query that has run, its side of a join and how far it came, as in "scan right complete".
+/// Each step of a query that has run, its side of a join, how far it came and how many rows were taken away
+/// before it, as in "project left stopped 5".
 std::string endings(Studio& studio, std::string_view query) {
     const std::string answer = value(studio.run(query, {}));
     const std::size_t begin = answer.find("\"steps\":[");
@@ -50,9 +51,11 @@ std::string endings(Studio& studio, std::string_view query) {
         std::string_view(answer).substr(begin, answer.find("\"decisions\":") - begin);
     std::string result;
     for (std::size_t place = 0; steps.find("\"operation\":", place) != std::string_view::npos;) {
-        for (const std::string_view key : {"operation", "side", "ending"}) {
+        for (const std::string_view key : {"operation", "side", "ending", "leftOut"}) {
             const std::string_view found = next_value(steps, key, place);
-            if (found != "null")
+            if (key == "leftOut")
+                result += found == "0" ? "" : std::format(" {}", found);
+            else if (found != "null")
                 result += (key == "operation" ? "" : " ") + std::string(found.substr(1, found.size() - 2));
         }
         result += ", ";
@@ -143,27 +146,36 @@ TEST_CASE("the plan says which steps a LIMIT has ended", "[studio]") {
         CHECK(endings(studio, query) == expected);
     };
     // The right side is read completely, also if it is the one with more steps.
-    check("select * from plays p join stations s on s.station_id = p.station_id limit 10",
-          "limit complete, project stopped, inner join stopped, scan left stopped, scan right complete, ");
     check(
-        "select p.seconds from plays p join (select t.track_id from tracks t join credits k on "
-        "k.track_id = t.track_id where k.instrument = 'flute') x on x.track_id = p.track_id limit 10",
-        "limit complete, project stopped, inner join stopped, scan left stopped, inner join right complete, "
-        "scan left complete, project right complete, filter complete, scan complete, ");
+        "select * from plays p join stations s on s.station_id = p.station_id limit 10",
+        "limit complete, project stopped 2038, inner join stopped, scan left stopped, scan right complete, ");
+    check("select p.seconds from plays p join (select t.track_id from tracks t join credits k on "
+          "k.track_id = t.track_id where k.instrument = 'flute') x on x.track_id = p.track_id limit 10",
+          "limit complete, project stopped 59, inner join stopped, scan left stopped, inner join right "
+          "complete, "
+          "scan left complete, project right complete, filter complete, scan complete, ");
     // All rows of a small table are in the first chunk.
-    check("select * from stations limit 10", "limit complete, project stopped, scan complete, ");
+    check("select * from stations limit 10", "limit complete, project complete 30, scan complete, ");
     check("select * from stations limit 50", "limit complete, project complete, scan complete, ");
-    check("select * from stations offset 5", "limit complete, project complete, scan complete, ");
-    check("select * from plays offset 5", "limit complete, project complete, scan complete, ");
+    check("select * from stations offset 5", "limit complete, project complete 5, scan complete, ");
+    check("select * from plays offset 5", "limit complete, project complete 5, scan complete, ");
     // A sort and an aggregate read everything before their first row.
     check("select track_id, count(*) from plays group by track_id limit 3",
-          "limit complete, project stopped, aggregate stopped, scan complete, ");
+          "limit complete, project stopped 433, aggregate stopped, scan complete, ");
     check("select * from (select * from plays limit 5) x order by listeners",
-          "sort complete, project complete, limit complete, project stopped, scan stopped, ");
+          "sort complete, project complete, limit complete, project stopped 2043, scan stopped, ");
+    check("select * from stations limit 40", "limit complete, project complete, scan complete, ");
+    check("select * from stations offset 100", "limit complete, project complete 40, scan complete, ");
+    check("select name from stations union all select region from stations offset 50",
+          "limit complete, union all complete 50, project complete 40, scan complete, project complete 10, "
+          "scan complete, ");
+    check("select name from stations union all select title from tracks limit 50",
+          "limit complete, union all stopped 2038, project complete, scan complete, project stopped 2038, "
+          "scan stopped, ");
     check("select track_id from plays limit 0", "limit complete, project not run, scan not run, ");
-    check(
-        "select track_id from plays union all select track_id from credits limit 5",
-        "limit complete, union all stopped, project stopped, scan stopped, project not run, scan not run, ");
+    check("select track_id from plays union all select track_id from credits limit 5",
+          "limit complete, union all stopped 2043, project stopped 2043, scan stopped, project not run, scan "
+          "not run, ");
     check("select count(*) from plays where seconds < 0",
           "project complete, aggregate complete, filter complete, scan complete, ");
 }

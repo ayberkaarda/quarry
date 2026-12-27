@@ -16,8 +16,8 @@
  * - `cancel` also ends the requests that wait, and the state is "busy" as soon as one of them waits.
  * - `run` gives a `RunAnswer`: also after an error it says what was done, and which tables there are now.
  * - `RunResult` has `statements` and `explained`, and EXPLAIN has a `plan`.
- * - Plans have version 4: `side`, `table` and `limit` of a step, `ending` of what it did, `table` of a relation, and
- *   `exhaustive` of joins.
+ * - Plans have version 4: `side`, `table` and `limit` of a step, `ending` and `leftOut` of what it did, `table` of a
+ *   relation, and `exhaustive` of joins.
  */
 import type { Place, PlanDocument, RuleName } from "../plan/types.ts";
 
@@ -360,6 +360,7 @@ export interface SampleQuery {
 /**
  * document.ts has `readPlanDocument(source: File | string): Promise<Answer<PlanDocument>>`. It opens a file that
  * the command line has written with `EXPLAIN (ANALYZE, FORMAT JSON)`, and needs no engine. Files of other
- * programs, with other versions, or that are too large give an error with the code "file" or "damaged".
+ * programs or with other versions give an error with the code "damaged", and those that are too large to be shown or
+ * cannot be read one with the code "file".
  */
 export type ReadPlanDocument = (source: File | string) => Promise<Answer<PlanDocument>>;

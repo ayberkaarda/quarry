@@ -20,6 +20,12 @@ void add_steps(const bind::Plan& plan, std::vector<const bind::Plan*>& steps) {
         add_steps(*input, steps);
 }
 
+/// How far a step came, and how many rows a LIMIT above has taken away before they reached it.
+struct Ending {
+    std::string_view name;
+    std::uint64_t left_out = 0;
+};
+
 /// Finds out which steps a LIMIT has ended early. The executor does not say it: a LIMIT that is full ends
 /// everything below it that passes rows on, down to the steps that had to read all of their input first.
 class Endings {
@@ -27,32 +33,47 @@ class Endings {
     Endings(const bind::Plan& plan, const std::vector<exec::StepTrace>& traces) : traces_(traces) {
         add(plan, false);
     }
-    [[nodiscard]] const std::vector<std::string_view>& names() const { return names_; }
+    [[nodiscard]] const std::vector<Ending>& all() const { return all_; }
 
   private:
-    /// `is_over`: a LIMIT above this step has all the rows that it wants.
+    /// `is_over`: a LIMIT above this step has all the rows that it wants. Gives the number of the step.
     // NOLINTNEXTLINE(misc-no-recursion)
-    void add(const bind::Plan& plan, bool is_over) {
-        const exec::StepTrace& trace = traces_[names_.size()];
+    std::size_t add(const bind::Plan& plan, bool is_over) {
+        const std::size_t number = all_.size();
+        const exec::StepTrace& trace = traces_[number];
         const auto* const limit = std::get_if<bind::Limit>(&plan.node);
         const bool is_full = limit != nullptr && limit->count && trace.rows >= *limit->count;
         // Every step that begins has a worker, also if there are no rows.
         const bool has_run = trace.workers > 0 || is_full;
         const auto* const scan = std::get_if<bind::Scan>(&plan.node);
-        const bool gave_all = is_full || (scan != nullptr && trace.rows == scan->table->rows);
-        names_.push_back(!is_over ? "complete" : !has_run ? "not run" : gave_all ? "complete" : "stopped");
+        bool gave_all = is_full || (scan != nullptr && trace.rows == scan->table->rows);
+        all_.emplace_back();
         const bool keeps_rows = std::holds_alternative<bind::Aggregate>(plan.node) ||
                                 std::holds_alternative<bind::Sort>(plan.node);
         const bool inputs_are_over = is_full || (is_over && (!has_run || !keeps_rows));
+        std::uint64_t input_rows = 0;
+        bool inputs_gave_all = true;
         for (std::size_t index = 0; index < plan.inputs.size(); ++index) {
             // The right side of a join is read before the first row comes out.
             const bool is_right = index == 1 && std::holds_alternative<bind::Join>(plan.node);
-            add(*plan.inputs[index], is_right ? is_over && !has_run : inputs_are_over);
+            const std::size_t input =
+                add(*plan.inputs[index], is_right ? is_over && !has_run : inputs_are_over);
+            input_rows += traces_[input].rows + all_[input].left_out;
+            inputs_gave_all = inputs_gave_all && all_[input].name == complete;
         }
+        // These give each row that they get, and a LIMIT goes below them.
+        if (std::holds_alternative<bind::Project>(plan.node) ||
+            std::holds_alternative<bind::UnionAll>(plan.node)) {
+            all_[number].left_out = input_rows - trace.rows;
+            gave_all = inputs_gave_all;
+        }
+        all_[number].name = !is_over || gave_all ? complete : has_run ? "stopped" : "not run";
+        return number;
     }
 
+    static constexpr std::string_view complete = "complete";
     const std::vector<exec::StepTrace>& traces_;
-    std::vector<std::string_view> names_;
+    std::vector<Ending> all_;
 };
 
 class DocumentWriter {
@@ -157,7 +178,7 @@ class DocumentWriter {
         std::vector<const bind::Plan*> plans;
         add_steps(*document_.optimised.plan, plans);
         if (document_.trace != nullptr)
-            endings_ = Endings(*document_.optimised.plan, document_.trace->steps).names();
+            endings_ = Endings(*document_.optimised.plan, document_.trace->steps).all();
         out_.key("steps").open('[');
         for (std::size_t index = 0; index < count; ++index) {
             const opt::StepEstimate& estimate = document_.optimised.estimates[index];
@@ -231,7 +252,8 @@ class DocumentWriter {
         const exec::StepTrace& trace = traces[index];
         out_.key("actual").open('{');
         out_.key("rows").value(trace.rows);
-        out_.key("ending").value(endings_[index]);
+        out_.key("ending").value(endings_[index].name);
+        out_.key("leftOut").value(endings_[index].left_out);
         out_.key("inputRows").open('[');
         for (const std::size_t input : inputs)
             out_.value(traces[input].rows);
@@ -357,7 +379,7 @@ class DocumentWriter {
 
     const PlanDocument& document_;
     std::vector<std::size_t> line_ends_;
-    std::vector<std::string_view> endings_; // of the steps, if the query has run
+    std::vector<Ending> endings_; // of the steps, if the query has run
     JsonWriter out_;
 };
 
