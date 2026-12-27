@@ -56,11 +56,13 @@ CSV file, and `quarry music.qry -c "SELECT ..."` runs a query. The shell also kn
 | `--spill-folder FOLDER` | where rows go that have no room in it; without it to the folder of the system for temporary files |
 
 - No option changes the rows of a result or their order. Only a sum of `DOUBLE` can have other last digits.
-- If even files do not help, the error names the step, the memory that it needs and the limit.
+- If even files do not help, the error names the step, the memory that it needs, and a limit that is enough with
+  any number of threads.
 - Tables in memory and the result are not part of the limit. [internals/execution.md](../internals/execution.md#memory) has
   the whole list.
 - Ctrl+C stops the statement and not the shell. A table that was being loaded is not there then. Without a running
   statement Ctrl+C ends the program.
+- Ctrl+C also stops a save. The file is as it was before then, and in the shell the next save writes all changes.
 
 ## `EXPLAIN ANALYZE`
 

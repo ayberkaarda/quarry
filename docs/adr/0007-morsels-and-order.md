@@ -21,6 +21,8 @@ in a simple parallel engine. Then a query gives another answer each time, and no
 - Groups that somebody sees come in the order of the hashes of their keys, which depends on nothing else.
 - The error of the smallest morsel is the error of the query. It stops all later morsels, and earlier ones go on
   because they could have an earlier error.
+- If the error comes from a step whose rows have no order, the query runs again with an order for all of them, only
+  to find the first error.
 - A `LIMIT` hands on the rows of the first unfinished morsel and lets other workers go ahead only a little.
 
 So a query has the same rows in the same order, and the same error, with any number of threads.
@@ -34,6 +36,8 @@ So a query has the same rows in the same order, and the same error, with any num
   the plan has steps.
 - Several pipelines of one query at the same time. It helps for joins of many small tables. The memory budget and
   the trace are easier to understand without it, and each pipeline already uses all workers.
+- Saying that the error below an aggregate is any one of them. It costs nothing, but then a user who runs a query
+  again sees another message, and has to guess whether something has changed.
 - Coroutines or tasks that can be put aside. Waiting only happens in a `LIMIT`, and there for a short time.
 
 ## Consequences
