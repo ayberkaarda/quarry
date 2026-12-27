@@ -183,7 +183,7 @@ export class FakeEngine implements StudioEngine {
   info() {
     if (this.#options.loading) return new Promise<never>(() => undefined);
     if (this.#state.phase === "failed") return Promise.resolve(bad(this.#state.error));
-    return Promise.resolve(good({ version: "0.1.0", threads: 1, mostMemoryBytes: 2 ** 31 }));
+    return Promise.resolve(good({ version: "1.0.0", threads: 1, mostMemoryBytes: 2 ** 31 }));
   }
   restart() {
     this.#set({ phase: "ready" });

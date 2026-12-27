@@ -249,8 +249,7 @@ function Selected({ block, model, aside = "" }: { block: Block; model: Model; as
   const actual = block.core.actual;
   const read = actual?.file;
   const memory = actual?.memory;
-  // The orders are compared by their times, and a query that has not run has none.
-  const hasOrders = model.ran && model.document.decisions.joins.some((joins) => joins.orders.length > 1);
+  const hasOrders = model.document.decisions.joins.some((joins) => joins.orders.length > 1);
   const spilled = memory ? memory.spilledPartitions : 0;
   const facts: [string, string][] = [
     [t("detail.rowsIn"), block.read === null ? "" : count(block.read)],

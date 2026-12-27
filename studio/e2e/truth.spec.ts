@@ -45,16 +45,39 @@ test("a run that is cancelled at once does not go on", async ({ page }) => {
 
 test("a script that was cancelled tells what it has done", async ({ page }) => {
   const studio = await (await Studio.open(page)).ready();
-  await studio.write(`CREATE TABLE kept2 AS SELECT 1 AS a;\n${pairs}`);
-  await studio.button("run.run").click();
-  await page.waitForTimeout(400);
-  await studio.button("run.cancel").click();
-  await expect(studio.title()).toHaveText(new RegExp(studio.t("cancelled.title", { time: "@" }).replace("@", ".+")));
-  await expect(page.locator("main")).toContainText("Table kept2 created with 1 row");
+  // The page does not say when the first statement is done. If it was not, the next round waits longer, and if the
+  // whole script was already over, less long.
+  const cancelled = new RegExp(studio.t("cancelled.title", { time: "@" }).replace("@", ".+"));
+  let table = "";
+  let [shortest, longest] = [0, Infinity];
+  for (let [round, done] = [0, false]; !done; round += 1) {
+    table = `kept_${round}`;
+    await studio.write(`CREATE TABLE ${table} AS SELECT 1 AS a;\n${pairs}`);
+    const wait = longest === Infinity ? Math.max(400, 2 * shortest) : (shortest + longest) / 2;
+    const pressed = await page.evaluate(
+      async ([run, cancel, time]) => {
+        const button = (name: string) =>
+          [...document.querySelectorAll("button")].find((one) => one.textContent.trim() === name);
+        button(run)?.click();
+        await new Promise((resolve) => setTimeout(resolve, time));
+        const found = button(cancel);
+        found?.click();
+        return found !== undefined;
+      },
+      [studio.t("run.run"), studio.t("run.cancel"), wait] as const,
+    );
+    await expect(studio.button("run.cancel")).toBeHidden();
+    if (pressed && cancelled.test((await studio.title().textContent()) ?? "")) {
+      done = (await page.locator("main").textContent())?.includes(`Table ${table} created with 1 row`) ?? false;
+      if (!done) shortest = wait;
+    } else {
+      longest = wait;
+    }
+  }
   await expect(page.locator("main")).not.toContainText(/Nothing of this run is kept|unchanged|The plan below/);
-  await studio.write("SELECT * FROM kept2");
+  await studio.write(`SELECT * FROM ${table}`);
   await studio.run();
-  await expect(studio.step("Scan kept2")).toBeVisible();
+  await expect(studio.step(`Scan ${table}`)).toBeVisible();
 });
 
 test("a run is cancelled while the columns of a new table are measured", async ({ page }) => {
@@ -108,7 +131,7 @@ test("the way out of an error keeps what was written after it", async ({ page })
 test("names that the editor offers do not stay in front of the page after a run", async ({ page }) => {
   const studio = await (await Studio.open(page)).ready();
   await studio.write("SELECT name FROM stations s WHERE s.name > s.reg");
-  await studio.button("run.run").click();
+  await studio.run();
   await page.waitForTimeout(500);
   await expect(page.locator(".cm-tooltip-autocomplete")).toHaveCount(0);
   await studio.write("SELECT name FROM stations s ORDER BY s.name");
@@ -128,6 +151,25 @@ test("a limit ends some steps early, and none of them is blamed for it", async (
   await studio.run();
   await expect(studio.step("Skip 5")).toHaveAccessibleName(/35 rows came/);
   await expect(page.locator("main")).not.toContainText(/First 0|no more than 0/);
+  // The rows that are left out were read all the same.
+  for (const query of ["SELECT * FROM stations OFFSET 100", "SELECT * FROM stations LIMIT 40", "SELECT name FROM stations LIMIT 3"]) {
+    await studio.write(query);
+    await studio.run();
+    await expect(studio.step("Scan stations"), query).toHaveAccessibleName(/40 rows expected, 40 rows came, as expected/);
+    await expect(page.locator("main"), query).not.toContainText(/too many expected|All 0 rows|stopped early/);
+  }
+});
+
+test("a query that was only explained has stages and orders without times", async ({ page }) => {
+  const studio = await (await Studio.open(page)).ready();
+  await studio.write(`EXPLAIN ${sql}`);
+  await studio.run();
+  await studio.go("stages");
+  await expect(studio.title()).toHaveText(/11.*12.*13/);
+  await studio.go("why");
+  await expect(studio.title()).toHaveText(studio.t("why.head.chosen", { n: 6 }));
+  await expect(page.locator("main")).toContainText(studio.t("why.onlyExplained"));
+  await expect(studio.button("why.force").first()).toHaveAttribute("aria-disabled", "true");
 });
 
 test("a damaged plan file is refused, and the tables stay", async ({ page }) => {
@@ -145,7 +187,7 @@ test("a damaged plan file is refused, and the tables stay", async ({ page }) => 
     await expect(page.getByRole("alert")).toContainText(studio.t("timeline.wrongFile"));
     for (const view of ["timeline", "stages", "studio"] as const) {
       await studio.go(view);
-      await expect(studio.title()).toBeVisible({ timeout: 3000 });
+      await expect(studio.title()).toBeVisible();
       await expect(studio.title()).not.toHaveText(studio.t("broken.title"));
     }
   }

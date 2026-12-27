@@ -9,6 +9,7 @@ import duckdb
 import pytest
 
 import random_memory
+import random_queries
 from engine import QUERIES, TPCH_QUERIES, compare, run
 from random_joins import GOOD, check_many
 
@@ -99,6 +100,14 @@ def test_random_joins():
     wrong = [f"{kind}\n{text}" for kind, text in results if kind not in GOOD]
     assert not wrong, "\n\n".join(wrong)
     # The generator should not drift into queries that say nothing.
+    assert sum(kind == "same" for kind, _ in results) > 300
+
+
+def test_random_queries():
+    """`uv run random_queries.py SEED SECONDS` runs more of them."""
+    results = random_queries.check_many(1, range(400))
+    wrong = [f"{kind}\n{text}" for kind, text in results if kind not in random_queries.GOOD]
+    assert not wrong, "\n\n".join(wrong)
     assert sum(kind == "same" for kind, _ in results) > 300
 
 

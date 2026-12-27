@@ -6,10 +6,14 @@ export { expect };
 export const phone = { width: 390, height: 844 };
 export const desktop = { width: 1440, height: 900 };
 
+/** How many times slower the page is made, to find tests that only pass on a fast computer. */
+export const slower = Number(process.env["QUARRY_SLOWER"] ?? 1);
+
 /** Every test fails if something goes to another server or if the page writes an error. */
 export const test = base.extend<{ watched: string[] }>({
   watched: [
     async ({ page, baseURL }, use) => {
+      if (slower > 1) await (await page.context().newCDPSession(page)).send("Emulation.setCPUThrottlingRate", { rate: slower });
       const problems: string[] = [];
       page.on("request", (request) => {
         const url = request.url();

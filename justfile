@@ -57,6 +57,10 @@ oracle:
     {{python}} scripts/dev.py run uv run --project tests/oracle --locked ruff format --check tests/oracle scripts bench
     {{python}} scripts/dev.py run uv run --project tests/oracle --locked pytest -q tests/oracle
 
+# Compare random queries with DuckDB, and with themselves with other threads and memory. Needs `just engine`.
+fuzz seconds="60" seed="1":
+    {{python}} scripts/dev.py run uv run --project tests/oracle --locked python tests/oracle/fuzz.py {{seconds}} {{seed}}
+
 # Write the TypeScript types for schema/plan.schema.json.
 types:
     {{python}} scripts/plan_types.py
@@ -76,6 +80,12 @@ bench-optimiser *scales="0.1 1":
 # Measure threads, little memory and CSV files against DuckDB, and write docs/benchmarks/execution.md. Needs `just engine`.
 bench-execution scale="1":
     {{python}} scripts/dev.py run uv run --project tests/oracle --locked python bench/execution.py {{scale}}
+
+# Put every target of the project next to its measured value, in docs/benchmarks/README.md. After the other two.
+bench-targets:
+    pnpm --dir studio engine
+    pnpm --dir studio build
+    {{python}} scripts/dev.py run uv run --project tests/oracle --locked python bench/targets.py
 
 # Measure compression and skipped segments, and write docs/benchmarks/storage.md. Needs `just engine`.
 bench-storage scale="0.1":

@@ -219,10 +219,14 @@ limit, the longest time until the query had stopped was:
 | sort | 16 ms | 553 MB | 12 ms | 1,880 MB |
 | `CREATE TABLE AS` | 2 ms | 581 MB | 18 ms | 2,179 MB |
 
-The memory is free up to a second later. With files there is one thing that nobody can stop: a write of up to 64 KB for
-each worker that has begun. It is over at once in nearly all cases. But when a disk is far behind, after tens of
-gigabytes, Windows holds back every write, and single cancels took up to two seconds then. The end of a save has the
-same problem, with up to 0.6 seconds.
+The memory is free up to a second later.
+
+**The limit of 100 ms does not hold for a query that writes to files.** A write of up to 64 KB for each worker that has
+begun cannot be stopped. It is over at once in nearly all cases. But when a disk is far behind, after tens of
+gigabytes, Windows holds back every write, and single cancels took up to two seconds then. To be faster, the query
+would have to return without its workers, and they would keep its memory and its files until their writes are over.
+That is not worth it for a case that is so rare. The end of a save has the same problem, with up to 0.6 seconds. The
+browser has no files, so it is not affected.
 
 ## The trace
 
@@ -237,7 +241,7 @@ Without it, nothing is counted and no clock is read.
 ## What is slow
 
 [The benchmarks](../benchmarks/execution.md) have been made with 6 cores and 12 threads. With 8 threads query 1
-becomes 5 times faster, and query 6 about 4.5 times: the last two threads share the units of cores that are busy
+becomes 5.6 times faster, and query 6 only 4.2 times: the last two threads share the units of cores that are busy
 already. In the slowest queries compared with DuckDB, `EXPLAIN ANALYZE` shows
 
 - query 17: every worker finds nearly all of the 200,000 groups, so 8 workers together keep 150 MB instead of 19

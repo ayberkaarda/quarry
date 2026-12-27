@@ -56,6 +56,19 @@ TEST_CASE("a file that is not finished leaves the old one as it was") {
     CHECK(read_file(path) == "old");
 }
 
+TEST_CASE("a file that is given up is gone although another program still reads it") {
+    const Folder folder("given-up");
+    const std::string path = folder.file("a.qry");
+    SourcePtr reader; // as a virus scanner does
+    {
+        const auto file = AtomicFile::create(path);
+        REQUIRE((*file)->write(std::string(2'000'000, 'x')));
+        reader = *open_file(path + std::string(unfinished));
+    }
+    CHECK(folder.count() == 0);
+    CHECK(AtomicFile::create(path));
+}
+
 TEST_CASE("what a crash has left behind is written over") {
     const Folder folder("crash");
     const std::string path = folder.file("a.qry");

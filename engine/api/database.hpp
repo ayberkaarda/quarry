@@ -59,6 +59,7 @@ struct TracedStep {
     std::size_t depth = 0; // the inputs of a step follow it and are one deeper
     double estimated_rows = 1;
     exec::StepTrace trace;
+    std::uint64_t left_out = 0; // rows that a LIMIT has taken away before this step
 };
 
 /// The rows of a query, handed out in chunks.

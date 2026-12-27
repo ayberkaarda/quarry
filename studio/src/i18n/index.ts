@@ -22,12 +22,17 @@ export type Texts = ReturnType<typeof createTexts>;
 /** Everything that depends on the language. */
 export function createTexts(language: Language) {
   const all = texts[language];
-  const whole = new Intl.NumberFormat(language, { maximumFractionDigits: 0 });
+  const scientific = new Intl.NumberFormat(language, { notation: "scientific", maximumFractionDigits: 1 });
+  /** Nobody counts the digits of 1E300, and it has no room. */
+  const short = (format: Intl.NumberFormat) => ({
+    format: (value: number) => (Math.abs(value) < 1e15 ? format : scientific).format(value),
+  });
+  const whole = short(new Intl.NumberFormat(language, { maximumFractionDigits: 0 }));
   const plain = new Intl.NumberFormat(language, { maximumFractionDigits: 0, useGrouping: false });
   const fixed = [0, 1, 2].map(
-    (digits) => new Intl.NumberFormat(language, { minimumFractionDigits: digits, maximumFractionDigits: digits }),
+    (digits) => short(new Intl.NumberFormat(language, { minimumFractionDigits: digits, maximumFractionDigits: digits })),
   );
-  const loose = new Intl.NumberFormat(language, { maximumFractionDigits: 2 });
+  const loose = short(new Intl.NumberFormat(language, { maximumFractionDigits: 2 }));
   const significant = new Intl.NumberFormat(language, { maximumSignificantDigits: 3 });
   const share = new Intl.NumberFormat(language, {
     style: "percent",

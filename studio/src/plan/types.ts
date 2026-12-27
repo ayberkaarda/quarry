@@ -96,7 +96,7 @@ export interface Memory {
   spilledPartitions: number;
 }
 
-/** How far a step came. "complete": it gave all of its rows. "stopped": a LIMIT above it had enough rows before it was at its end, so it may have more. "not run": a LIMIT above it had enough rows before it began. Nothing but a LIMIT ends a step early. */
+/** How far a step came. "complete": it gave all of its rows, but for those that `leftOut` counts. "stopped": a LIMIT above it had enough rows before it was at its end, so it may have more. "not run": a LIMIT above it had enough rows before it began. Nothing but a LIMIT ends a step early. */
 export type Ending = "complete" | "stopped" | "not run";
 
 /** What a step did. */
@@ -104,6 +104,8 @@ export interface Actual {
   /** Rows of the result. */
   rows: number;
   ending: Ending;
+  /** Rows that a LIMIT or an OFFSET above has taken away before they came to this step, so that nothing was computed for them. Only for projections and UNION ALL. The estimate is about `rows` and these together. */
+  leftOut: number;
   /** Rows of each input. */
   inputRows: number[];
   /** Chunks of the result. */
@@ -160,7 +162,7 @@ export interface Step {
   estimate: Estimate;
   /** Only if the query has run. */
   actual: Actual | null;
-  /** How far the estimated rows are from the actual ones, as a factor. */
+  /** How far the estimated rows are from `rows` and `leftOut` together, as a factor. */
   qError: number | null;
 }
 

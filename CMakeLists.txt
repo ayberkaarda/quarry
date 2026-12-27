@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 4.0)
-project(quarry VERSION 0.1.0 LANGUAGES CXX)
+project(quarry VERSION 1.0.0 LANGUAGES CXX)
 
 option(QUARRY_TIDY "Run clang-tidy while compiling" OFF)
 option(QUARRY_FUZZ "Build the fuzz targets, which need Clang" OFF)

@@ -6,19 +6,19 @@ the joins as the query has them. All other rules are on in both.
 
 import json
 import math
-import platform
 import statistics
 import subprocess
 import sys
 import tempfile
 from collections import defaultdict
-from datetime import date
+from functools import partial
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests" / "oracle"))
 
-from storage import memory, number, processor, table_of, text  # noqa: E402
+from machine import Quiet, description  # noqa: E402
+from storage import number, table_of, text  # noqa: E402
 
 from engine import QUERIES, TPCH_QUERIES, binary, run  # noqa: E402
 from plans import setup  # noqa: E402
@@ -60,6 +60,9 @@ def levels(document: dict) -> list[tuple[int, dict]]:
     return found
 
 
+quiet = Quiet()
+
+
 class Side:
     """The runs of a query with one of the two plans."""
 
@@ -96,10 +99,15 @@ def measure(file: Path) -> dict[str, tuple[Side, Side]]:
             f"explain (analyze, format json) {(QUERIES / f'{query}.sql').read_text(encoding='utf-8')}\n"
         )
         sides = Side(), Side()
-        # The first run of each process warms the cache. The plans take turns, so a slow moment hits both.
+
+        def both(statement=statement) -> list[dict]:
+            # The first run of each process warms the cache.
+            return [documents(file, statement * 2, *options)[1] for options in (BEFORE, ())]
+
+        # The plans take turns, so a slow moment hits both.
         for _ in range(RUNS):
-            for side, options in zip(sides, (BEFORE, ()), strict=True):
-                side.add(documents(file, statement * 2, *options)[1])
+            for side, document in zip(sides, quiet(both), strict=True):
+                side.add(document)
         result[query] = sides
         print(query, sides[0].spread(), sides[1].spread(), flush=True)
     return result
@@ -199,7 +207,7 @@ def shapes(folder: Path) -> str:
             pairs = [(a, b) for a in range(count) for b in range(a + 1, count) if linked(a, b)]
             query = f"select count(*) from {', '.join(f't as t{table}' for table in range(count))} where "
             query += " and ".join(f"t{a}.a = t{b}.a" for a, b in pairs)
-            found = documents(file, f"explain (format json) {query};\n" * RUNS)
+            found = quiet(partial(documents, file, f"explain (format json) {query};\n" * RUNS))
             times = [document["decisions"]["milliseconds"] for document in found]
             joins = found[0]["decisions"]["joins"][0]
             rows.append([shape, str(count), joins["algorithm"], f"{joins['considered']:,}"])
@@ -225,10 +233,6 @@ def main(scales: list[str]) -> None:
         folder = Path(temporary)
         sections = [section(scale, folder) for scale in scales]
         optimising = shapes(folder)
-    version = subprocess.run(
-        [binary(), "--version"], capture_output=True, text=True, check=True
-    ).stdout.strip()
-    system = f"{platform.system()} {platform.release()}"
     page = f"""# What the order of the joins is worth
 
 {
@@ -242,7 +246,7 @@ def main(scales: list[str]) -> None:
         )
     }
 
-{processor()}, {memory()}, {system}, one thread. {version}, {date.today().isoformat()}.
+{text(description(quiet), "The queries run on one thread.")}
 
 {
         text(

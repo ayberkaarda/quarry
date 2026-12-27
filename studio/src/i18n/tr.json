@@ -401,6 +401,7 @@
   "why.reason": "En pahalı adımı {rows} satırlı {step}. Seçilen sırada onun yerine {ownRows} satırlı {own} var.",
   "why.tip.far": "Önce “{name}” adımının {expected} satır bırakması beklendi, {came} bıraktı.",
   "why.tip.close": "Önce “{name}” adımı {came} satır bırakıyor, beklenen {expected} sayısına yakın.",
+  "why.tip.both": "İki plan da “{name}” ile başlıyor. Sonra seçilen planda “{own}” {came}, dayatılan planda “{other}” {otherCame} satır bırakıyor.",
   "why.tip.most": "Aradaki en büyük sonuç seçilen planda {chosen}, dayatılan planda {forced} satır.",
   "why.noInputs": "Alttan satır gelmedi, bu yüzden burada yapılacak iş yoktu.",
   "why.inherited": "Hata aşağıdaki “{from}” adımından geliyor.",
@@ -733,5 +734,7 @@
   "broken.text": "Tablolarınız ve sorgunuz duruyor.",
   "broken.again": "Yeniden dene",
   "why.empty": "Planını burada aynı ölçekte ve ölçülmüş görmek için başka bir sıra dayatın.",
-  "why.notRun": "çalışmadı"
+  "why.notRun": "çalışmadı",
+  "why.oneOrder": "Açgözlü arama önce en ucuz çifti birleştirir. Sorguda yazılan sıraya vardı, başka bir sıra karşılaştırılmadı.",
+  "why.onlyExplained": "Sorgu çalışmadı, bu yüzden maliyet var ama süre yok. Ölçmek ve başka bir sıra dayatmak için EXPLAIN olmadan çalıştırın."
 }

@@ -19,6 +19,7 @@ namespace quarry::exec {
 struct FileTrace {
     std::uint64_t groups_read = 0;
     std::uint64_t groups_skipped = 0; // by their zone maps alone
+    std::uint64_t rows_skipped = 0;   // of row groups that have no wanted row, for any reason
     std::uint64_t segments_read = 0;
     std::uint64_t segments_skipped = 0;
     std::uint64_t bytes_read = 0;
@@ -69,6 +70,7 @@ struct PipelineTrace {
 struct QueryTrace {
     std::vector<StepTrace> steps;
     std::vector<PipelineTrace> pipelines; // in the order in which they were at an end
+    bool has_error = false;               // in rows that nobody needed
 };
 
 /// What one worker measures in one pipeline.
@@ -124,12 +126,13 @@ class Tracer {
     [[nodiscard]] std::chrono::nanoseconds now() const { return std::chrono::steady_clock::now() - begin_; }
 
     // These are for all threads.
-    void add(const WorkerTrace& worker);
+    /// `failed`: it has an error, so it may not have looked at all the rows that it counts.
+    void add(const WorkerTrace& worker, bool failed);
     void add(std::size_t step, const MemoryTrace& memory);
     void add(PipelineTrace pipeline);
 
     /// After the query.
-    [[nodiscard]] QueryTrace take() { return {std::move(steps_), std::move(pipelines_)}; }
+    [[nodiscard]] QueryTrace take() { return {std::move(steps_), std::move(pipelines_), has_error_}; }
 
   private:
     void add_plan(const bind::Plan& plan);
@@ -139,6 +142,7 @@ class Tracer {
     std::mutex mutex_; // for everything below
     std::vector<StepTrace> steps_;
     std::vector<PipelineTrace> pipelines_;
+    bool has_error_ = false;
 };
 
 } // namespace quarry::exec

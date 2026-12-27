@@ -1,5 +1,6 @@
 #include "engine/api/database.hpp"
 #include "engine/common/text.hpp"
+#include "engine/common/workers.hpp"
 #include "engine/storage/spill.hpp"
 #include "folder.hpp"
 
@@ -8,12 +9,14 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <string>
 #include <string_view>
@@ -446,6 +449,67 @@ TEST_CASE("every operator says so if the limit is too small even for files") {
     CHECK(Connection(database).query("select id + 1 from t where g < 4"));
 }
 
+TEST_CASE("a join counts all that it needs at once in its error") {
+    const Database made({.threads = 1});
+    REQUIRE(Connection(made).run("create table a as select 1 as id, '" + std::string(100'000, 'a') +
+                                     "' as s union all select 2, 'b'; create table b as select * from a",
+                                 [](const QueryResult&) {}));
+    // With some of these limits there is room for the longest row, but not for the table of pointers too.
+    int errors = 0;
+    for (std::uint64_t limit = 124'000;; limit += 20) {
+        Database database(
+            {.threads = 1, .memory_limit = limit, .spill_files = std::make_shared<TestFiles>()});
+        for (const TablePtr& table : made.catalogue().tables())
+            REQUIRE(database.create(table));
+        const auto result = Connection(database).query("select a.s, b.s from a join b on a.id = b.id");
+        if (result)
+            break;
+        ++errors;
+        INFO(limit << ": " << result.error().message);
+        REQUIRE(result.error().details);
+        const auto need = result.error().details->memory;
+        REQUIRE(need);
+        CHECK(need->needed > need->available);
+        CHECK(need->needed >= 100'000);
+    }
+    CHECK(errors > 20); // so the limits begin low enough
+}
+
+TEST_CASE("the error of a join does not count what is free again") {
+    // The table of the right side is sorted, because there is no key, and only then the long left row is
+    // read. Both together are never in memory.
+    const Database made({.threads = 1});
+    REQUIRE(Connection(made).run(
+        "create table d as select 0 as n union all select 1 union all select 2 union all select 3 union all "
+        "select 4 union all select 5 union all select 6 union all select 7 union all select 8 union all "
+        "select 9; create table b as select 7 as k, a.n + 10 * b.n + 100 * c.n as n from d a, d b, d c;"
+        "create table a as select 7 as k, '" +
+            std::string(60'000, 'a') + "' as s",
+        [](const QueryResult&) {}));
+    std::optional<MemoryNeed> before;
+    bool changed = false;
+    // Not much is missing for the longest row.
+    for (std::uint64_t limit = 75'000; !changed; limit += 100) {
+        Database database(
+            {.threads = 1, .memory_limit = limit, .spill_files = std::make_shared<TestFiles>()});
+        for (const TablePtr& table : made.catalogue().tables())
+            REQUIRE(database.create(table));
+        const auto result =
+            Connection(database).query("select b.n, length(a.s) from a left join b on a.k <= b.k");
+        INFO(limit << (result ? "" : ": " + result.error().message));
+        REQUIRE_FALSE(result);
+        REQUIRE(result.error().details);
+        const auto need = result.error().details->memory;
+        REQUIRE(need);
+        // Where an error goes away, there is as much as it said.
+        if (before && before->needed != need->needed) {
+            changed = true;
+            CHECK(need->available >= before->needed);
+        }
+        before = need;
+    }
+}
+
 TEST_CASE("a file that fails at any place gives its error and leaves nothing") {
     for (const Case& query : cases) {
         if (!query.keeps_rows)
@@ -603,6 +667,65 @@ TEST_CASE("steps whose rows have no order give the same error with any number of
             CHECK(text_of(Connection(database).query(sql)) == expected);
         }
     }
+}
+
+TEST_CASE("the plan counts what a worker did before an error that a LIMIT does not need") {
+    const Database database({.vector_size = 100, .threads = 4, .morsel_rows = 100, .document = true});
+    Connection connection(database);
+    // 100 rows of the first morsel are wanted and 50 of the fourth, and the fifth one has the error.
+    REQUIRE(
+        connection.run("create table t as select d.n * 100 + e.n * 10 + f.n as n from "
+                       "(select 0 as n union all select 1 union all select 2 union all select 3 union all "
+                       "select 4 union all select 5) d, "
+                       "(select 0 as n union all select 1 union all select 2 union all select 3 union all "
+                       "select 4 union all select 5 union all select 6 union all select 7 union all "
+                       "select 8 union all select 9) e, "
+                       "(select 0 as n union all select 1 union all select 2 union all select 3 union all "
+                       "select 4 union all select 5 union all select 6 union all select 7 union all "
+                       "select 8 union all select 9) f order by n",
+                       [](const QueryResult&) {}));
+    // The fourth morsel takes long, so the error is there before the LIMIT has its rows.
+    std::string slow;
+    for (int step = 0; step < 90; ++step)
+        slow += "abs(";
+    slow += "n" + std::string(90, ')');
+    const std::string sql = "select n + 0 from t where (n < 100 or n >= 300) and "
+                            "case when n between 300 and 399 then " +
+                            slow + " >= 0 else true end and 10 / (n - 400) < 1 limit 150";
+    // A number in the document after some text.
+    const auto number_after = [](std::string_view document, std::string_view step, std::string_view key) {
+        const std::size_t begin = document.find(key, document.find(step));
+        REQUIRE(begin != std::string_view::npos);
+        std::uint64_t number = 0;
+        const char* const first = document.data() + begin + key.size();
+        REQUIRE(std::from_chars(first, document.data() + document.size(), number).ec == std::errc());
+        return number;
+    };
+    int errors = 0;
+    for (int round = 0; round < 300; ++round) {
+        const auto result = connection.query(sql);
+        INFO((result ? "" : result.error().message));
+        REQUIRE(result);
+        REQUIRE(result->rows() == 150);
+        const std::string document = result->document().value_or("");
+        INFO(round);
+        // The rows that the filter gave, or more if a morsel after them was at an end.
+        CHECK(number_after(document, "\"operation\":\"filter\"", "\"actual\":{\"rows\":") >= 150);
+        CHECK(number_after(document, "\"operation\":\"project\"", "\"leftOut\":") <= 600);
+        // Only an error can stop the filter if the scan has given all rows.
+        const auto ending = [&](std::string_view step) {
+            const std::string_view key = "\"ending\":\"";
+            const std::size_t begin = document.find(key, document.find(step));
+            REQUIRE(begin != std::string::npos);
+            return std::string_view(document).substr(begin + key.size(), 8);
+        };
+        if (ending("\"operation\":\"filter\"") == "stopped\"" &&
+            ending("\"operation\":\"scan\"") == "complete")
+            ++errors;
+    }
+    INFO(errors << " rounds had the error");
+    // With one thread, as in the browser, nobody works on a morsel that is not needed.
+    CHECK((errors > 0) == Workers::has_threads());
 }
 
 TEST_CASE("an error of rows without an order is looked for once more") {
@@ -834,8 +957,6 @@ TEST_CASE("the next query waits until the memory of a cancelled one is free") {
     }
 }
 
-// It depends on the machine and on what else runs there, so it is only run by name:
-// unit_tests "[clock]"
 TEST_CASE("the second run waits until the memory of the first one is free") {
     const Database database = with_tables({.threads = 4, .memory_limit = 64'000'000});
     make_wide(database);
@@ -857,6 +978,8 @@ TEST_CASE("the second run waits until the memory of the first one is free") {
     CHECK(text.starts_with("error"));
 }
 
+// It depends on the machine and on what else runs there, so it is only run by name:
+// unit_tests "[clock]"
 TEST_CASE("how long a cancel takes", "[.clock]") {
     const Folder folder("clock");
     const Database database(Options{.threads = 8, .spill_folder = folder.file("")});
@@ -956,6 +1079,8 @@ TEST_CASE("how long a cancel takes", "[.clock]") {
             WARN((where == &small ? "with 64 MB, " : "")
                  << name << ": " << usual << " ms, stopped " << stopped << " times, at most after " << worst
                  << " ms, then " << most_left / 1'000'000 << " MB were free after " << freed << " ms");
+            // Without a cancel in time nothing was measured.
+            CHECK(stopped >= 5);
             CHECK(worst <= 100);
         }
     }

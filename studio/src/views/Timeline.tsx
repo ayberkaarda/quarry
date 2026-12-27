@@ -156,7 +156,7 @@ function Flows({ flows, selected, onSelect }: { flows: Flow[]; selected: Flow | 
             <th scope="col" className={`${head} w-[152px] text-left! max-[560px]:w-[104px]`}>
               {t("flow.name")}
             </th>
-            <th scope="col" className={`${head} pl-0! text-left!`}>
+            <th scope="col" className={`${head} pl-3! text-left!`}>
               {t("flow.steps")}
             </th>
             <th scope="col" className={head}>
@@ -190,7 +190,7 @@ function Flows({ flows, selected, onSelect }: { flows: Flow[]; selected: Flow | 
                     {flow.name}
                   </button>
                 </th>
-                <td className="border-t border-rule text-sm">{flow.steps.join(", ")}</td>
+                <td className="border-t border-rule pl-3 text-sm">{flow.steps.join(", ")}</td>
                 <td className={number}>{count(flow.workers)}</td>
                 <td className={number}>{count(flow.morsels)}</td>
                 <td className={number}>{milliseconds(flow.work)}</td>

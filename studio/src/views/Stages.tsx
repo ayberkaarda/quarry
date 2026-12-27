@@ -36,7 +36,7 @@ const mostBoxes = 4_000;
 /** The way from the text to the plan that runs. */
 export function StagesView() {
   const { run, file } = useStudioState();
-  const own = run.is === "finished" ? run.finished.measurement?.plan : undefined;
+  const own = run.is === "finished" ? (run.finished.plan ?? undefined) : undefined;
   const document = file?.document ?? own;
   if (!document) return <Before view="stages" />;
   return <Stages key={document.query} plan={document} />;

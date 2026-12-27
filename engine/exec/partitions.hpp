@@ -196,8 +196,8 @@ class SafeWriter {
 /// Calls `function` with a list of rows after the other. Each of them is little work, so the
 /// worker can be stopped in time.
 template <class Function>
-[[nodiscard]] Result<void> for_each_batch(const Rows& rows, const Worker& worker, Function&& function) {
-    static constexpr std::size_t batch = 1'024;
+[[nodiscard]] Result<void> for_each_batch(const Rows& rows, const Worker& worker, Function&& function,
+                                          std::size_t batch = 1'024) {
     std::vector<std::byte*> some;
     some.reserve(std::min(batch, rows.count()));
     Result<void> done = worker.check();

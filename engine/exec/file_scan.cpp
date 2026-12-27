@@ -152,6 +152,8 @@ class GroupReader : public MorselWork {
                 segments_ = group.segments.get();
                 group.tasks.clear();
                 QUARRY_ASSIGN(group.is_skipped, prepare(group.tasks));
+                if (group.is_skipped)
+                    count([&](FileTrace& trace) { trace.rows_skipped += rows; });
                 group.is_ready = true;
             }
             segments_ = group.segments.get();

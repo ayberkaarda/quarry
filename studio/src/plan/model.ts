@@ -156,17 +156,20 @@ export function createModel(document: PlanDocument): Model {
     const { chain, kind } = gather(first);
     const core = chain.at(-1) ?? first;
     const scan = kind === "scan" ? core.table : null;
+    // The estimate knows nothing about an OFFSET or a LIMIT above, which takes rows away before they are computed.
+    const given = ({ actual }: Step) => (actual ? actual.rows + actual.leftOut : 0);
+    const came = first.actual ? given(first) : null;
     const block: Block = {
       id: first.id,
       kind,
       steps: chain,
       core,
       expected: first.estimate.rows,
-      came: first.actual?.rows ?? null,
-      read: core.actual ? (kind === "scan" ? core.actual.rows : sum(core.actual.inputRows)) : null,
+      came,
+      read: core.actual ? (sum(kind === "scan" ? [core.actual.rows] : inputsOf(core).map(given))) : null,
       milliseconds: sum(chain.map((step) => step.actual?.milliseconds ?? 0)),
       expectedMilliseconds: sum(chain.map((step) => step.estimate.milliseconds)),
-      ratio: first.actual ? Math.max(first.actual.rows, 1) / Math.max(first.estimate.rows, 1) : 1,
+      ratio: came === null ? 1 : Math.max(came, 1) / Math.max(first.estimate.rows, 1),
       mark: "fine",
       spine: null,
       sides: [],

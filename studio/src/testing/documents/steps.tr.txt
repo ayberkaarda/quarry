@@ -551,9 +551,9 @@ after the run
   Baştan 10 | 10 -> 10 | beklendiği gibi
     LIMIT 10
     Sorgu en çok 10 satır istiyor.
-  stations birleşimi | 600000 -> 10 | erken bitti
+  stations birleşimi | 600000 -> 2048 | erken bitti
     station_id üzerinden karma birleşim
-    Yukarıdaki bir sınır yeterli satırı aldı; bu adım 10 satırdan sonra erken bitti. Daha çok satırı olabilir, bu yüzden tahmini değerlendirilemez.
+    Yukarıdaki bir sınır yeterli satırı aldı; bu adım 2.048 satırdan sonra erken bitti. Daha çok satırı olabilir, bu yüzden tahmini değerlendirilemez.
   stations taraması | 40 -> 40 | beklendiği gibi
     süzgeç yok
     Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
@@ -582,9 +582,9 @@ after the run
   Baştan 10 | 10 -> 10 | beklendiği gibi
     LIMIT 10
     Sorgu en çok 10 satır istiyor.
-  plays birleşimi | 93996 -> 10 | erken bitti
+  plays birleşimi | 93996 -> 69 | erken bitti
     track_id üzerinden karma birleşim
-    Yukarıdaki bir sınır yeterli satırı aldı; bu adım 10 satırdan sonra erken bitti. Daha çok satırı olabilir, bu yüzden tahmini değerlendirilemez.
+    Yukarıdaki bir sınır yeterli satırı aldı; bu adım 69 satırdan sonra erken bitti. Daha çok satırı olabilir, bu yüzden tahmini değerlendirilemez.
   plays taraması | 600000 -> 2048 | erken bitti
     süzgeç yok
     Yukarıdaki bir sınır yeterli satırı aldı; bu adım 2.048 satırdan sonra erken bitti. Daha çok satırı olabilir, bu yüzden tahmini değerlendirilemez.
@@ -623,12 +623,12 @@ after the run
   Baştan 3 | 3 -> 3 | beklendiği gibi
     LIMIT 3
     Sorgu en çok 3 satır istiyor.
-  Birlik | 30040 -> 3 | erken bitti
+  Birlik | 30040 -> 40 | erken bitti
     UNION ALL
-    Yukarıdaki bir sınır yeterli satırı aldı; bu adım 3 satırdan sonra erken bitti. Daha çok satırı olabilir, bu yüzden tahmini değerlendirilemez.
-  stations taraması | 40 -> 3 | erken bitti
+    Yukarıdaki bir sınır yeterli satırı aldı; bu adım 40 satırdan sonra erken bitti. Daha çok satırı olabilir, bu yüzden tahmini değerlendirilemez.
+  stations taraması | 40 -> 40 | beklendiği gibi
     süzgeç yok
-    Yukarıdaki bir sınır yeterli satırı aldı; bu adım 3 satırdan sonra erken bitti. Daha çok satırı olabilir, bu yüzden tahmini değerlendirilemez.
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
   tracks taraması | 30000 -> 0 | çalışmadı
     süzgeç yok
     Yukarıdaki bir sınır, bu adım başlamadan yeterli satırı aldı.
@@ -686,9 +686,9 @@ after the run
   6–15. satırlar | 10 -> 10 | beklendiği gibi
     LIMIT 10 OFFSET 5
     Sorgu en çok 10 satır istiyor. İlk 5 satır atlanır.
-  stations taraması | 40 -> 10 | erken bitti
+  stations taraması | 40 -> 40 | beklendiği gibi
     süzgeç yok
-    Yukarıdaki bir sınır yeterli satırı aldı; bu adım 10 satırdan sonra erken bitti. Daha çok satırı olabilir, bu yüzden tahmini değerlendirilemez.
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
 before it
   6–15. satırlar | 10 -> ? | beklendiği gibi
     LIMIT 10 OFFSET 5
@@ -703,13 +703,251 @@ after the run
   İlk 5 satırı atla | 35 -> 35 | beklendiği gibi
     OFFSET 5
     İlk 5 satır atlanır.
-  stations taraması | 40 -> 35 | beklendiği gibi
+  stations taraması | 40 -> 40 | beklendiği gibi
     süzgeç yok
-    Yalnız bu tabloya ait bir koşul olmadığı için 35 satırın hepsi okunur.
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
 before it
   İlk 5 satırı atla | 35 -> ? | beklendiği gibi
     OFFSET 5
     İlk 5 satır atlanır.
+  stations taraması | 40 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+
+# offset, behind the end
+SELECT * FROM stations OFFSET 100
+after the run
+  İlk 100 satırı atla | 1 -> 0 | beklendiği gibi
+    OFFSET 100
+    İlk 100 satır atlanır.
+  stations taraması | 40 -> 40 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+before it
+  İlk 100 satırı atla | 1 -> ? | beklendiği gibi
+    OFFSET 100
+    İlk 100 satır atlanır.
+  stations taraması | 40 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+
+# limit, all rows
+SELECT * FROM stations LIMIT 40
+after the run
+  Baştan 40 | 40 -> 40 | beklendiği gibi
+    LIMIT 40
+    Sorgu en çok 40 satır istiyor.
+  stations taraması | 40 -> 40 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+before it
+  Baştan 40 | 40 -> ? | beklendiği gibi
+    LIMIT 40
+    Sorgu en çok 40 satır istiyor.
+  stations taraması | 40 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+
+# limit, one part whole
+SELECT name FROM stations UNION ALL SELECT title FROM tracks LIMIT 50
+after the run
+  Baştan 50 | 50 -> 50 | beklendiği gibi
+    LIMIT 50
+    Sorgu en çok 50 satır istiyor.
+  Birlik | 30040 -> 2088 | erken bitti
+    UNION ALL
+    Yukarıdaki bir sınır yeterli satırı aldı; bu adım 2.088 satırdan sonra erken bitti. Daha çok satırı olabilir, bu yüzden tahmini değerlendirilemez.
+  stations taraması | 40 -> 40 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+  tracks taraması | 30000 -> 2048 | erken bitti
+    süzgeç yok
+    Yukarıdaki bir sınır yeterli satırı aldı; bu adım 2.048 satırdan sonra erken bitti. Daha çok satırı olabilir, bu yüzden tahmini değerlendirilemez.
+before it
+  Baştan 50 | 50 -> ? | beklendiği gibi
+    LIMIT 50
+    Sorgu en çok 50 satır istiyor.
+  Birlik | 30040 -> ? | beklendiği gibi
+    UNION ALL
+    2 parçanın satırları art arda eklenir.
+  stations taraması | 40 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+  tracks taraması | 30000 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 30.000 satırın hepsi okunur.
+
+# too many orders
+SELECT count(*) FROM plays p, stations s0, stations s1, stations s2, stations s3, stations s4, stations s5, stations s6, stations s7, stations s8, stations s9, stations s10, stations s11, stations s12
+WHERE s0.region = 'Coast' AND s12.name = 'x' AND p.station_id = s0.station_id
+  AND s0.station_id = s1.station_id AND s1.station_id = s2.station_id AND s2.station_id = s3.station_id AND s3.station_id = s4.station_id AND s4.station_id = s5.station_id AND s5.station_id = s6.station_id AND s6.station_id = s7.station_id AND s7.station_id = s8.station_id AND s8.station_id = s9.station_id AND s9.station_id = s10.station_id AND s10.station_id = s11.station_id AND s11.station_id = s12.station_id
+after the run
+  Gruplama | 1 -> 1 | beklendiği gibi
+    bütün satırlar tek grupta
+    Bütün satırlar tek satır olur.
+  plays birleşimi | 3000 -> 0 | 3.000× devralındı
+    station_id üzerinden karma birleşim
+    “stations birleşimi” adımından satır gelmedi, bu yüzden burada yapılacak iş yoktu.
+  plays taraması | 600000 -> 600000 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 600.000 satırın hepsi okunur.
+  stations birleşimi | 1 -> 0 | beklendiği gibi
+    station_id üzerinden karma birleşim
+    “stations birleşimi” adımından satır gelmedi, bu yüzden burada yapılacak iş yoktu.
+  stations taraması | 8 -> 8 | beklendiği gibi
+    region = 'Coast'
+    İstatistikler sık değerlerin sayısını biliyor ve tablonun %20,0 kadarını bekledi. 40 satırdan 8 tanesi geçti.
+  stations birleşimi | 1 -> 0 | beklendiği gibi
+    station_id üzerinden karma birleşim
+    “stations birleşimi” adımından satır gelmedi, bu yüzden burada yapılacak iş yoktu.
+  stations taraması | 40 -> 40 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+  stations birleşimi | 1 -> 0 | beklendiği gibi
+    station_id üzerinden karma birleşim
+    “stations birleşimi” adımından satır gelmedi, bu yüzden burada yapılacak iş yoktu.
+  stations taraması | 40 -> 40 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+  stations birleşimi | 1 -> 0 | beklendiği gibi
+    station_id üzerinden karma birleşim
+    “stations birleşimi” adımından satır gelmedi, bu yüzden burada yapılacak iş yoktu.
+  stations taraması | 40 -> 40 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+  stations birleşimi | 1 -> 0 | beklendiği gibi
+    station_id üzerinden karma birleşim
+    “stations birleşimi” adımından satır gelmedi, bu yüzden burada yapılacak iş yoktu.
+  stations taraması | 40 -> 40 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+  stations birleşimi | 1 -> 0 | beklendiği gibi
+    station_id üzerinden karma birleşim
+    “stations birleşimi” adımından satır gelmedi, bu yüzden burada yapılacak iş yoktu.
+  stations taraması | 40 -> 40 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+  stations birleşimi | 1 -> 0 | beklendiği gibi
+    station_id üzerinden karma birleşim
+    “stations birleşimi” adımından satır gelmedi, bu yüzden burada yapılacak iş yoktu.
+  stations taraması | 40 -> 40 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+  stations birleşimi | 1 -> 0 | beklendiği gibi
+    station_id üzerinden karma birleşim
+    “stations birleşimi” adımından satır gelmedi, bu yüzden burada yapılacak iş yoktu.
+  stations taraması | 40 -> 40 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+  stations birleşimi | 1 -> 0 | beklendiği gibi
+    station_id üzerinden karma birleşim
+    “stations birleşimi” adımından satır gelmedi, bu yüzden burada yapılacak iş yoktu.
+  stations taraması | 40 -> 40 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+  stations birleşimi | 1 -> 0 | beklendiği gibi
+    station_id üzerinden karma birleşim
+    “stations birleşimi” adımından satır gelmedi, bu yüzden burada yapılacak iş yoktu.
+  stations taraması | 40 -> 40 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+  stations birleşimi | 1 -> 0 | beklendiği gibi
+    station_id üzerinden karma birleşim
+    “stations birleşimi” adımından satır gelmedi, bu yüzden burada yapılacak iş yoktu.
+  stations taraması | 40 -> 40 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+  stations birleşimi | 1 -> 0 | beklendiği gibi
+    station_id üzerinden karma birleşim
+    “stations taraması” adımından satır gelmedi, bu yüzden burada yapılacak iş yoktu.
+  stations taraması | 1 -> 0 | beklendiği gibi
+    s12.name = 'x'
+    Farklı değerlerin sayısından tablonun %2,5 kadarı beklendi. 40 satırdan 0 tanesi geçti. 1 satır grubundan 1 tanesi hiç okunmadan atlandı.
+  stations taraması | 40 -> 40 | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+before it
+  Gruplama | 1 -> ? | beklendiği gibi
+    bütün satırlar tek grupta
+    Bütün satırlar tek satır olur.
+  plays birleşimi | 3000 -> ? | beklendiği gibi
+    station_id üzerinden karma birleşim
+    Birleşimin “stations birleşimi” adımından gelen her satır için 3.000 satır vermesi bekleniyor.
+  plays taraması | 600000 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 600.000 satırın hepsi okunur.
+  stations birleşimi | 1 -> ? | beklendiği gibi
+    station_id üzerinden karma birleşim
+    Birleşimin “stations birleşimi” adımından gelen satır sayısının %100,0 kadarını vermesi bekleniyor.
+  stations taraması | 8 -> ? | beklendiği gibi
+    region = 'Coast'
+    İstatistikler sık değerlerin sayısını biliyor ve tablonun %20,0 kadarını bekledi.
+  stations birleşimi | 1 -> ? | beklendiği gibi
+    station_id üzerinden karma birleşim
+    Birleşimin “stations birleşimi” adımından gelen satır sayısının %100,0 kadarını vermesi bekleniyor.
+  stations taraması | 40 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+  stations birleşimi | 1 -> ? | beklendiği gibi
+    station_id üzerinden karma birleşim
+    Birleşimin “stations birleşimi” adımından gelen satır sayısının %100,0 kadarını vermesi bekleniyor.
+  stations taraması | 40 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+  stations birleşimi | 1 -> ? | beklendiği gibi
+    station_id üzerinden karma birleşim
+    Birleşimin “stations birleşimi” adımından gelen satır sayısının %100,0 kadarını vermesi bekleniyor.
+  stations taraması | 40 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+  stations birleşimi | 1 -> ? | beklendiği gibi
+    station_id üzerinden karma birleşim
+    Birleşimin “stations birleşimi” adımından gelen satır sayısının %100,0 kadarını vermesi bekleniyor.
+  stations taraması | 40 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+  stations birleşimi | 1 -> ? | beklendiği gibi
+    station_id üzerinden karma birleşim
+    Birleşimin “stations birleşimi” adımından gelen satır sayısının %100,0 kadarını vermesi bekleniyor.
+  stations taraması | 40 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+  stations birleşimi | 1 -> ? | beklendiği gibi
+    station_id üzerinden karma birleşim
+    Birleşimin “stations birleşimi” adımından gelen satır sayısının %100,0 kadarını vermesi bekleniyor.
+  stations taraması | 40 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+  stations birleşimi | 1 -> ? | beklendiği gibi
+    station_id üzerinden karma birleşim
+    Birleşimin “stations birleşimi” adımından gelen satır sayısının %100,0 kadarını vermesi bekleniyor.
+  stations taraması | 40 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+  stations birleşimi | 1 -> ? | beklendiği gibi
+    station_id üzerinden karma birleşim
+    Birleşimin “stations birleşimi” adımından gelen satır sayısının %100,0 kadarını vermesi bekleniyor.
+  stations taraması | 40 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+  stations birleşimi | 1 -> ? | beklendiği gibi
+    station_id üzerinden karma birleşim
+    Birleşimin “stations birleşimi” adımından gelen satır sayısının %100,0 kadarını vermesi bekleniyor.
+  stations taraması | 40 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+  stations birleşimi | 1 -> ? | beklendiği gibi
+    station_id üzerinden karma birleşim
+    Birleşimin “stations birleşimi” adımından gelen satır sayısının %100,0 kadarını vermesi bekleniyor.
+  stations taraması | 40 -> ? | beklendiği gibi
+    süzgeç yok
+    Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.
+  stations birleşimi | 1 -> ? | beklendiği gibi
+    station_id üzerinden karma birleşim
+    Birleşimin “stations taraması” adımından gelen satır sayısının %2,5 kadarını vermesi bekleniyor.
+  stations taraması | 1 -> ? | beklendiği gibi
+    s12.name = 'x'
+    Farklı değerlerin sayısından tablonun %2,5 kadarı beklendi.
   stations taraması | 40 -> ? | beklendiği gibi
     süzgeç yok
     Yalnız bu tabloya ait bir koşul olmadığı için 40 satırın hepsi okunur.

@@ -37,6 +37,20 @@ select round(2.5), round(-2.5), round(2.345, 2), round(2.345, 5), round(9.99, 1)
 DECIMAL(2,0) | DECIMAL(2,0) | DECIMAL(4,2) | DECIMAL(4,3) | DECIMAL(3,1) | DOUBLE | DOUBLE | INTEGER
 3 | -3 | 2.35 | 2.345 | 10.0 | 3.0 | 1.23 | 7
 
+# The nearest DOUBLE to 2.675 is a little less, and the one to 123456.785 a little more.
+query
+select round(2.675e0, 2), round(-23.075e0, 2), round(123456.785e0, 2), round(0.125e0, 2), round(-0.375e0, 2), round(1e300, 2)
+----
+DOUBLE | DOUBLE | DOUBLE | DOUBLE | DOUBLE | DOUBLE
+2.67 | -23.07 | 123456.79 | 0.13 | -0.38 | 1e+300
+
+# 10^23 and larger powers are no DOUBLE, and above 2^52 there is no half.
+query
+select round(-3.87795e-19, 23), round(8.327974e-31, 37), round(-51924038300341.125e0, 2), round(5.9604644775390625e-8, 23), round(1e-300, 400), round(1.5e-23, 23)
+----
+DOUBLE | DOUBLE | DOUBLE | DOUBLE | DOUBLE | DOUBLE
+-3.878e-19 | 8.327974e-31 | -51924038300341.13 | 5.960464477539063e-08 | 1e-300 | 2e-23
+
 error
 select 2147483647 + 1
 ----

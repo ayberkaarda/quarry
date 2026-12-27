@@ -551,9 +551,9 @@ after the run
   First 10 | 10 -> 10 | as expected
     LIMIT 10
     The query wants no more than 10 rows.
-  Join stations | 600000 -> 10 | stopped early
+  Join stations | 600000 -> 2048 | stopped early
     hash join on station_id
-    A limit above had enough rows, so this step ended early, after 10 rows. It may have more, so its estimate cannot be judged.
+    A limit above had enough rows, so this step ended early, after 2,048 rows. It may have more, so its estimate cannot be judged.
   Scan stations | 40 -> 40 | as expected
     no filter
     All 40 rows are read, because there is no condition on this table alone.
@@ -582,9 +582,9 @@ after the run
   First 10 | 10 -> 10 | as expected
     LIMIT 10
     The query wants no more than 10 rows.
-  Join plays | 93996 -> 10 | stopped early
+  Join plays | 93996 -> 69 | stopped early
     hash join on track_id
-    A limit above had enough rows, so this step ended early, after 10 rows. It may have more, so its estimate cannot be judged.
+    A limit above had enough rows, so this step ended early, after 69 rows. It may have more, so its estimate cannot be judged.
   Scan plays | 600000 -> 2048 | stopped early
     no filter
     A limit above had enough rows, so this step ended early, after 2,048 rows. It may have more, so its estimate cannot be judged.
@@ -623,12 +623,12 @@ after the run
   First 3 | 3 -> 3 | as expected
     LIMIT 3
     The query wants no more than 3 rows.
-  Union | 30040 -> 3 | stopped early
+  Union | 30040 -> 40 | stopped early
     UNION ALL
-    A limit above had enough rows, so this step ended early, after 3 rows. It may have more, so its estimate cannot be judged.
-  Scan stations | 40 -> 3 | stopped early
+    A limit above had enough rows, so this step ended early, after 40 rows. It may have more, so its estimate cannot be judged.
+  Scan stations | 40 -> 40 | as expected
     no filter
-    A limit above had enough rows, so this step ended early, after 3 rows. It may have more, so its estimate cannot be judged.
+    All 40 rows are read, because there is no condition on this table alone.
   Scan tracks | 30000 -> 0 | not run
     no filter
     A limit above had enough rows before this step began.
@@ -686,9 +686,9 @@ after the run
   Rows 6 to 15 | 10 -> 10 | as expected
     LIMIT 10 OFFSET 5
     The query wants no more than 10 rows. The first 5 rows are left out.
-  Scan stations | 40 -> 10 | stopped early
+  Scan stations | 40 -> 40 | as expected
     no filter
-    A limit above had enough rows, so this step ended early, after 10 rows. It may have more, so its estimate cannot be judged.
+    All 40 rows are read, because there is no condition on this table alone.
 before it
   Rows 6 to 15 | 10 -> ? | as expected
     LIMIT 10 OFFSET 5
@@ -703,13 +703,251 @@ after the run
   Skip 5 | 35 -> 35 | as expected
     OFFSET 5
     The first 5 rows are left out.
-  Scan stations | 40 -> 35 | as expected
+  Scan stations | 40 -> 40 | as expected
     no filter
-    All 35 rows are read, because there is no condition on this table alone.
+    All 40 rows are read, because there is no condition on this table alone.
 before it
   Skip 5 | 35 -> ? | as expected
     OFFSET 5
     The first 5 rows are left out.
+  Scan stations | 40 -> ? | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+
+# offset, behind the end
+SELECT * FROM stations OFFSET 100
+after the run
+  Skip 100 | 1 -> 0 | as expected
+    OFFSET 100
+    The first 100 rows are left out.
+  Scan stations | 40 -> 40 | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+before it
+  Skip 100 | 1 -> ? | as expected
+    OFFSET 100
+    The first 100 rows are left out.
+  Scan stations | 40 -> ? | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+
+# limit, all rows
+SELECT * FROM stations LIMIT 40
+after the run
+  First 40 | 40 -> 40 | as expected
+    LIMIT 40
+    The query wants no more than 40 rows.
+  Scan stations | 40 -> 40 | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+before it
+  First 40 | 40 -> ? | as expected
+    LIMIT 40
+    The query wants no more than 40 rows.
+  Scan stations | 40 -> ? | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+
+# limit, one part whole
+SELECT name FROM stations UNION ALL SELECT title FROM tracks LIMIT 50
+after the run
+  First 50 | 50 -> 50 | as expected
+    LIMIT 50
+    The query wants no more than 50 rows.
+  Union | 30040 -> 2088 | stopped early
+    UNION ALL
+    A limit above had enough rows, so this step ended early, after 2,088 rows. It may have more, so its estimate cannot be judged.
+  Scan stations | 40 -> 40 | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+  Scan tracks | 30000 -> 2048 | stopped early
+    no filter
+    A limit above had enough rows, so this step ended early, after 2,048 rows. It may have more, so its estimate cannot be judged.
+before it
+  First 50 | 50 -> ? | as expected
+    LIMIT 50
+    The query wants no more than 50 rows.
+  Union | 30040 -> ? | as expected
+    UNION ALL
+    The rows of 2 parts are put one after the other.
+  Scan stations | 40 -> ? | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+  Scan tracks | 30000 -> ? | as expected
+    no filter
+    All 30,000 rows are read, because there is no condition on this table alone.
+
+# too many orders
+SELECT count(*) FROM plays p, stations s0, stations s1, stations s2, stations s3, stations s4, stations s5, stations s6, stations s7, stations s8, stations s9, stations s10, stations s11, stations s12
+WHERE s0.region = 'Coast' AND s12.name = 'x' AND p.station_id = s0.station_id
+  AND s0.station_id = s1.station_id AND s1.station_id = s2.station_id AND s2.station_id = s3.station_id AND s3.station_id = s4.station_id AND s4.station_id = s5.station_id AND s5.station_id = s6.station_id AND s6.station_id = s7.station_id AND s7.station_id = s8.station_id AND s8.station_id = s9.station_id AND s9.station_id = s10.station_id AND s10.station_id = s11.station_id AND s11.station_id = s12.station_id
+after the run
+  Aggregate | 1 -> 1 | as expected
+    all rows in one group
+    All rows become one row.
+  Join plays | 3000 -> 0 | 3,000× inherited
+    hash join on station_id
+    No rows came from “Join stations”, so there was nothing to do here.
+  Scan plays | 600000 -> 600000 | as expected
+    no filter
+    All 600,000 rows are read, because there is no condition on this table alone.
+  Join stations | 1 -> 0 | as expected
+    hash join on station_id
+    No rows came from “Join stations”, so there was nothing to do here.
+  Scan stations | 8 -> 8 | as expected
+    region = 'Coast'
+    The statistics know how often the common values occur, and expected 20.0% of the table. 8 of 40 rows passed.
+  Join stations | 1 -> 0 | as expected
+    hash join on station_id
+    No rows came from “Join stations”, so there was nothing to do here.
+  Scan stations | 40 -> 40 | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+  Join stations | 1 -> 0 | as expected
+    hash join on station_id
+    No rows came from “Join stations”, so there was nothing to do here.
+  Scan stations | 40 -> 40 | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+  Join stations | 1 -> 0 | as expected
+    hash join on station_id
+    No rows came from “Join stations”, so there was nothing to do here.
+  Scan stations | 40 -> 40 | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+  Join stations | 1 -> 0 | as expected
+    hash join on station_id
+    No rows came from “Join stations”, so there was nothing to do here.
+  Scan stations | 40 -> 40 | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+  Join stations | 1 -> 0 | as expected
+    hash join on station_id
+    No rows came from “Join stations”, so there was nothing to do here.
+  Scan stations | 40 -> 40 | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+  Join stations | 1 -> 0 | as expected
+    hash join on station_id
+    No rows came from “Join stations”, so there was nothing to do here.
+  Scan stations | 40 -> 40 | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+  Join stations | 1 -> 0 | as expected
+    hash join on station_id
+    No rows came from “Join stations”, so there was nothing to do here.
+  Scan stations | 40 -> 40 | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+  Join stations | 1 -> 0 | as expected
+    hash join on station_id
+    No rows came from “Join stations”, so there was nothing to do here.
+  Scan stations | 40 -> 40 | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+  Join stations | 1 -> 0 | as expected
+    hash join on station_id
+    No rows came from “Join stations”, so there was nothing to do here.
+  Scan stations | 40 -> 40 | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+  Join stations | 1 -> 0 | as expected
+    hash join on station_id
+    No rows came from “Join stations”, so there was nothing to do here.
+  Scan stations | 40 -> 40 | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+  Join stations | 1 -> 0 | as expected
+    hash join on station_id
+    No rows came from “Scan stations”, so there was nothing to do here.
+  Scan stations | 1 -> 0 | as expected
+    s12.name = 'x'
+    The number of different values gave an estimate of 2.5% of the table. 0 of 40 rows passed. 1 of 1 row group was skipped without being read.
+  Scan stations | 40 -> 40 | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+before it
+  Aggregate | 1 -> ? | as expected
+    all rows in one group
+    All rows become one row.
+  Join plays | 3000 -> ? | as expected
+    hash join on station_id
+    The join is expected to give 3,000 rows for each row from “Join stations”.
+  Scan plays | 600000 -> ? | as expected
+    no filter
+    All 600,000 rows are read, because there is no condition on this table alone.
+  Join stations | 1 -> ? | as expected
+    hash join on station_id
+    The join is expected to give 100.0% as many rows as come from “Join stations”.
+  Scan stations | 8 -> ? | as expected
+    region = 'Coast'
+    The statistics know how often the common values occur, and expected 20.0% of the table.
+  Join stations | 1 -> ? | as expected
+    hash join on station_id
+    The join is expected to give 100.0% as many rows as come from “Join stations”.
+  Scan stations | 40 -> ? | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+  Join stations | 1 -> ? | as expected
+    hash join on station_id
+    The join is expected to give 100.0% as many rows as come from “Join stations”.
+  Scan stations | 40 -> ? | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+  Join stations | 1 -> ? | as expected
+    hash join on station_id
+    The join is expected to give 100.0% as many rows as come from “Join stations”.
+  Scan stations | 40 -> ? | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+  Join stations | 1 -> ? | as expected
+    hash join on station_id
+    The join is expected to give 100.0% as many rows as come from “Join stations”.
+  Scan stations | 40 -> ? | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+  Join stations | 1 -> ? | as expected
+    hash join on station_id
+    The join is expected to give 100.0% as many rows as come from “Join stations”.
+  Scan stations | 40 -> ? | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+  Join stations | 1 -> ? | as expected
+    hash join on station_id
+    The join is expected to give 100.0% as many rows as come from “Join stations”.
+  Scan stations | 40 -> ? | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+  Join stations | 1 -> ? | as expected
+    hash join on station_id
+    The join is expected to give 100.0% as many rows as come from “Join stations”.
+  Scan stations | 40 -> ? | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+  Join stations | 1 -> ? | as expected
+    hash join on station_id
+    The join is expected to give 100.0% as many rows as come from “Join stations”.
+  Scan stations | 40 -> ? | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+  Join stations | 1 -> ? | as expected
+    hash join on station_id
+    The join is expected to give 100.0% as many rows as come from “Join stations”.
+  Scan stations | 40 -> ? | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+  Join stations | 1 -> ? | as expected
+    hash join on station_id
+    The join is expected to give 100.0% as many rows as come from “Join stations”.
+  Scan stations | 40 -> ? | as expected
+    no filter
+    All 40 rows are read, because there is no condition on this table alone.
+  Join stations | 1 -> ? | as expected
+    hash join on station_id
+    The join is expected to give 2.5% as many rows as come from “Scan stations”.
+  Scan stations | 1 -> ? | as expected
+    s12.name = 'x'
+    The number of different values gave an estimate of 2.5% of the table.
   Scan stations | 40 -> ? | as expected
     no filter
     All 40 rows are read, because there is no condition on this table alone.

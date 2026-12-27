@@ -1,6 +1,6 @@
 # Storage: compression and skipped segments
 
-Measured on 2026-12-26 with quarry 0.1.0 by [bench/storage.py](../../bench/storage.py), on AMD Ryzen 5 7600 6-Core
+Measured on 2026-12-28 with quarry 1.0.0 by [bench/storage.py](../../bench/storage.py), on AMD Ryzen 5 7600 6-Core
 Processor with 12 hardware threads and 31 GB of memory, Windows. The numbers are counts of bytes, segments and rows
 and not times, so they are the same on every machine. `just bench-storage 0.1` writes this page again.
 

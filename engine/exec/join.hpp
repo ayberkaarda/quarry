@@ -120,6 +120,10 @@ class HashJoin {
     [[nodiscard]] Result<void> make_room();
     /// What the table for so many rows needs besides the rows.
     [[nodiscard]] std::uint64_t table_cost(std::size_t rows) const;
+    /// What it takes to join right rows of so many bytes with blocks of left rows of at most so many. The
+    /// memory for sorting is free again before the first left row is read.
+    [[nodiscard]] std::uint64_t cost_with(std::uint64_t right_bytes, std::size_t right_rows,
+                                          std::uint64_t left_bytes) const;
     /// Where pairs go: into the next stage, or first into a sort.
     [[nodiscard]] Stage& target() const { return sort_ ? static_cast<Stage&>(*sort_) : *next_; }
 

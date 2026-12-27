@@ -154,7 +154,7 @@ Result<void> LimitStage::finish() {
         QUARRY_CHECK(sink_->finish());
     }
     if (trace_)
-        execution_.tracer()->add(*trace_);
+        execution_.tracer()->add(*trace_, false);
     return {};
 }
 
