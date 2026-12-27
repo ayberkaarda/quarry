@@ -32,7 +32,8 @@ export type CsvFlow =
       columns: ColumnInfo[];
       check: CsvCheck;
       table: TableInfo;
-      storage: ColumnStorage[] | null;
+      /** Nothing while the columns are measured. */
+      storage: Answer<ColumnStorage[]> | null;
       /** The rows that were left out are shown. */
       showBad: boolean;
     }
@@ -51,6 +52,8 @@ export function createCsv(
   async function keep(flow: Extract<CsvFlow, { is: "types" | "bad" }>, check: CsvCheck): Promise<void> {
     const mine = turn;
     const answer = await engine.keepCsv(flow.draft.id, flow.table);
+    // The table is there, also if somebody has left the page in the meantime.
+    if (answer.ok) await readTables();
     if (mine !== turn) return;
     if (!answer.ok) {
       const { draft, columns, table } = flow;
@@ -60,18 +63,37 @@ export function createCsv(
     }
     const { draft, columns } = flow;
     set({ is: "loaded", draft, columns, check, table: answer.value, storage: null, showBad: false });
+    await measure();
+  }
+  async function readTables(): Promise<void> {
     const tables = await engine.tables();
     if (tables.ok) setTables(tables.value);
-    const storage = await engine.storage(answer.value.name);
+  }
+  /** Asks how the columns are stored. Somebody who cancels a query then also ends this. */
+  async function measure(): Promise<void> {
+    const flow = get();
+    if (flow?.is !== "loaded") return;
+    const mine = turn;
+    if (flow.storage) set({ ...flow, storage: null });
+    const storage = await engine.storage(flow.table.name);
     const now = get();
-    if (mine === turn && storage.ok && now?.is === "loaded") set({ ...now, storage: storage.value });
+    if (mine === turn && now?.is === "loaded") set({ ...now, storage });
+  }
+  /** Forgets what the engine still has of a file. */
+  async function drop(flow: CsvFlow | null): Promise<void> {
+    if (flow?.is === "types" && flow.checking !== null) await engine.cancel();
+    if (flow?.is === "types" || flow?.is === "bad") await engine.dropCsv(flow.draft.id);
+    if (flow?.is === "reading") await engine.cancel();
   }
 
   return {
     async open(file: File) {
       const mine = ++turn;
       const fileName = file.name;
+      const before = get();
       set({ is: "reading", fileName, share: 0 });
+      await drop(before);
+      if (mine !== turn) return;
       const answer: Answer<CsvDraft> = await engine.inspectCsv(file, {}, (progress: Progress) => {
         if (mine === turn && get()?.is === "reading") set({ is: "reading", fileName, share: progress.share });
       });
@@ -147,9 +169,8 @@ export function createCsv(
       const flow = get();
       turn += 1;
       set(null);
-      if (flow?.is === "types" && flow.checking !== null) await engine.cancel();
-      if (flow?.is === "types" || flow?.is === "bad") await engine.dropCsv(flow.draft.id);
-      if (flow?.is === "reading") await engine.cancel();
+      await drop(flow);
     },
+    measure,
   };
 }

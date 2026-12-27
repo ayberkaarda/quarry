@@ -11,9 +11,8 @@ import type {
   StudioEngine,
   TableInfo,
 } from "../engine/api.ts";
-import { readScan } from "../plan/model.ts";
 import { withoutExplain } from "../plan/normalise.ts";
-import type { PlanDocument } from "../plan/types.ts";
+import type { Place, PlanDocument } from "../plan/types.ts";
 import { createCsv, type CsvFlow } from "./csv.ts";
 import { closestTo } from "./closest.ts";
 import { ResultRows } from "./rows.ts";
@@ -21,6 +20,8 @@ import { ResultRows } from "./rows.ts";
 /** A query is run again until there are this many times, or until it has taken this long together. */
 const mostRuns = 5;
 const longestSeries = 1000;
+/** More different values than this are not looked at for the one that was meant. */
+export const mostValues = 10_000;
 
 /** What a series of runs of one query gave. The plan is the one of the run in the middle. */
 export interface Measurement {
@@ -32,7 +33,13 @@ export interface Measurement {
 export interface Finished {
   text: string;
   /** Nothing if no statement was a query. */
+  plan: PlanDocument | null;
+  /** Nothing if there is no plan, or if it was only explained. */
   measurement: Measurement | null;
+  /** Whether the query can run again without changing any table once more. */
+  repeatable: boolean;
+  /** The rows of `result` are the text of EXPLAIN. */
+  explained: boolean;
   result: ResultInfo | null;
   rows: ResultRows | null;
   messages: string[];
@@ -46,18 +53,34 @@ export interface Nothing {
   tableRows: number;
   column: string;
   value: string;
-  where: { begin: number; end: number; line: number } | null;
+  where: Place | null;
   values: string[];
-  /** The value that looks most like the one of the query. */
+  /** Whether these are all values of the column. */
+  complete: boolean;
+  /** The value of all that looks most like the one of the query. */
   closest: string | null;
+}
+
+/** What the statements before the one that did not get to its end have done. It stays. */
+export interface Done {
+  statements: number;
+  messages: string[];
+  tablesChanged: boolean;
 }
 
 export type Run =
   | { is: "none" }
   | { is: "running"; text: string; since: number; plan: PlanDocument | null; before: Finished | null }
   | { is: "finished"; finished: Finished; nothing: Nothing | null }
-  | { is: "failed"; text: string; error: EngineError; plan: PlanDocument | null; budget: number | null }
-  | { is: "cancelled"; text: string; plan: PlanDocument | null; milliseconds: number; outcome: CancelOutcome };
+  | { is: "failed"; text: string; error: EngineError; plan: PlanDocument | null; budget: number | null; done: Done }
+  | {
+      is: "cancelled";
+      text: string;
+      plan: PlanDocument | null;
+      milliseconds: number;
+      outcome: CancelOutcome;
+      done: Done;
+    };
 
 /** A plan that the command line has written to a file. */
 export interface OpenFile {
@@ -150,20 +173,25 @@ export function createStudio({ engine, samples, readPlan, loadExample, now = () 
     else set({ problem: tables.error });
   }
 
-  /** Runs a query a few times, because one time says little about a fast query. */
-  async function measure(text: string, options: RunOptions, begun: number, firstPlan?: PlanDocument | null) {
+  /**
+   * Runs a query a few times, because one time says little about a fast query. The number of runs is odd, so that one of
+   * them is in the middle.
+   */
+  async function measure(text: string, options: RunOptions, begun: number, stopped: () => boolean, firstPlan?: PlanDocument) {
     const plans: PlanDocument[] = firstPlan ? [firstPlan] : [];
     const total = (plan: PlanDocument) => plan.measured?.milliseconds ?? 0;
-    while (plans.length < mostRuns) {
-      const average = plans.length > 0 ? (now() - begun) / plans.length : 0;
-      if (plans.length > 0 && now() - begun + average > longestSeries) break;
+    while (plans.length < mostRuns && !stopped()) {
+      const spent = now() - begun;
+      if (plans.length % 2 === 1 && spent + (2 * spent) / plans.length > longestSeries) break;
       const answer = await engine.run(text, { ...options, withRows: false, keepOthers: true });
-      if (!answer.ok) return answer;
-      if (!answer.value.plan) break;
-      plans.push(answer.value.plan);
+      // Only the times are missing if somebody cancels a repetition.
+      if (!answer.ok && plans.length === 0) return answer;
+      if (!answer.ok || !answer.value.plan?.measured) break;
+      plans.push(withoutExplain(answer.value.plan));
     }
+    if (plans.length % 2 === 0) plans.pop();
     plans.sort((a, b) => total(a) - total(b));
-    const plan = plans[Math.floor((plans.length - 1) / 2)];
+    const plan = plans[(plans.length - 1) / 2];
     if (!plan) return null;
     return { ok: true as const, value: { plan, milliseconds: total(plan), runs: plans.length } };
   }
@@ -172,6 +200,7 @@ export function createStudio({ engine, samples, readPlan, loadExample, now = () 
   const canRepeat = (text: string) => /^\s*(?:--[^\n]*\n\s*)*(?:select|with|\()[^;]*;?\s*$/i.test(text);
 
   let latest = 0;
+  /** What came of cancelling the latest run. It also ends all that the run would still ask for. */
   let cancelling: Promise<CancelOutcome> | null = null;
   const cancelled = () => cancelling;
 
@@ -192,28 +221,33 @@ export function createStudio({ engine, samples, readPlan, loadExample, now = () 
     const plan = await planned;
     if (!current()) return;
     if (!answer.ok) {
+      const { statements, messages, tables } = answer.done;
+      const done = { statements, messages, tablesChanged: isOther(state.tables ?? [], tables) };
+      if (done.tablesChanged) set({ tables });
       if (answer.error.code !== "cancelled") {
-        set({ run: { is: "failed", text, error: answer.error, plan, budget } });
+        set({ run: { is: "failed", text, error: answer.error, plan, budget, done } });
         return;
       }
       const outcome: CancelOutcome = (await cancelled()) ?? { kind: "cancelled", milliseconds: 0 };
-      set({ run: { is: "cancelled", text, plan, milliseconds: now() - since, outcome } });
+      set({ run: { is: "cancelled", text, plan, milliseconds: now() - since, outcome, done } });
       return;
     }
     const { value } = answer;
     if (value.tables) set({ tables: value.tables });
-    const measured =
-      value.plan && canRepeat(text) ? await measure(text, { memoryLimit: budget }, since, value.plan) : null;
-    const once = value.plan
-      ? { plan: value.plan, milliseconds: value.plan.measured?.milliseconds ?? value.milliseconds, runs: 1 }
-      : null;
-    // Only the times are missing if somebody cancels a repetition.
-    const measurement = measured?.ok ? measured.value : once;
+    const own = value.plan && withoutExplain(value.plan);
+    const repeatable = canRepeat(value.explained ? (own?.query ?? text) : text);
+    const isStopped = () => cancelled() !== null || !current();
+    const again = own && repeatable && !value.explained ? await measure(text, { memoryLimit: budget }, since, isStopped, own) : null;
+    const once = own?.measured ? { plan: own, milliseconds: own.measured.milliseconds, runs: 1 } : null;
+    const measurement = again?.ok ? again.value : once;
     const rows = value.result ? new ResultRows(engine, value.result) : null;
     await rows?.begin();
     const finished: Finished = {
       text,
+      plan: measurement?.plan ?? own,
       measurement,
+      repeatable,
+      explained: value.explained,
       result: value.result,
       rows,
       messages: value.messages,
@@ -221,7 +255,9 @@ export function createStudio({ engine, samples, readPlan, loadExample, now = () 
       budget,
     };
     const nothing =
-      value.result?.rowCount === 0 && measurement ? await findNothing(engine, state.tables ?? [], measurement.plan) : null;
+      value.result?.rowCount === 0 && measurement && !isStopped()
+        ? await findNothing(engine, state.tables ?? [], measurement.plan)
+        : null;
     if (current()) set({ run: { is: "finished", finished, nothing } });
   }
 
@@ -260,24 +296,24 @@ export function createStudio({ engine, samples, readPlan, loadExample, now = () 
     setBudget: (budget: number | null) => {
       set({ budget });
     },
-    /** Puts another text in the place that an error or a hint names, and runs that. */
-    async replace(text: string, begin: number, end: number, by: string) {
-      set({ text: text.slice(0, begin) + by + text.slice(end), sample: null });
+    /** Puts another text in the place of the query `text` that an error or a hint names, and runs that. */
+    async replace(text: string, place: Place, by: string) {
+      const now = placeNow(text, state.text, place);
+      if (!now) return;
+      set({ text: state.text.slice(0, now.begin) + by + state.text.slice(now.end), sample: null });
       await run();
     },
 
     run,
     async cancel() {
-      if (state.run.is !== "running" && state.engine.phase !== "busy") return;
+      if (state.run.is !== "running" || cancelling) return;
       cancelling = engine.cancel();
-      const outcome = await cancelling;
-      // The run may have been in one of its repetitions. Then there is a result already.
-      if (outcome.kind !== "cancelled") cancelling = null;
+      await cancelling;
     },
 
     /** Runs the query with another order of the joins and shows both. */
     async force(order: string) {
-      if (state.run.is !== "finished" || state.engine.phase !== "ready") return;
+      if (state.run.is !== "finished" || !state.run.finished.repeatable || state.engine.phase !== "ready") return;
       const { finished } = state.run;
       const known = state.forced.find((one) => one.order === order);
       if (known?.answer) {
@@ -287,7 +323,8 @@ export function createStudio({ engine, samples, readPlan, loadExample, now = () 
       const mine = latest;
       set({ comparing: order, forced: [...state.forced.filter((one) => one !== known), { order, answer: null }] });
       const joinOrders = [order];
-      const answer = await measure(finished.text, { joinOrders, memoryLimit: finished.budget }, now());
+      const isOver = () => mine !== latest;
+      const answer = await measure(finished.text, { joinOrders, memoryLimit: finished.budget }, now(), isOver);
       if (mine !== latest) return;
       set({ forced: state.forced.map((one) => (one.order === order ? { order, answer } : one)) });
     },
@@ -323,26 +360,51 @@ export function createStudio({ engine, samples, readPlan, loadExample, now = () 
   };
 }
 
+/** Where a part of an old text is in the new one, or null if somebody has changed the part itself or both sides of it. */
+export function placeNow(before: string, after: string, { begin, end, line }: Place): Place | null {
+  const isWord = (sign: string | undefined) => sign !== undefined && /[\p{L}\p{N}_]/u.test(sign);
+  const old = before.slice(begin, end);
+  const fits = (at: number) =>
+    after.slice(at, at + old.length) === old &&
+    isWord(after[at - 1]) === isWord(before[begin - 1]) &&
+    isWord(after[at + old.length]) === isWord(before[end]);
+  const moved = begin + after.length - before.length;
+  const at = after.startsWith(before.slice(0, begin)) ? begin : after.endsWith(before.slice(end)) ? moved : -1;
+  if (at < 0 || !fits(at)) return null;
+  const lines = (text: string) => text.split("\n").length;
+  return { begin: at, end: at + old.length, line: line + lines(after.slice(0, at)) - lines(before.slice(0, begin)) };
+}
+
+/** Whether statements have changed the tables. */
+function isOther(before: readonly TableInfo[], after: readonly TableInfo[]): boolean {
+  const written = (tables: readonly TableInfo[]) =>
+    JSON.stringify(tables.map(({ name, rows, columns }) => [name, rows, columns.map((one) => [one.name, one.type])]).sort());
+  return written(before) !== written(after);
+}
+
 /** Looks for a condition such as `region = 'Cost'` that no row of its table fulfils, and asks for the values. */
 async function findNothing(engine: StudioEngine, tables: TableInfo[], plan: PlanDocument): Promise<Nothing | null> {
   for (const step of plan.steps) {
-    if (step.operation !== "filter" || step.actual?.rows !== 0) continue;
-    const scan = plan.steps.find((other) => other.parent === step.id && other.operation === "scan");
+    if (step.operation !== "filter" || step.actual?.rows !== 0 || step.actual.ending !== "complete") continue;
+    const scan = plan.steps.find((other) => other.parent === step.id)?.table;
     const [, name = "", quoted = ""] = /^filter (?:[^ ]+\.)?(\w+)(?:#\d+)? = '((?:[^']|'')*)'$/.exec(step.text) ?? [];
     if (!scan || !name) continue;
-    const table = tables.find((one) => one.name === readScan(scan.text).table);
+    const table = tables.find((one) => one.name === scan.name);
     const column = table?.columns.find((one) => one.name === name);
     if (!table || !column) continue;
     const quote = (text: string) => `"${text.replaceAll('"', '""')}"`;
-    const query = `SELECT DISTINCT ${quote(column.name)} FROM ${quote(table.name)} ORDER BY 1 LIMIT 200`;
+    const [from, what] = [quote(table.name), quote(column.name)];
+    // One more than what is looked at tells if there are others.
+    const query = `SELECT DISTINCT ${what} FROM ${from} WHERE ${what} IS NOT NULL ORDER BY 1 LIMIT ${mostValues + 1}`;
     const answer = await engine.run(query, { keepOthers: true });
     if (!answer.ok || !answer.value.result) return null;
-    const { id } = answer.value.result;
-    const rows = await engine.rows(id, 0, 200);
+    const { id, rowCount } = answer.value.result;
+    const rows = await engine.rows(id, 0, mostValues);
     await engine.freeResult(id);
     if (!rows.ok) return null;
     const values = rows.value.map(([cell]: Cell[]) => cell).filter((cell): cell is string => typeof cell === "string");
     const value = quoted.replaceAll("''", "'");
+    const complete = rowCount <= mostValues;
     const [where = null] = step.places;
     return {
       table: table.name,
@@ -351,7 +413,8 @@ async function findNothing(engine: StudioEngine, tables: TableInfo[], plan: Plan
       value,
       where: where && where.begin < where.end ? where : null,
       values,
-      closest: closestTo(value, values),
+      complete,
+      closest: complete ? closestTo(value, values) : null,
     };
   }
   return null;
