@@ -205,7 +205,7 @@ function Label({ shape, detail, model }: { shape: Shape; detail: Detail; model: 
         >
           {form === "bar" ? (shape.label.width < 130 ? tightTitle : shortTitle)(block, texts) : block.tables.join(" ⋈ ")}
         </span>
-        {(form === "bar" || inputsOf(block).length > 0) && (
+        {model.ran && (form === "bar" || inputsOf(block).length > 0) && (
           <span className="mono text-[13px] leading-[17px]">{time(subtreeTime(block, form))}</span>
         )}
       </>
@@ -277,7 +277,13 @@ function EdgeNumbers({ layout }: { layout: Layout }) {
             style={{ left: middle.x + Math.max(26, width / 2 + 14), top: middle.y - 17, width: 170 }}
           >
             <div className="mono">
-              <span className="text-second">{texts.count(block.expected)} →</span> {texts.count(block.came ?? 0)}
+              {block.came === null ? (
+                <span className="text-second">{texts.t("rows.expected", { n: block.expected })}</span>
+              ) : (
+                <>
+                  <span className="text-second">{texts.count(block.expected)} →</span> {texts.count(block.came)}
+                </>
+              )}
             </div>
             {block.mark !== "fine" && (
               <div className={`flex items-center gap-1.5 ${block.mark === "own" ? "font-bold" : ""}`}>

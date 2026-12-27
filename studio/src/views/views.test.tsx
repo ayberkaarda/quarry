@@ -20,7 +20,7 @@ import { ErrorsView } from "./Errors.tsx";
 import { MarksView } from "./Marks.tsx";
 import { Spill, spilledBlock } from "./Spill.tsx";
 import { mostLines, StagesView } from "./Stages.tsx";
-import { TimeByStep } from "./Studio.tsx";
+import { StudioView, TimeByStep } from "./Studio.tsx";
 import { mostLanes, TimelineView } from "./Timeline.tsx";
 import { WhyView } from "./Why.tsx";
 
@@ -125,7 +125,7 @@ test("a step that a limit has kept from running shows no time and says so, in a 
   const label = (name: string) =>
     [...place.querySelectorAll("[role=listitem] + div")].find((one) => one.textContent.startsWith(name))?.textContent;
   expect(label("Scan tracks")).toMatch(/^Scan tracks30,000 → 0not run$/);
-  expect(label("Scan stations")).toMatch(/stopped early$/);
+  expect(label("Union")).toBe("Union40 rows");
 });
 
 test("no time gets no bar", async () => {
@@ -243,6 +243,72 @@ test("only a search that has compared all orders says that it found the cheapest
   expect(text()).toContain("There are too many join orders to compare all of them");
   expect(text()).toContain("Orders that were compared");
   expect(text()).not.toMatch(/cheapest of|All two/);
+});
+
+test("a greedy search that kept the written order does not say that it was the only one", async () => {
+  const { decisions } = documents.main;
+  const joins = decisions.joins.map((one) => ({
+    ...one,
+    exhaustive: false,
+    algorithm: "greedy search" as const,
+    considered: 1,
+    orders: one.orders.filter((order) => order.chosen).map((order) => ({ ...order, written: true })),
+  }));
+  await begin({ plan: { ...documents.main, decisions: { ...decisions, joins } } });
+  await studio.run();
+  await show(WhyView);
+  expect(place.querySelector("h1")?.textContent).toBe("There are too many join orders to compare all of them");
+  expect(text()).not.toContain("only one order");
+});
+
+test.each(["en", "tr"] as const)("a query that was only explained has stages and orders, and no times, in %s", async (language) => {
+  studio.edit(`EXPLAIN ${studio.getState().text}`);
+  await studio.run();
+  const { t } = createTexts(language);
+  await show(StagesView, language);
+  expect(text()).not.toContain(t("before.stages"));
+  expect(text()).toContain("release_year = 2026");
+  await show(WhyView, language);
+  expect(text()).toContain(t("why.onlyExplained"));
+  expect(text()).not.toContain("<0");
+  expect(text()).not.toContain(t("why.median", { n: 5 }));
+  const bars = [...place.querySelectorAll<HTMLElement>("tbody [aria-hidden]")].map((bar) => parseFloat(bar.style.width));
+  expect(Math.max(...bars)).toBe(100);
+  for (const button of place.querySelectorAll("tbody button")) expect(button.getAttribute("aria-disabled")).toBe("true");
+  await show(TimelineView, language);
+  expect(place.querySelectorAll("tbody tr")).toHaveLength(0);
+});
+
+test.each(["en", "tr"] as const)("numbers of any size stay short, in %s", async (language) => {
+  // The engine really expects so many rows if many tables have no condition. The times are the largest that are read.
+  const plan: PlanDocument = {
+    ...documents.main,
+    measured: documents.main.measured && { ...documents.main.measured, milliseconds: 1e10 },
+    steps: documents.main.steps.map((step) => ({
+      ...step,
+      estimate: { ...step.estimate, rows: 1e100, milliseconds: 1e100 },
+      actual: step.actual && { ...step.actual, milliseconds: 1e10 },
+    })),
+    decisions: {
+      ...documents.main.decisions,
+      joins: documents.main.decisions.joins.map((one) => ({
+        ...one,
+        orders: one.orders.map((order, index) => ({ ...order, milliseconds: 1e100 * (index + 1) })),
+      })),
+    },
+  };
+  await begin({ plan });
+  await studio.run();
+  const model = createModel(plan);
+  const layout = layoutLanes(model, { level: 2, width: 996, height: 738, folded: new Set() });
+  const canvas = () => <PlanCanvas model={model} layout={layout} detail={2} label="plan" />;
+  for (const View of [StudioView, WhyView, StagesView, TimelineView, canvas]) {
+    await show(View, language);
+    const said: string[] = [...place.querySelectorAll("[aria-label]")].map((one) => one.getAttribute("aria-label") ?? "");
+    const words = document.createTreeWalker(place, NodeFilter.SHOW_TEXT);
+    while (words.nextNode()) said.push(words.currentNode.nodeValue ?? "");
+    for (const one of said) expect(one).not.toMatch(/Infinity|NaN|∞|(\d[.,]?){18}/);
+  }
 });
 
 test("the parts of a step that went to disk are counted", async () => {

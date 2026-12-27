@@ -733,5 +733,7 @@
   "broken.text": "Your tables and your query are still here.",
   "broken.again": "Try again",
   "why.empty": "Force another order to see its plan here, drawn to the same scale and measured.",
-  "why.notRun": "not run"
+  "why.notRun": "not run",
+  "why.oneOrder": "Greedy search joins the cheapest pair first. It came to the order that the query is written in, and no other one was compared.",
+  "why.onlyExplained": "The query has not run, so there are costs and no times. Run it without EXPLAIN to measure it and to force another order."
 }

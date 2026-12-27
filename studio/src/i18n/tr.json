@@ -733,5 +733,7 @@
   "broken.text": "Tablolarınız ve sorgunuz duruyor.",
   "broken.again": "Yeniden dene",
   "why.empty": "Planını burada aynı ölçekte ve ölçülmüş görmek için başka bir sıra dayatın.",
-  "why.notRun": "çalışmadı"
+  "why.notRun": "çalışmadı",
+  "why.oneOrder": "Açgözlü arama önce en ucuz çifti birleştirir. Sorguda yazılan sıraya vardı, başka bir sıra karşılaştırılmadı.",
+  "why.onlyExplained": "Sorgu çalışmadı, bu yüzden maliyet var ama süre yok. Ölçmek ve başka bir sıra dayatmak için EXPLAIN olmadan çalıştırın."
 }

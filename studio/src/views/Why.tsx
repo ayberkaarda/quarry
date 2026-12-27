@@ -5,7 +5,7 @@ import { joinsOf, layoutPair, measurePair, type PairMeasures } from "../plan/lay
 import { createModel, offBy, wrongFrom, type Model } from "../plan/model.ts";
 import { renameTables, tableNames } from "../plan/names.ts";
 import { PlanCanvas } from "../plan/PlanCanvas.tsx";
-import type { Joins, Order } from "../plan/types.ts";
+import type { Joins, Order, PlanDocument } from "../plan/types.ts";
 import { capital, title, word } from "../plan/words.ts";
 import { useStudio, useStudioState } from "../state/context.tsx";
 import type { Forced, Measurement } from "../state/studio.ts";
@@ -20,15 +20,21 @@ const first = 5;
 export function WhyView() {
   const { run } = useStudioState();
   const { t } = useTexts();
-  const measurement = run.is === "finished" ? run.finished.measurement : null;
-  if (!measurement) return <Before view="why" />;
-  const groups = measurement.plan.decisions.joins;
+  const finished = run.is === "finished" ? run.finished : null;
+  if (!finished?.plan) return <Before view="why" />;
+  const { plan, measurement, repeatable } = finished;
+  const groups = plan.decisions.joins;
   const joins = [...groups].sort((a, b) => b.orders.length - a.orders.length)[0];
   if (!joins || joins.orders.length < 2) {
+    const [head, body] = !joins
+      ? (["why.noJoins", "why.noJoinsText"] as const)
+      : joins.exhaustive
+        ? (["why.fixed", "why.fixedText"] as const)
+        : (["why.head.compared", "why.oneOrder"] as const);
     return (
       <main className="px-6 pt-6 pb-8 max-wide:px-4">
-        <h1>{t(joins ? "why.fixed" : "why.noJoins")}</h1>
-        <p className="mt-2.5 max-w-[640px] text-base leading-[23px]">{t(joins ? "why.fixedText" : "why.noJoinsText")}</p>
+        <h1>{t(head)}</h1>
+        <p className="mt-2.5 max-w-[640px] text-base leading-[23px] text-pretty">{t(body)}</p>
         {joins?.note && (
           <p lang="en" className="mt-2 text-sm text-second">
             {joins.note}
@@ -40,13 +46,21 @@ export function WhyView() {
       </main>
     );
   }
-  const repeatable = run.is === "finished" && run.finished.repeatable;
   return (
-    <Orders key={measurement.plan.query} joins={joins} chosen={measurement} others={groups.length - 1} repeatable={repeatable} />
+    <Orders key={plan.query} joins={joins} plan={plan} chosen={measurement} others={groups.length - 1} repeatable={repeatable} />
   );
 }
 
-function Orders({ joins, chosen, others, repeatable }: { joins: Joins; chosen: Measurement; others: number; repeatable: boolean }) {
+interface OrdersProps {
+  joins: Joins;
+  plan: PlanDocument;
+  /** Null if the query was only explained. */
+  chosen: Measurement | null;
+  others: number;
+  repeatable: boolean;
+}
+
+function Orders({ joins, plan, chosen, others, repeatable }: OrdersProps) {
   const { forced, comparing, engine } = useStudioState();
   const studio = useStudio();
   const texts = useTexts();
@@ -56,7 +70,7 @@ function Orders({ joins, chosen, others, repeatable }: { joins: Joins; chosen: M
   const other = joins.orders.find((order) => order.order === comparing) ?? null;
   const known = forced.find((one) => one.order === comparing) ?? null;
   const measured = known?.answer?.ok ? known.answer.value : null;
-  const chosenModel = useMemo(() => createModel(chosen.plan), [chosen]);
+  const chosenModel = useMemo(() => createModel(plan), [plan]);
   const forcedModel = useMemo(() => (measured ? createModel(measured.plan) : null), [measured]);
   const measures = useMemo(
     () => measurePair(forcedModel ? [chosenModel, forcedModel] : [chosenModel], planHeight),
@@ -68,8 +82,8 @@ function Orders({ joins, chosen, others, repeatable }: { joins: Joins; chosen: M
   // The order of the query is in the list even if the search left it out early.
   const considered = Math.max(joins.considered, joins.orders.length);
   const cost = other ? other.milliseconds - best.milliseconds : 0;
-  const clock = measured ? chosen.milliseconds - measured.milliseconds : 0;
-  const same = Math.abs(clock) < chosen.milliseconds * 0.03;
+  const clock = measured && chosen ? chosen.milliseconds - measured.milliseconds : 0;
+  const same = Math.abs(clock) < (chosen?.milliseconds ?? 0) * 0.03;
   const head = measured
     ? t(same ? "why.head.same" : clock > 0 ? "why.head.slower" : "why.head.faster", {
         cost: time(cost),
@@ -78,8 +92,8 @@ function Orders({ joins, chosen, others, repeatable }: { joins: Joins; chosen: M
     : t(joins.exhaustive ? "why.head.chosen" : "why.head.compared", { n: considered });
   const shown = joins.orders.filter((order, index) => all || index < first || order.written || order.order === comparing);
   const longest = Math.max(
-    ...joins.orders.slice(0, first).map((order) => order.milliseconds),
-    chosen.milliseconds,
+    ...shown.map((order) => order.milliseconds),
+    chosen?.milliseconds ?? 0,
     ...forced.map((one) => (one.answer?.ok ? one.answer.value.milliseconds : 0)),
   );
 
@@ -110,7 +124,7 @@ function Orders({ joins, chosen, others, repeatable }: { joins: Joins; chosen: M
                   ? t("why.measuring")
                   : known?.answer && !known.answer.ok
                     ? translateMessage(known.answer.error.message, texts).text
-                    : t("why.empty")}
+                    : t(chosen ? "why.empty" : "why.onlyExplained")}
               </div>
             </section>
           )}
@@ -125,7 +139,7 @@ function Orders({ joins, chosen, others, repeatable }: { joins: Joins; chosen: M
             <p className="mt-1 text-sm leading-5 text-second text-pretty">
               {t(`why.algorithm.${joins.algorithm.replaceAll(" ", "") as "dynamicprogramming"}`)} {t("why.cost")}
               {others > 0 && ` ${t("why.others", { n: others })}`}
-              {!repeatable && ` ${t("why.notAgain")}`}
+              {chosen && !repeatable && ` ${t("why.notAgain")}`}
             </p>
             <table className="mt-1.5 w-full table-fixed">
               <thead>
@@ -152,9 +166,9 @@ function Orders({ joins, chosen, others, repeatable }: { joins: Joins; chosen: M
                     name={renameTables(order.order, names)}
                     forced={forced.find((one) => one.order === order.order) ?? null}
                     comparing={order.order === comparing}
-                    own={order.chosen ? chosen.milliseconds : null}
+                    own={order.chosen ? (chosen?.milliseconds ?? null) : null}
                     longest={longest}
-                    canRun={engine.phase === "ready" && repeatable}
+                    canRun={engine.phase === "ready" && repeatable && chosen !== null}
                     onForce={() => void studio.force(order.order)}
                   />
                 ))}
@@ -240,7 +254,7 @@ function OrderRow({ order, name, forced, comparing, own, longest, canRun, onForc
 
 function PlanColumn(props: {
   name: string;
-  measurement: Measurement;
+  measurement: Measurement | null;
   cost: number;
   model: Model;
   measures: PairMeasures;
@@ -255,12 +269,22 @@ function PlanColumn(props: {
       <div className="text-sm leading-[18px] font-semibold">{name}</div>
       <div className="flex items-end justify-between gap-3">
         <div className="display text-[46px] leading-[46px] font-extrabold whitespace-nowrap">
-          {time(measurement.milliseconds)}
+          {time(measurement ? measurement.milliseconds : cost)}
         </div>
         <div className="text-right text-sm leading-[19px] text-second">
-          {t("why.median", { n: measurement.runs })}
-          <br />
-          {t("why.predicted")} <span className="mono">{time(cost)}</span>
+          {measurement ? (
+            <>
+              {t("why.median", { n: measurement.runs })}
+              <br />
+              {t("why.predicted")} <span className="mono">{time(cost)}</span>
+            </>
+          ) : (
+            <>
+              {t("why.predicted")}
+              <br />
+              {t("why.notRun")}
+            </>
+          )}
         </div>
       </div>
       <div ref={frame} className="mt-2 overflow-x-auto">
