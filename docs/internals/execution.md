@@ -177,7 +177,7 @@ above 1 MB are closed by a thread of their own, a moment after the query, becaus
 them. Only the empty folder can be left, or files after a power cut. The next program that writes such files
 removes them, but only from folders with a name of this kind that have a lock file which nobody holds.
 
-The browser has no such files. A query that needs them ends with an error there.
+The browser has no such files. A query that needs them ends with an error there, which names the step.
 
 ## Cancel
 

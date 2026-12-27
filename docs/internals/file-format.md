@@ -171,7 +171,7 @@ A small file can still have many rows. While they are read, only a few row group
 anywhere in a column, are kept once, as in the file. What is left is up to 80 bytes for each row and column, so one
 constant segment of a few bytes can become 2 MB for numbers, and `min` or `max` of a text keeps a copy for each group.
 There is no limit on that memory yet. If the system has no more, the statement ends with an error and the tables stay
-as they were; in the browser, which has no exceptions here, the program ends and the page has to load it again.
+as they were, also in the browser.
 
 It does not check that a zone map or the statistics tell the truth, because that would take a look at every value. With
 such a file queries can give wrong rows, but nothing worse. `.check` in the shell reads everything and compares zone
