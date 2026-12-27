@@ -26,8 +26,7 @@
 #endif
 #endif
 
-// Without exceptions, as in the browser, the program ends when memory is full.
-#if !defined(__EMSCRIPTEN__) && !defined(QUARRY_OWN_NEW)
+#ifndef QUARRY_OWN_NEW
 
 using namespace quarry;
 using namespace quarry::test;
@@ -79,6 +78,7 @@ std::size_t fail_everywhere(Function&& run, const std::function<void()>& after) 
         const auto done = run();
         const bool all = allocations_left != std::numeric_limits<std::size_t>::max();
         allocations_left = std::numeric_limits<std::size_t>::max();
+        INFO((done ? "" : done.error().message));
         if (!done) {
             REQUIRE(done.error().code == ErrorCode::memory);
             ++failures;
@@ -167,6 +167,8 @@ TEST_CASE("the memory that is counted is what a query really has") {
          }) {
         for (const std::size_t threads : {1U, 8U}) {
             for (const std::int64_t limit : {2 * megabyte, 6 * megabyte, std::int64_t{0}}) {
+                if (limit != 0 && !storage::SpillFiles::are_possible())
+                    continue;
                 Database database({.threads = threads,
                                    .memory_limit = static_cast<std::uint64_t>(limit),
                                    .spill_folder = folder.file(""),

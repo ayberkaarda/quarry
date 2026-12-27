@@ -10,12 +10,11 @@
 namespace quarry {
 
 /// Calls a function that gives a Result. The engine throws nothing itself, but the
-/// standard library does if there is no memory left. Here that becomes an error. A
-/// program for the browser is built without exceptions: there it stops at once.
+/// standard library does if there is no memory left. Here that becomes an error.
 template <class Function>
 [[nodiscard]] std::invoke_result_t<Function> guarded(Function&& function) {
-    // So short that the message itself needs no memory.
-    static constexpr const char* message = "memory is full";
+    // So short that the message itself needs no memory. A text with 32-bit pointers has room for 10 bytes.
+    static constexpr const char* message = "no memory";
     try {
         return std::forward<Function>(function)();
     } catch (const std::bad_alloc&) {
