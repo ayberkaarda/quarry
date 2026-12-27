@@ -76,7 +76,7 @@ One row for each step of the plan, the inputs below it:
 |---|---|
 | `estimated_rows` | what the engine expected |
 | `rows`, `chunks` | what the step has given to the next one |
-| `q_error` | the larger one of estimated / actual and actual / estimated rows, both at least 1 |
+| `q_error` | the larger one of estimated / actual and actual / estimated rows, both at least 1. Rows that a `LIMIT` took away before a projection count as actual ones |
 | `milliseconds` | time in this step, without the others; added up over all threads, so it can be more than the query took |
 | `workers` | threads that worked on this step at the same time |
 | `memory_bytes` | the most that the step kept at one time, for joins, aggregates and sorts |

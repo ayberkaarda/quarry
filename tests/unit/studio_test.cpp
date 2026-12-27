@@ -176,8 +176,22 @@ TEST_CASE("the plan says which steps a LIMIT has ended", "[studio]") {
     check("select track_id from plays union all select track_id from credits limit 5",
           "limit complete, union all stopped 2043, project stopped 2043, scan stopped, project not run, scan "
           "not run, ");
+    // All 40 rows are read at once, so all are known that the condition finds.
+    check("select * from stations where region = 'Coast' limit 3",
+          "limit complete, project complete 5, filter complete, scan complete, ");
     check("select count(*) from plays where seconds < 0",
           "project complete, aggregate complete, filter complete, scan complete, ");
+}
+
+TEST_CASE("an estimate is compared with the rows before a LIMIT", "[studio]") {
+    Studio studio;
+    value(studio.open_sample());
+    // The projection got no row, and 40 would have come.
+    const std::string answer = value(studio.run("select * from stations offset 100", {}));
+    std::size_t place = answer.find(R"("operation":"project")");
+    REQUIRE(place != std::string::npos);
+    CHECK(next_value(answer, "leftOut", place) == "40");
+    CHECK(next_value(answer, "qError", place) == "1");
 }
 
 TEST_CASE("the plan says what a scan and a limit are about", "[studio]") {

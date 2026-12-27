@@ -86,7 +86,7 @@ struct Runner {
         if (document != nullptr)
             *document = document_of(query, optimised, &trace, std::chrono::steady_clock::now() - begin);
         if (steps != nullptr)
-            *steps = steps_of(optimised, trace.steps);
+            *steps = steps_of(optimised, trace);
         return storage::Table{"", std::move(columns), stage.columns(), stage.rows(), nullptr, nullptr};
     }
 
@@ -118,12 +118,14 @@ struct Runner {
     }
 
     static std::vector<TracedStep> steps_of(const opt::Optimised& optimised,
-                                            const std::vector<exec::StepTrace>& traces) {
+                                            const exec::QueryTrace& trace) {
+        const std::vector<std::uint64_t> left_out = rows_left_out(*optimised.plan, trace);
         std::vector<TracedStep> steps;
         steps.reserve(optimised.lines.size());
         for (std::size_t index = 0; index < optimised.lines.size(); ++index) {
             const bind::PlanLine& line = optimised.lines[index];
-            steps.push_back({line.text, line.depth, optimised.estimates[index].rows, traces[index]});
+            steps.push_back({line.text, line.depth, optimised.estimates[index].rows, trace.steps[index],
+                             left_out[index]});
         }
         return steps;
     }
@@ -237,7 +239,7 @@ struct Runner {
             column->append_value(std::string_view(document));
             return QueryResult({{"plan", column->type()}}, {column}, 1, options.vector_size);
         }
-        return explain.analyze ? table_of(steps_of(optimised, trace.steps)) : plan_table(optimised);
+        return explain.analyze ? table_of(steps_of(optimised, trace)) : plan_table(optimised);
     }
 
     [[nodiscard]] QueryResult plan_table(const opt::Optimised& optimised) const {
@@ -319,8 +321,8 @@ struct Runner {
             data[0]->append_value(std::string_view(line));
             data[1]->append_value(static_cast<std::int64_t>(step.trace.rows));
             data[2]->append_value(whole_rows(step.estimated_rows));
-            data[3]->append_value(
-                whole_rows(10 * q_error(step.estimated_rows, static_cast<double>(step.trace.rows))));
+            const auto actual = static_cast<double>(step.trace.rows + step.left_out);
+            data[3]->append_value(whole_rows(10 * q_error(step.estimated_rows, actual)));
             data[4]->append_value(std::int64_t{step.trace.time.count() / 1'000});
             data[5]->append_value(static_cast<std::int64_t>(step.trace.chunks));
             const auto put = [&](std::size_t column, bool known, std::uint64_t value) {

@@ -30,7 +30,8 @@ struct Ending {
 /// everything below it that passes rows on, down to the steps that had to read all of their input first.
 class Endings {
   public:
-    Endings(const bind::Plan& plan, const std::vector<exec::StepTrace>& traces) : traces_(traces) {
+    Endings(const bind::Plan& plan, const exec::QueryTrace& trace)
+        : traces_(trace.steps), has_error_(trace.has_error) {
         add(plan, false);
     }
     [[nodiscard]] const std::vector<Ending>& all() const { return all_; }
@@ -64,15 +65,19 @@ class Endings {
         // These give each row that they get, and a LIMIT goes below them.
         if (std::holds_alternative<bind::Project>(plan.node) ||
             std::holds_alternative<bind::UnionAll>(plan.node)) {
-            all_[number].left_out = input_rows - trace.rows;
+            all_[number].left_out = input_rows - std::min(input_rows, trace.rows);
             gave_all = inputs_gave_all;
         }
+        // This looks at a chunk completely before it takes the next one, but for one with an error.
+        if (std::holds_alternative<bind::Filter>(plan.node))
+            gave_all = inputs_gave_all && !has_error_;
         all_[number].name = !is_over || gave_all ? complete : has_run ? "stopped" : "not run";
         return number;
     }
 
     static constexpr std::string_view complete = "complete";
     const std::vector<exec::StepTrace>& traces_;
+    bool has_error_;
     std::vector<Ending> all_;
 };
 
@@ -178,7 +183,7 @@ class DocumentWriter {
         std::vector<const bind::Plan*> plans;
         add_steps(*document_.optimised.plan, plans);
         if (document_.trace != nullptr)
-            endings_ = Endings(*document_.optimised.plan, document_.trace->steps).all();
+            endings_ = Endings(*document_.optimised.plan, *document_.trace).all();
         out_.key("steps").open('[');
         for (std::size_t index = 0; index < count; ++index) {
             const opt::StepEstimate& estimate = document_.optimised.estimates[index];
@@ -286,7 +291,8 @@ class DocumentWriter {
         }
         out_.close('}');
         out_.key("qError").number(
-            q_error(document_.optimised.estimates[index].rows, static_cast<double>(trace.rows)));
+            q_error(document_.optimised.estimates[index].rows,
+                    static_cast<double>(trace.rows + endings_[index].left_out)));
     }
 
     void write_notes(const std::vector<opt::ShareNote>& notes) {
@@ -386,6 +392,13 @@ class DocumentWriter {
 } // namespace
 
 std::string plan_json(const PlanDocument& document) { return DocumentWriter(document).write(); }
+
+std::vector<std::uint64_t> rows_left_out(const bind::Plan& plan, const exec::QueryTrace& trace) {
+    std::vector<std::uint64_t> result;
+    for (const Ending& ending : Endings(plan, trace).all())
+        result.push_back(ending.left_out);
+    return result;
+}
 
 double q_error(double estimated, double actual) {
     estimated = std::max(estimated, 1.0);

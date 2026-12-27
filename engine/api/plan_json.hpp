@@ -31,6 +31,9 @@ struct PlanDocument {
 /// The plan, every decision and the measurements, as schema/plan.schema.json says.
 [[nodiscard]] std::string plan_json(const PlanDocument& document);
 
+/// How many rows a LIMIT has taken away before they came to each step. An estimate is about them too.
+[[nodiscard]] std::vector<std::uint64_t> rows_left_out(const bind::Plan& plan, const exec::QueryTrace& trace);
+
 /// How far an estimate is from what came out, as a factor of at least 1. Both count as at least one row.
 [[nodiscard]] double q_error(double estimated, double actual);
 

@@ -162,7 +162,7 @@ export interface Step {
   estimate: Estimate;
   /** Only if the query has run. */
   actual: Actual | null;
-  /** How far the estimated rows are from the actual ones, as a factor. */
+  /** How far the estimated rows are from `rows` and `leftOut` together, as a factor. */
   qError: number | null;
 }
 

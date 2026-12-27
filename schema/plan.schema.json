@@ -521,7 +521,7 @@
           ]
         },
         "qError": {
-          "description": "How far the estimated rows are from the actual ones, as a factor.",
+          "description": "How far the estimated rows are from `rows` and `leftOut` together, as a factor.",
           "anyOf": [
             {
               "type": "number",
