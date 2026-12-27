@@ -14,7 +14,8 @@ The first version.
 - Decimals with up to 38 digits, dates, timestamps and texts in UTF-8.
 - An optimiser with six rules, statistics of each column and a cost model. It keeps the orders of the joins that it did not
   take, and says why.
-- Vectorised execution on all threads. The number of threads never changes a result or its order. For errors there are
+- Vectorised execution on all threads. The number of threads never changes a result or its order, but for the last
+  digits of a `sum` or `avg` of `DOUBLE`, which is rounded after each row. For errors there are
   [three exceptions](docs/internals/execution.md#errors): it can matter for which of several errors a query gives, and
   behind a full `LIMIT` for whether it gives one.
 - A memory limit for joins, aggregates and sorts, which write to temporary files when they reach it.

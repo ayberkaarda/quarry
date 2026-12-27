@@ -219,10 +219,14 @@ limit, the longest time until the query had stopped was:
 | sort | 16 ms | 553 MB | 12 ms | 1,880 MB |
 | `CREATE TABLE AS` | 2 ms | 581 MB | 18 ms | 2,179 MB |
 
-The memory is free up to a second later. With files there is one thing that nobody can stop: a write of up to 64 KB for
-each worker that has begun. It is over at once in nearly all cases. But when a disk is far behind, after tens of
-gigabytes, Windows holds back every write, and single cancels took up to two seconds then. The end of a save has the
-same problem, with up to 0.6 seconds.
+The memory is free up to a second later.
+
+**The limit of 100 ms does not hold for a query that writes to files.** A write of up to 64 KB for each worker that has
+begun cannot be stopped. It is over at once in nearly all cases. But when a disk is far behind, after tens of
+gigabytes, Windows holds back every write, and single cancels took up to two seconds then. To be faster, the query
+would have to return without its workers, and they would keep its memory and its files until their writes are over.
+That is not worth it for a case that is so rare. The end of a save has the same problem, with up to 0.6 seconds. The
+browser has no files, so it is not affected.
 
 ## The trace
 
