@@ -31,8 +31,8 @@ function markedPart({ run, text }: StudioState): Marked | null {
   return null;
 }
 
-/** The left side: the query, the button that runs it, and below that what came out. */
-export function QueryPane({ children, short = false }: { children: ReactNode; short?: boolean }) {
+/** The left side: the query, the button that runs it, and below that a place for what came out. */
+export function QueryPane({ place, short }: { place: (element: HTMLElement | null) => void; short: boolean }) {
   const studio = useStudio();
   const state = useStudioState();
   const { t } = useTexts();
@@ -110,7 +110,7 @@ export function QueryPane({ children, short = false }: { children: ReactNode; sh
           </button>
         </div>
       )}
-      <div className="flex flex-[1_0_auto] flex-col gap-4">{children}</div>
+      <div ref={place} className="flex flex-[1_0_auto] flex-col gap-4" />
       <PaneFoot />
     </div>
   );

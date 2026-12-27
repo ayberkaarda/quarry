@@ -1,4 +1,5 @@
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, use, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { useTexts } from "../i18n/context.tsx";
 import { translateMessage } from "../i18n/messages.ts";
 import type { ViewportHandle } from "../plan/Viewport.tsx";
@@ -20,11 +21,36 @@ import { ResultTable } from "./ResultTable.tsx";
 import { Spill, spilledBlock, writtenBytes } from "./Spill.tsx";
 import { Tables } from "./Tables.tsx";
 
+interface Places {
+  left: HTMLElement | null;
+  right: HTMLElement | null;
+}
+const PlacesContext = createContext<Places>({ left: null, right: null });
+
 /** The main screen: the query on the left, its plan on the right. */
 export function StudioView() {
-  const state = useStudioState();
-  const { run, engine, file, tables } = state;
+  const { file, run } = useStudioState();
+  const [left, setLeft] = useState<HTMLElement | null>(null);
+  const [right, setRight] = useState<HTMLElement | null>(null);
+  const places = useMemo(() => ({ left, right }), [left, right]);
+  const plan =
+    run.is === "finished" ? (run.finished.measurement?.plan ?? null) : run.is === "none" || run.is === "failed" ? null : run.plan;
+  const short = useMemo(() => plan !== null && !isSimple(createModel(plan)), [plan]);
   if (file) return <FileView key={file.name} />;
+  // The editor stays the same one in every state, or it would lose the focus with each run.
+  return (
+    <main className="grid min-h-0 flex-1 wide:grid-cols-[clamp(400px,30.84vw,560px)_minmax(0,1fr)]">
+      <QueryPane short={short} place={setLeft} />
+      <div ref={setRight} className="min-h-0 min-w-0 wide:overflow-auto" />
+      <PlacesContext value={places}>
+        <Content />
+      </PlacesContext>
+    </main>
+  );
+}
+
+function Content() {
+  const { run, engine, tables } = useStudioState();
   if (engine.phase === "failed" || engine.phase === "stopped") return <Split left={<Quiet />} right={<NotReady />} />;
   if (!tables) return <Split left={<Quiet />} right={<Loading />} />;
   switch (run.is) {
@@ -48,12 +74,14 @@ export function StudioView() {
   }
 }
 
-export function Split({ left, right, short = false }: { left: ReactNode; right: ReactNode; short?: boolean }) {
+/** What a state shows below the query and next to it. */
+export function Split({ left, right }: { left: ReactNode; right: ReactNode }) {
+  const places = use(PlacesContext);
   return (
-    <main className="grid min-h-0 flex-1 wide:grid-cols-[clamp(400px,30.84vw,560px)_minmax(0,1fr)]">
-      <QueryPane short={short}>{left}</QueryPane>
-      <div className="min-h-0 min-w-0 wide:overflow-auto">{right}</div>
-    </main>
+    <>
+      {places.left && createPortal(left, places.left)}
+      {places.right && createPortal(right, places.right)}
+    </>
   );
 }
 
@@ -108,7 +136,6 @@ function Finish({ finished, plan, run }: { finished: Finished; plan: PlanDocumen
   };
   return (
     <Split
-      short={!simple}
       left={
         <>
           {!simple && <TimeByStep model={model} selected={block} onSelect={choose} />}
@@ -347,12 +374,12 @@ function Parts({ model, onGo }: { model: Model; onGo: (part: Block) => void }) {
   const named = parts.some((part) => nameOfPart(part));
   return (
     <Section title={t(named ? "parts.title" : "parts.titleNumbers")} aside={t("parts.hint")}>
-      <div className="flex flex-wrap gap-1.5">
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(66px,1fr))] gap-1.5">
         {parts.map((part, index) => (
           <button
             key={part.id}
             type="button"
-            className="min-h-12 min-w-[74px] flex-1 border border-ink bg-white px-1 text-sm leading-[18px] font-semibold hover:bg-selected"
+            className="min-h-12 min-w-0 border border-ink bg-white px-1 text-sm leading-[18px] font-semibold hover:bg-selected"
             onClick={() => {
               onGo(part);
             }}
@@ -465,7 +492,6 @@ function Unfinished({ run }: { run: Extract<Run, { is: "running" | "cancelled" }
   );
   return (
     <Split
-      short={model !== null && !isSimple(model)}
       left={
         running ? (
           <Section title={t("result.title")}>
