@@ -453,7 +453,8 @@ TEST_CASE("a join counts all that it needs at once in its error") {
                                  [](const QueryResult&) {}));
     // With some of these limits there is room for the longest row, but not for the table of pointers too.
     for (std::uint64_t limit = 124'000;; limit += 20) {
-        Database database({.threads = 1, .memory_limit = limit});
+        Database database(
+            {.threads = 1, .memory_limit = limit, .spill_files = std::make_shared<TestFiles>()});
         for (const TablePtr& table : made.catalogue().tables())
             REQUIRE(database.create(table));
         const auto result = Connection(database).query("select a.s, b.s from a join b on a.id = b.id");
