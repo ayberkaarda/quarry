@@ -419,7 +419,7 @@ TEST_CASE("an order of the joins needs the rule for it", "[decisions]") {
 }
 
 TEST_CASE("steps know the parts of the query that they come from") {
-    Database database;
+    const Database database;
     Connection connection(database);
     fill(connection);
     const std::string text = "select s.g, count(*) from small s join middle m on s.k = m.k "
