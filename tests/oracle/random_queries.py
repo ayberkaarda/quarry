@@ -416,8 +416,10 @@ def compare_with(connection, ours: dict | str, query: str, where: str) -> tuple[
             except duckdb.Error:
                 kind = "error in both"
             else:
-                # It leaves out one side of an operator if the other one is null in all rows.
-                if re.search(r"cast\(null|nullif\((\S+|\(.*\)), \1\)", query):
+                # It leaves out one side of an operator if the other one is null in all rows that it
+                # looks at together, and the keys of a join if the other side has none but nulls.
+                nulls = r"cast\(null|nullif\((\S+|\(.*\)), \1\)| join "
+                if re.search(nulls, query):
                     kind = "error only in the engine, beside a null"
         return kind, f"{where}\n{ours}"
     try:

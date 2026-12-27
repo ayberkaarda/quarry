@@ -185,7 +185,7 @@ digits, `DOUBLE`, `DATE`, `TIMESTAMP` with microseconds, `VARCHAR` in UTF-8. Yea
 | A column that is only `NULL` is `INTEGER`, and `NULL \|\| 'a'` is `VARCHAR` | a type `NULL` | Every result has a type that a table can have. |
 | Two tables of one `FROM` with the same name are an error | only if a column is used | The names of the result would not say where a column is from. |
 | Mistakes in a `WITH` table are found if nobody uses it | they are not | A mistake is a mistake. |
-| `1 + (a / b)` can fail in a row where the other side is `NULL` | no error if one side is `NULL` in all rows that are computed at once | Which rows are computed together must not decide about an error. |
+| `x + (a / b)` can fail in a row where `x` is `NULL`, and so can the key of a join if the other side only has `NULL` | no error if `x` is `NULL` in all rows that are computed at once, or if no key can match | Which rows are computed together must not decide about an error. |
 | `""` in a CSV file is an empty text | `NULL` without `allow_quoted_nulls false` | Otherwise a file could not say what it means. |
 | `ON` cannot use a table before a comma | it can | The standard says so, and `CROSS JOIN` does it. |
 | A name that two columns of a subquery in `FROM` have cannot be used | it is one of them | It could mean either. |
