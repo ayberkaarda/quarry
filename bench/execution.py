@@ -11,13 +11,14 @@ import sys
 import tempfile
 import time
 from decimal import Decimal
+from functools import partial
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests" / "oracle"))
 
 import duckdb  # noqa: E402
-from machine import description, load  # noqa: E402
+from machine import Quiet, description  # noqa: E402
 from storage import table_of, text  # noqa: E402
 
 from data import TPCH, generate  # noqa: E402
@@ -73,13 +74,15 @@ def query_text(name: str) -> str:
     return (QUERIES / f"{name}.sql").read_text(encoding="utf-8")
 
 
+quiet = Quiet()
+
+
 def measure(ask, names: list[str]) -> dict[str, list[float]]:
-    result = {}
-    for name in names:
-        query = query_text(name)
+    def runs(query: str) -> list[float]:
         ask(query)  # warms the cache
-        result[name] = [ask(query) for _ in range(RUNS)]
-    return result
+        return [ask(query) for _ in range(RUNS)]
+
+    return {name: quiet(partial(runs, query_text(name))) for name in names}
 
 
 def ours(file: Path, names: list[str], *options: str) -> dict[str, list[float]]:
@@ -147,14 +150,16 @@ def loading(folder: Path) -> str:
     size = file.stat().st_size / 1e6
     rows = []
     for threads in THREADS:
-        speeds = []
         with Session("--threads", str(threads)) as session:
-            for _ in range(RUNS + 1):
+
+            def speed(session=session) -> float:
                 session.ask(f"create table lineitem ({TPCH['lineitem']})")
                 took = session.ask(f"copy lineitem from '{file.as_posix()}' (header, delimiter ',')")[0]
-                speeds.append(1000 * size / took)
                 session.ask("drop table lineitem")
-        del speeds[0]
+                return 1000 * size / took
+
+            speed()  # warms the cache
+            speeds = [quiet(speed) for _ in range(RUNS)]
         rows.append(
             [str(threads), f"{statistics.median(speeds):.0f} ({min(speeds):.0f} - {max(speeds):.0f})"]
         )
@@ -165,19 +170,21 @@ def tracing(file: Path) -> str:
     """How much longer the 22 queries take with EXPLAIN ANALYZE."""
     options = ("--threads", str(AGAINST))
     with Session(file, *options) as session:
-        without = with_it = 0.0
-        for name in TPCH_QUERIES:
-            query = query_text(name)
-            pairs = [
+
+        def both(query: str) -> list[tuple[float, float]]:
+            return [
                 (session.ask(query)[0], session.ask(f"explain analyze {query}")[0]) for _ in range(RUNS + 1)
             ][1:]
+
+        without = with_it = 0.0
+        for name in TPCH_QUERIES:
+            pairs = quiet(partial(both, query_text(name)))
             without += statistics.median(pair[0] for pair in pairs)
             with_it += statistics.median(pair[1] for pair in pairs)
     return f"{100 * (with_it / without - 1):+.1f} %"
 
 
 def main(scale: str) -> None:
-    before = load()
     data = generate(scale)
     with tempfile.TemporaryDirectory() as temporary:
         folder = Path(temporary)
@@ -213,7 +220,7 @@ def main(scale: str) -> None:
         )
     }
 
-{text(description(before), f"Scale {scale}. All results were compared with those of DuckDB.")}
+{text(description(quiet), f"Scale {scale}. All results were compared with those of DuckDB.")}
 
 ## {AGAINST} threads
 

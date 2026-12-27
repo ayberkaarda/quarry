@@ -13,6 +13,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+from functools import partial
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,7 +21,7 @@ sys.path.insert(0, str(ROOT / "tests" / "oracle"))
 
 import duckdb  # noqa: E402
 from execution import LITTLE, RUNS, SPILLS, Session, is_right  # noqa: E402
-from machine import description, load  # noqa: E402
+from machine import Quiet, description  # noqa: E402
 from storage import table_of, text  # noqa: E402
 
 from engine import TPCH_QUERIES, binary  # noqa: E402
@@ -37,6 +38,9 @@ OTHERS = {
     "fuzzing.md": "an hour of random queries compared with DuckDB, and random bytes",
     "../internals/browser.md": "the engine in three browsers",
 }.items()
+
+
+quiet = Quiet()
 
 
 def correct(scale: str) -> int:
@@ -82,8 +86,15 @@ def playwright(config: str, test: str, pattern: str) -> list[tuple[str, ...]]:
     command = [program, "exec", "playwright", "test", "--config", config, "--grep", test]
     command += ["--repeat-each", str(RUNS), "--workers", "1", "--reporter", "line"]
     environment = {key: value for key, value in os.environ.items() if key != "CI"}
-    done = subprocess.run(
-        command, cwd=ROOT / "studio", capture_output=True, encoding="utf-8", env=environment
+    done = quiet(
+        partial(
+            subprocess.run,
+            command,
+            cwd=ROOT / "studio",
+            capture_output=True,
+            encoding="utf-8",
+            env=environment,
+        )
     )
     found = re.findall(pattern, done.stdout)
     if done.returncode != 0 or len(found) != RUNS:
@@ -97,7 +108,6 @@ def spread(values: list[float], digits: int = 0) -> str:
 
 
 def main() -> None:
-    before = load()
     results = {scale: correct(scale) for scale in SCALES}
     against, alone = mean_of("8 threads"), mean_of("One thread")
     head = (PAGES / "execution.md").read_text(encoding="utf-8").split("## More threads", 1)[1]
@@ -186,7 +196,7 @@ def main() -> None:
         )
     }
 
-{text(description(before))}
+{text(description(quiet))}
 
 {table_of(["", "Target", "Measured", "Reached"], rows, {0, 1, 2, 3})}
 
