@@ -172,6 +172,9 @@ digits, `DOUBLE`, `DATE`, `TIMESTAMP` with microseconds, `VARCHAR` in UTF-8. Yea
 | `sum` and `avg` can go above the range on the way to a result that fits | an error for decimals and infinity for `DOUBLE`, depending on the order of the rows | The order is chosen by the engine, so it must not decide between a result and an error. |
 | `sum` of whole numbers and constants above 64 bits are `DECIMAL` | `HUGEINT` | There is no whole number above 64 bits. |
 | Division by zero is an error, also for `DOUBLE` | infinity or `NaN` for `/`, and for `%` an error or, with a `DOUBLE`, `NaN` | A mistake should not hide in a result. `nullif(x, 0)` gives `NULL`. |
+| `-2147483648` and `-CAST('-2147483648' AS INTEGER)` are of the type `INTEGER`, so the second one is an error | `BIGINT` for constants | A sign does not change a type. |
+| Two decimals that would need more than 38 digits together, as in `coalesce`, keep all digits after the point. A number that is too large for that is an error | some digits after the point go away | Digits should not disappear without a word. |
+| `year(NULL)` is a `BIGINT` | `DOUBLE` for a constant | The type is the same as for a column. |
 | `CAST('1.5' AS INTEGER)` is an error | 2 | The text is no whole number. |
 | `CAST('1e3' AS INTEGER)` and `CAST('1e3' AS DECIMAL)` are errors | 1000 | Only a `DOUBLE` is read with an exponent. |
 | `CAST('1e400' AS DOUBLE)` is an error | infinity | The number does not fit. `'inf'` is read. |
@@ -182,6 +185,8 @@ digits, `DOUBLE`, `DATE`, `TIMESTAMP` with microseconds, `VARCHAR` in UTF-8. Yea
 | A column that is only `NULL` is `INTEGER`, and `NULL \|\| 'a'` is `VARCHAR` | a type `NULL` | Every result has a type that a table can have. |
 | Two tables of one `FROM` with the same name are an error | only if a column is used | The names of the result would not say where a column is from. |
 | Mistakes in a `WITH` table are found if nobody uses it | they are not | A mistake is a mistake. |
+| `1 + (a / b)` can fail in a row where the other side is `NULL` | no error if one side is `NULL` in all rows that are computed at once | Which rows are computed together must not decide about an error. |
+| `""` in a CSV file is an empty text | `NULL` without `allow_quoted_nulls false` | Otherwise a file could not say what it means. |
 | `ON` cannot use a table before a comma | it can | The standard says so, and `CROSS JOIN` does it. |
 | A name that two columns of a subquery in `FROM` have cannot be used | it is one of them | It could mean either. |
 | Texts and whole numbers are never compared without `CAST` | the text is cast | The error is found before the query runs. |
